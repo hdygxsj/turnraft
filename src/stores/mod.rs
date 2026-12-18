@@ -1,0 +1,137 @@
+//! Structured stores join the same preview and copy pipeline as JSONL adapters.
+mod cursor;
+mod new_qoder;
+mod opencode;
+mod trae;
+
+use crate::{Chat, Message, Receipt, Role, Summary};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use uuid::Uuid;
+
+pub(crate) static STORES: &[&dyn Store] = &[
+    &opencode::OpenCode,
+    &new_qoder::NewQoder,
+    &trae::Trae,
+    &cursor::Cursor,
+];
+
+pub(crate) trait Store: Sync {
+    fn name(&self) -> &'static str;
+    fn list(&self, path: &Path) -> Result<Vec<Summary>>;
+    fn read(&self, path: &Path, id: &str) -> Result<Chat>;
+    fn writer(&self) -> Option<&dyn Writer> {
+        None
+    }
+}
+
+pub(crate) trait Writer: Store {
+    fn check(&self, db: &Connection) -> Result<()>;
+    fn insert(&self, db: &Connection, chat: &Chat) -> Result<(String, String)>;
+    fn load(&self, db: &Connection, id: &str) -> Result<Chat>;
+    fn ready(&self, path: &Path, chat: &Chat) -> bool {
+        chat.messages.first().is_some_and(|m| m.role == Role::User)
+            && open(path, true).and_then(|db| self.check(&db)).is_ok()
+    }
+    fn save(&self, path: &Path, chat: &Chat) -> Result<Receipt> {
+        let mut db = open(path, true)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.check(&tx)?;
+        let (id, resume) = self.insert(&tx, chat)?;
+        let copy = self.load(&tx, &id)?;
+        crate::verify(chat, &copy)?;
+        tx.commit()?;
+        Ok(Receipt {
+            id,
+            app: self.name().into(),
+            path: path.into(),
+            count: copy.messages.len(),
+            project: copy.project,
+            resume,
+        })
+    }
+}
+
+pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
+    ensure!(
+        !path.is_symlink() && path.is_file(),
+        "Store is missing or redirected"
+    );
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    // macOS exposes /var and /tmp via symlinks. Normalize the configured
+    // parent while keeping SQLite NOFOLLOW on the database file itself.
+    let parent = path.parent().context("Missing store directory")?;
+    let db_path = parent
+        .canonicalize()?
+        .join(path.file_name().context("No database file")?);
+    let db = Connection::open_with_flags(
+        db_path,
+        flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(std::time::Duration::from_millis(1200))?;
+    if write {
+        ensure!(
+            !db.is_readonly(rusqlite::DatabaseName::Main)?
+                && !path.metadata()?.permissions().readonly(),
+            "Read-only database"
+        );
+    }
+    Ok(db)
+}
+fn title(chat: &Chat) -> String {
+    chat.messages
+        .iter()
+        .find(|m| m.role == Role::User)
+        .map(|m| {
+            m.text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(112)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn key(app: &str, id: &str) -> String {
+    format!("{app}:{id}")
+}
+fn versioned(chat: Chat) -> Result<(Chat, String)> {
+    let digest = Sha256::digest(serde_json::to_vec(&chat)?);
+    Ok((chat, format!("{digest:x}")))
+}
+pub(crate) fn read(store: &dyn Store, path: &Path, id: &str) -> Result<(Chat, String)> {
+    versioned(store.read(path, id)?)
+}
+fn plain(chat: &mut Chat, role: Role, text: String, ts: Option<i64>) {
+    if !text.trim().is_empty() {
+        chat.messages.push(Message { role, text, ts });
+    }
+}
+fn role(s: &str) -> Option<Role> {
+    match s {
+        "user" => Some(Role::User),
+        "assistant" => Some(Role::Assistant),
+        _ => None,
+    }
+}
+fn time() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn folder_from_url(raw: &str) -> Option<std::path::PathBuf> {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let dir = url.to_file_path().ok()?;
+    Some(dir.components().collect())
+}

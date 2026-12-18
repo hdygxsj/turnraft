@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+<defs>
+  <linearGradient id="sea" x1="0" y1="0" x2=".8" y2="1">
+    <stop stop-color="#20ad96"/><stop offset=".54" stop-color="#087668"/><stop offset="1" stop-color="#03403f"/>
+  </linearGradient>
+  <linearGradient id="sail" x2=".85" y2="1"><stop stop-color="#d6ffef"/><stop offset="1" stop-color="#60d7be"/></linearGradient>
+  <linearGradient id="edge" x2="1" y2=".1"><stop stop-color="#96f8d6"/><stop offset="1" stop-color="#24bda6"/></linearGradient>
+</defs>
+<rect width="124" height="124" x="2" y="2" rx="30" fill="url(#sea)"/>
+<rect width="122" height="122" x="3" y="3" rx="29" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="2"/>
+<path fill="#003338" opacity=".42" d="m19 65 50-36 8 10 32 19-28 44-34-3Z"/>
+<path fill="url(#sail)" d="m30 66 39-43-7 53Z"/>
+<path fill="#effff8" d="M69 23 90 62 62 76Z"/>
+<path fill="#fff" d="m16 55 54 21-22 21Z"/>
+<path fill="url(#edge)" d="M48 97 112 50 84 94q-2 3-6 3Z"/>
+<path fill="#19a88f" d="m48 97 14-28 8 7Z"/>
+<path fill="#bbffe4" d="m62 69 50-19-42 26Z"/>
+</svg>

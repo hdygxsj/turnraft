@@ -1,0 +1,13 @@
+/target
+/src-tauri/target
+/src-tauri/gen
+.DS_Store
+.idea/
+.env*
+*.jsonl
+*.log
+/.impeccable/
+/.turnraft/
+*.sqlite*
+*.db
+*.vscdb*
