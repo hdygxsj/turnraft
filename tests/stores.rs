@@ -525,6 +525,10 @@ fn multi_hop_copy_tracks_verified_database_versions_and_preserves_edits() {
 const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 
 fn parallel_source(f: &Fixture) -> String {
+    parallel_with_note(f, false)
+}
+
+fn parallel_with_note(f: &Fixture, interrupted: bool) -> String {
     let id = Uuid::new_v4();
     let dir = f.dir.path().join("codex/sessions/2026/12/19");
     fs::create_dir_all(&dir).unwrap();
@@ -544,6 +548,10 @@ fn parallel_source(f: &Fixture) -> String {
             {"type":"input_text","text":""},image,{"type":"input_text","text":"end"}]}),
         json!({"type":"message","role":"assistant","content":"done"}),
     ] {
+        if interrupted && payload["type"] == "function_call_output" && payload["call_id"] == "first"
+        {
+            rows.push(json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"waiting for first"}}).to_string());
+        }
         rows.push(json!({"type":"response_item","payload":payload}).to_string());
     }
     fs::write(
@@ -552,6 +560,57 @@ fn parallel_source(f: &Fixture) -> String {
     )
     .unwrap();
     format!("codex:{id}")
+}
+
+#[test]
+fn interrupted_batch_preserves_exact_inner_pairs_across_all_writers() {
+    let f = Fixture::new();
+    let key = parallel_with_note(&f, true);
+    for target in ["opencode", "new-qoder", "qoder-cli", "claude"] {
+        let dry = f.run(&["copy", &key, "--to", target, "--dry-run"]);
+        let plan = &dry["review"]["preservation"];
+        assert_eq!(plan["native_pairs"], 2, "{target}");
+        assert_eq!(
+            plan["tool_text_reasons"],
+            json!({"interrupted":{"count":2,"first_index":1}})
+        );
+        let expected_images = match target {
+            "opencode" => 1,
+            "claude" => 2,
+            _ => 0,
+        };
+        assert_eq!(plan["images"], expected_images);
+        let receipt = f.run(&[
+            "copy",
+            &key,
+            "--to",
+            target,
+            "--review",
+            dry["review"]["token"].as_str().unwrap(),
+        ]);
+        assert_eq!(&receipt["preservation"], plan);
+        let dest = format!("{target}:{}", receipt["id"].as_str().unwrap());
+        let back = f.run(&["copy", &dest, "--to", "codex"]);
+        assert_eq!(back["preservation"]["native_pairs"], 2, "{target}");
+        assert_eq!(back["preservation"]["images"], expected_images);
+        let preview = f.run(&[
+            "preview",
+            &format!("codex:{}", back["id"].as_str().unwrap()),
+        ]);
+        let records = preview["chat"]["messages"].as_array().unwrap();
+        let ids: Vec<_> = records
+            .iter()
+            .filter_map(|m| m["detail"]["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["second", "err", "err", "second"], "{target}");
+        let text = records
+            .iter()
+            .filter_map(|m| m["text"].as_str())
+            .collect::<String>();
+        let (before, after) = text.split_once("waiting for first").unwrap();
+        assert_eq!(before.matches("Turnraft history").count(), 1);
+        assert_eq!(after.matches("Turnraft history").count(), 1);
+    }
 }
 
 #[test]

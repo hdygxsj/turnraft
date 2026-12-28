@@ -593,6 +593,7 @@ async function reviewProject() {
           .join("\n")
       : t("copies");
     if (to) {
+      addToolReview($("losses"), ready, to);
       addImageReview($("losses"), ready.filter((p) => !p.hideSensitive), to, {batch: imageChoices, edits});
       repeatsReview.check(ready);
     }
@@ -803,7 +804,7 @@ function copySelectionGroup({
     if (!p.hideSensitive) addImageReview(line, [p], to, {batch: imageChoices, edits});
     if (sensitive) {
       const inspect = action(txt("查看原文", "Inspect"), "inspect-hit", () =>
-        showCredentialHit(row, p, p.privacy.hits[0].index),
+        showCopyRecord(row, p, p.privacy.hits[0].index),
       );
       inspect.title = credentialCount(p.privacy.records);
       line.append(inspect);

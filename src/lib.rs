@@ -5,7 +5,7 @@ mod doctor;
 pub use doctor::Diagnostics;
 mod history;
 mod image_review;
-pub use history::{Detail, Preservation, ToolBlock};
+pub use history::{Detail, Preservation, ToolBlock, ToolIssue, ToolReason};
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
 mod copies;
@@ -327,7 +327,7 @@ impl Library {
         } else {
             // All current formats accept the same contiguous call batches.
             // Parse arguments and match IDs only once across available targets.
-            let native = chat.native();
+            let modes = chat.tool_modes();
             for &dest in ADAPTERS {
                 if dest.name() == source {
                     continue;
@@ -342,8 +342,7 @@ impl Library {
                 ));
                 if checked_directory(home, &rel, false).is_ok() {
                     targets.push(dest.name());
-                    preservation
-                        .insert(dest.name(), chat.preservation(dest.format(), &[], &native));
+                    preservation.insert(dest.name(), chat.preservation(dest.format(), &[], &modes));
                 }
             }
             for &store in STORES {
@@ -364,7 +363,7 @@ impl Library {
                     targets.push(store.name());
                     preservation.insert(
                         store.name(),
-                        chat.preservation(writer.format(), &[], &native),
+                        chat.preservation(writer.format(), &[], &modes),
                     );
                 }
             }

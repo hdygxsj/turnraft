@@ -41,7 +41,37 @@ fn describe_gain(review: &turnraft::CopyReview) {
     }
 }
 
+fn tool_reason(reason: turnraft::ToolReason) -> &'static str {
+    use turnraft::ToolReason::*;
+    match reason {
+        MissingId => "missing ID",
+        DuplicateId => "duplicate ID",
+        MissingCall => "missing call",
+        MissingResult => "missing result",
+        InvalidId => "unsupported ID",
+        InvalidName => "unsupported tool name",
+        InvalidArguments => "arguments are not a JSON object",
+        Reversed => "result before call",
+        OutsideTurn => "call before first prompt",
+        DifferentTurns => "call and result in different turns",
+        Interrupted => "interrupted tool batch",
+    }
+}
+
 fn describe(report: &Preservation) -> String {
+    let reasons = report
+        .tool_text_reasons
+        .iter()
+        .map(|(&reason, issue)| {
+            format!(
+                "{} ({}, first record #{})",
+                tool_reason(reason),
+                issue.count,
+                issue.first_index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let kept = counts(&[
         (report.native_pairs, "native tool pair", "native tool pairs"),
         (
@@ -62,6 +92,7 @@ fn describe(report: &Preservation) -> String {
     let omitted = counts(&[(report.omitted_images, "image", "images")]);
     [
         (!kept.is_empty()).then(|| format!("Preserved: {kept}")),
+        (!reasons.is_empty()).then(|| format!("Tool records as text: {reasons}")),
         (!attached.is_empty())
             .then(|| format!("Stored after result text as attachments: {attached}")),
         (report.hidden_records > 0).then(|| format!("Records withheld: {}", report.hidden_records)),

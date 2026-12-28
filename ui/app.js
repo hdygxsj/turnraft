@@ -447,7 +447,7 @@ function transferSummary(plans, to) {
   const counts = {};
   for (const plan of plans) {
     for (const [key, count] of Object.entries(plan.preservation?.[to] || {}))
-      counts[key] = (counts[key] || 0) + count;
+      if (typeof count === "number") counts[key] = (counts[key] || 0) + count;
   }
   const lines = [];
   const add = (n, cn, one, many) => {
@@ -577,11 +577,12 @@ function review(row, plan) {
     describe(count);
     function summary(report, reviewedCount = count) {
       describe(reviewedCount);
-      const preview = report ? { preservation: { [to]: report } } : plan;
+      const preview = report ? { ...plan, preservation: { [to]: report } } : plan;
       const kept = to ? transferSummary([preview], to) : historyCounts(plan.chat.messages);
       const info = [kept, detail === t("source") ? "" : detail].filter(Boolean);
       $("losses").hidden = !info.length;
       $("losses").textContent = info.join("\n");
+      if (to) addToolReview($("losses"), [preview], to);
       if (to && !hiding) addImageReview($("losses"), [plan], to, {edits});
     }
     if (hiding || excluded.length) {

@@ -425,6 +425,15 @@ fn dangling_duplicate_and_cross_turn_tools_are_history_never_live_calls() {
     ]);
     let p = s.lib.preview(&key).unwrap();
     assert_eq!(p.preservation["claude"].tool_text, 7);
+    assert_eq!(
+        serde_json::to_value(&p.preservation["claude"].tool_text_reasons).unwrap(),
+        json!({
+            "different_turns": {"count": 2, "first_index": 1},
+            "duplicate_id": {"count": 3, "first_index": 4},
+            "missing_result": {"count": 1, "first_index": 7},
+            "missing_id": {"count": 1, "first_index": 8}
+        })
+    );
     assert_eq!(p.preservation["claude"].native_pairs, 0);
     let plan = s
         .lib
@@ -2045,4 +2054,83 @@ fn project_review_preserves_filters_and_ignores_changes_outside_the_write_set() 
             }
         }
     }
+}
+
+#[test]
+fn complete_inner_batch_keeps_parallel_images_without_moving_interrupted_records() {
+    let s = Store::new();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"Read","arguments":"{}"}});
+    let result = |id: &str| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":[{"type":"input_text","text":id},{"type":"input_image","image_url":format!("data:image/png;base64,{png}")}]}});
+    let (key, path) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "start"),
+            call("private_a"),
+            call("b"),
+            call("c"),
+            result("c"),
+            result("b"),
+            item("assistant", "progress"),
+            result("private_a"),
+            item("assistant", "done"),
+        ],
+    );
+    let source = fs::read(&path).unwrap();
+    let p = s.lib.preview(&key).unwrap();
+    let report = &p.preservation["claude"];
+    assert_eq!(
+        (
+            report.native_pairs,
+            report.tool_text,
+            report.images,
+            report.omitted_images
+        ),
+        (2, 2, 2, 1)
+    );
+    assert_eq!(
+        serde_json::to_value(&report.tool_text_reasons).unwrap(),
+        json!({"interrupted":{"count":2,"first_index":1}})
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_turnraft"))
+        .env_clear()
+        .env("HOME", s.root.path())
+        .env("CODEX_HOME", &s.codex)
+        .env("CLAUDE_CONFIG_DIR", &s.claude)
+        .args(["copy", &key, "--to", "claude", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let summary = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        summary.contains("interrupted tool batch (2, first record #2)"),
+        "{summary}"
+    );
+    assert!(!summary.contains("private_a") && !summary.contains(png));
+    let receipt = s.lib.migrate(&key, "claude", &p.version).unwrap();
+    assert_eq!(receipt.preservation, *report);
+    let back = s.lib.preview(&format!("claude:{}", receipt.id)).unwrap();
+    assert_eq!(back.preservation["codex"].native_pairs, 2);
+    assert_eq!(back.preservation["codex"].images, 2);
+    assert!(back.preservation["codex"].tool_text_reasons.is_empty());
+    let dest = s.lib.migrate(&back.key, "codex", &back.version).unwrap();
+    let output = fs::read_to_string(dest.path).unwrap();
+    let ids: Vec<_> = output
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["payload"]["call_id"].take())
+        .filter(|v| !v.is_null())
+        .collect();
+    assert_eq!(ids, ["b", "c", "c", "b"]);
+    assert_eq!(output.matches(png).count(), 2);
+    // Codex also mirrors messages as UI events. Check logical records once.
+    let roundtrip = s.lib.preview(&format!("codex:{}", dest.id)).unwrap();
+    let output = serde_json::to_string(&roundtrip.chat.messages).unwrap();
+    assert_eq!(output.matches("Turnraft history").count(), 2);
+    let progress = output.find("progress").unwrap();
+    assert!(
+        output.find("Turnraft history").unwrap() < progress
+            && output.rfind("Turnraft history").unwrap() > progress
+    );
+    assert_eq!(source, fs::read(&path).unwrap());
 }

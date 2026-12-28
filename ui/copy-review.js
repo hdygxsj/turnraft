@@ -17,7 +17,7 @@ function copyItemTitle(row, plan) {
     : row.title || t("untitled");
 }
 
-async function showCredentialHit(row, plan, index) {
+async function showCopyRecord(row, plan, index) {
   $("confirm").close("cancel");
   if (state.plan?.key !== row.key || $("reader").hidden) await openSession(row);
   if (state.plan?.key !== row.key || state.plan.version !== plan.version)
@@ -29,6 +29,61 @@ async function showCredentialHit(row, plan, index) {
     );
   renderStream(state.plan.chat.messages, row.app, index);
   $("stream").focus({ preventScroll: true });
+}
+
+// Use only the selected, filtered plans. The first example for each reason
+// keeps its original chat and position even when reviewing a whole project.
+function addToolReview(parent, plans, to) {
+  const groups = new Map();
+  for (const plan of plans) {
+    const issues = plan.preservation?.[to]?.tool_text_reasons;
+    if (!issues) continue;
+    for (const [reason, issue] of Object.entries(issues)) {
+      if (!groups.has(reason))
+        groups.set(reason, { plan, index: issue.first_index, count: 0 });
+      groups.get(reason).count += issue.count;
+    }
+  }
+  if (!groups.size) return;
+  const open = action(txt("查看转换原因", "Why text?"), "inspect-tools", () => {
+    const names = {
+      missing_id: txt("缺少调用 ID", "Missing call ID"),
+      duplicate_id: txt("调用 ID 重复", "Duplicate call ID"),
+      missing_call: txt("找不到对应的调用", "Missing call"),
+      missing_result: txt("找不到对应的结果", "Missing result"),
+      invalid_id: txt("调用 ID 格式不兼容", "Unsupported call ID"),
+      invalid_name: txt("工具名称格式不兼容", "Unsupported tool name"),
+      invalid_arguments: txt("参数不是 JSON 对象", "Arguments must be a JSON object"),
+      reversed: txt("结果出现在调用之前", "Result appears before its call"),
+      outside_turn: txt("调用出现在首次提问之前", "Call precedes the first prompt"),
+      different_turns: txt("调用和结果跨越了用户提问", "Call and result span different turns"),
+      interrupted: txt("调用与结果之间夹有其他记录", "Other records interrupt the tool batch"),
+    };
+    const panel = sheet(txt("工具记录转为文本的原因", "Why tool records become text"));
+    panel.d.classList.add("tool-reasons");
+    panel.body.append(el("p", "", txt(
+      "调用和结果分别计数，按原顺序保留为历史文本。查看原文会退出本次预览。",
+      "Calls and results count separately and stay in order as text. Opening a record closes this preview.",
+    )));
+    for (const [reason, { plan, index, count }] of groups) {
+      const name = names[reason] || txt("格式不兼容", "Incompatible format");
+      const line = el("div", "tool-reason");
+      const total = count + txt(" 条", count === 1 ? " record" : " records");
+      line.append(el("strong", "", name), el("span", "", total));
+      const label = txt("查看原文", "View record") + " · #" + (index + 1);
+      const show = action(label, "", () => {
+        const row = state.catalog.find((r) => r.key === plan.key);
+        panel.close();
+        if (!row) return feedback(txt("找不到原会话，请刷新", "Chat unavailable. Refresh and try again."));
+        showCopyRecord(row, plan, index);
+      });
+      show.setAttribute("aria-label", name + " · " + label);
+      line.append(show);
+      panel.body.append(line);
+    }
+  });
+  open.setAttribute("aria-haspopup", "dialog");
+  parent.append(open);
 }
 
 function credentialLocations(row, plan) {
@@ -46,7 +101,7 @@ function credentialLocations(row, plan) {
   for (const hit of report.hits) {
     const label = types[hit.kind] + " · " + (hit.index + 1);
     const link = action(label, "", () =>
-      showCredentialHit(row, plan, hit.index),
+      showCopyRecord(row, plan, hit.index),
     );
     link.title = txt("查看原文", "Show original record");
     link.setAttribute("aria-label", link.title + " · " + label);

@@ -1540,6 +1540,46 @@ code {
   flex: none;
 }
 
+#losses .inspect-tools,
+.tool-reason button {
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+  padding: 5px 7px;
+  white-space: nowrap;
+}
+#losses .inspect-tools {
+  display: block;
+  margin: 4px 0 0 -7px;
+}
+#losses .inspect-tools:hover,
+.tool-reason button:hover {
+  background: var(--wash);
+}
+.tool-reasons .desk-body {
+  gap: 0;
+}
+.tool-reasons .desk-body p {
+  margin: 0 0 16px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.tool-reason {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+}
+.tool-reason span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.tool-reason button {
+  border: 1px solid var(--field);
+}
 .credential-hits {
   display: grid;
   gap: 8px;

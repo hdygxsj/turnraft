@@ -4,7 +4,10 @@ use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
+mod pairing;
+pub(crate) use pairing::Mode;
+pub use pairing::ToolReason;
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -56,10 +59,19 @@ pub(crate) struct Format {
     pub images: bool,
 }
 
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct ToolIssue {
+    pub count: usize,
+    /// Zero-based position in the original portable message stream.
+    pub first_index: usize,
+}
+
 #[derive(Default, Debug, Serialize, Clone, PartialEq)]
 pub struct Preservation {
     pub native_pairs: usize,
     pub tool_text: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_text_reasons: BTreeMap<ToolReason, ToolIssue>,
     pub summaries: usize,
     pub images: usize,
     pub references: usize,
@@ -398,90 +410,29 @@ impl Chat {
             self.skipped.other += 1;
         }
     }
-    // Return a per-record plan so preview and publication cannot disagree.
-    pub(crate) fn native(&self) -> Vec<bool> {
-        let mut calls = HashMap::new();
-        let mut results = HashMap::new();
-        let mut invalid = HashSet::new();
-        let mut native = vec![false; self.messages.len()];
-        let mut turn = 0;
-        for (i, m) in self.messages.iter().enumerate() {
-            if m.user_text() {
-                turn += 1;
-            }
-            let (id, map) = match &m.detail {
-                Some(Detail::Call { id, name }) => {
-                    if !valid_token(name)
-                        || !valid_token(id)
-                        || !serde_json::from_str::<Value>(&m.text).is_ok_and(|v| v.is_object())
-                    {
-                        invalid.insert(id);
-                    }
-                    (id, &mut calls)
-                }
-                Some(Detail::Result { id, .. }) => (id, &mut results),
-                _ => continue,
-            };
-            if map.insert(id, (i, turn)).is_some() {
-                invalid.insert(id);
-            }
-        }
-        for (id, (i, t)) in calls {
-            let Some(&(j, u)) = results.get(id) else {
-                continue;
-            };
-            if t == 0 || t != u || i >= j || invalid.contains(id) {
-                continue;
-            }
-            native[i] = true;
-            native[j] = true;
-        }
-        // A native block sequence cannot be interrupted by unrelated text.
-        // Require an entire contiguous batch with matching IDs, in any result order.
-        let mut i = 0;
-        while i < native.len() {
-            if !native[i] {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            let mut pending = HashSet::new();
-            while let Some(Some(Detail::Call { id, .. })) =
-                self.messages.get(i).map(|m| m.detail.as_ref())
-            {
-                if !native[i] {
-                    break;
-                }
-                pending.insert(id);
-                i += 1;
-            }
-            let mut valid = i > start;
-            while let Some(Some(Detail::Result { id, .. })) =
-                self.messages.get(i).map(|m| m.detail.as_ref())
-            {
-                if !native[i] {
-                    break;
-                }
-                valid &= pending.remove(id);
-                i += 1;
-            }
-            if !valid || !pending.is_empty() {
-                native[start..i].fill(false);
-            }
-        }
-        native
-    }
     pub(crate) fn preservation(
         &self,
         format: Format,
         excluded: &[usize],
-        native: &[bool],
+        modes: &[Mode],
     ) -> Preservation {
-        debug_assert_eq!(native.len(), self.messages.len());
+        debug_assert_eq!(modes.len(), self.messages.len());
         let mut excluded = excluded.iter().copied().peekable();
         let mut number = 0;
         let mut report = Preservation::default();
-        for (m, &native) in self.messages.iter().zip(native) {
+        for (index, (m, &mode)) in self.messages.iter().zip(modes).enumerate() {
+            let native = mode == Mode::Native;
+            if let Mode::Text(reason) = mode {
+                report.tool_text += 1;
+                report
+                    .tool_text_reasons
+                    .entry(reason)
+                    .or_insert(ToolIssue {
+                        count: 0,
+                        first_index: index,
+                    })
+                    .count += 1;
+            }
             let mut count = m.image_count();
             number += count;
             while excluded.next_if(|&n| n <= number).is_some() {
@@ -500,9 +451,6 @@ impl Chat {
             }
             match &m.detail {
                 Some(Detail::Call { .. }) if native => report.native_pairs += 1,
-                Some(Detail::Call { .. } | Detail::Result { .. }) if !native => {
-                    report.tool_text += 1
-                }
                 Some(Detail::Image { .. }) if format.images => report.images += count,
                 Some(Detail::Image { .. }) => report.omitted_images += count,
                 Some(Detail::Summary) => report.summaries += 1,
@@ -515,11 +463,12 @@ impl Chat {
     pub(crate) fn prepare(&mut self, format: Format, excluded: &[usize]) -> Result<()> {
         // Match the original records first. Removing an image between a call
         // and a result must never turn an interrupted pair into a native one.
-        let flags = self.native();
+        let modes = self.tool_modes();
         let mut number = 0;
         let mut excluded = excluded.iter().copied().peekable();
         let mut removed = Vec::new();
-        for (index, (m, native)) in self.messages.iter_mut().zip(flags).enumerate() {
+        for (index, (m, mode)) in self.messages.iter_mut().zip(modes).enumerate() {
+            let native = mode == Mode::Native;
             if let Some(&next) = excluded.peek() {
                 let mut image = number;
                 number += m.image_count();
