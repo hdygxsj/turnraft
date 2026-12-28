@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod open_code;
 use crate::executables::{Launcher, Problem, Search};
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,9 @@ fn servers(c: &Config, text: Option<&str>) -> Result<Value> {
     };
     let data = fields(&c.app, text);
     ensure!(data.is_object(), "Invalid settings file");
+    if c.app == "opencode" {
+        return open_code::read(&data);
+    }
     let key = if c.app == "codex" {
         "mcp_servers"
     } else {
@@ -27,7 +31,7 @@ fn summary(name: &str, v: &Value) -> Value {
         .and_then(|s| url::Url::parse(s).ok())
         .map(|u| u.origin().ascii_serialization());
     json!({"name":name,"command":v["command"].as_str(),"host":host,"env":env,
-        "local":!remote(v),"enabled":v["enabled"]!=false})
+        "inherited":v["inherited"]==true,"local":!remote(v),"enabled":v["enabled"]!=false})
 }
 fn disabled(c: &Config, name: &str, id: &str) -> Result<Value> {
     let snap = snapshot(c, id)?;
@@ -44,6 +48,9 @@ pub(super) fn list(c: &Config, text: Option<&str>) -> Result<Vec<Value>> {
         .iter()
         .map(|(n, v)| summary(n, v))
         .collect();
+    if c.app == "opencode" {
+        return Ok(result);
+    }
     for h in history(c)? {
         if let Some(n) = h["reason"].as_str().and_then(|s| s.strip_prefix("off:")) {
             if !result.iter().any(|x| x["name"] == n) {
@@ -93,6 +100,10 @@ fn portable(v: &Value, app: &str) -> Result<Value> {
             )),
         "Custom authentication or policy. Configure manually."
     );
+    ensure!(
+        v.get("url").is_none() || v.get("command").is_none(),
+        "Choose either a local command or a server URL"
+    );
     let mut server = if let Some(raw) = v["url"].as_str() {
         endpoint(raw)?;
         let mut item = json!({"url":raw});
@@ -113,7 +124,7 @@ fn portable(v: &Value, app: &str) -> Result<Value> {
         );
         let text = serde_json::to_string(&args)?;
         ensure!(
-            crate::desk::redact(&text) == text
+            crate::desk::redact_credentials(&text) == text
                 && !["token", "secret", "password", "api-key", "authorization"]
                     .iter()
                     .any(|s| text.to_lowercase().contains(s)),
@@ -121,6 +132,9 @@ fn portable(v: &Value, app: &str) -> Result<Value> {
         );
         json!({"command":command,"args":args})
     };
+    if app == "opencode" {
+        return open_code::encode(&server);
+    }
     if app == "codex" {
         server["enabled"] = json!(true)
     }
@@ -177,9 +191,12 @@ pub(super) fn change(
         Some("toggle") => {
             if req["enable"] == false {
                 ensure!(value.is_object(), "Already disabled");
-                return Ok((render(c, old, name, None)?, info));
-            }
-            if value.is_null() {
+                if c.app != "opencode" {
+                    return Ok((render(c, old, name, None)?, info));
+                }
+                ensure!(value["enabled"] != false, "Already disabled");
+                value["enabled"] = json!(false);
+            } else if value.is_null() {
                 value = disabled(c, name, req["id"].as_str().context("Missing saved server")?)?;
             } else {
                 ensure!(value["enabled"] == false, "Already enabled");
@@ -221,6 +238,11 @@ pub(super) fn change(
             info = json!({"server":value,"omitted_env":summary(name,&source)["env"]});
         }
         _ => bail!("Invalid change"),
+    }
+    if c.app == "opencode" {
+        let (text, layout) = open_code::render(c, old, name, req, info.get("server"))?;
+        info["layout"] = json!(layout);
+        return Ok((text, info));
     }
     Ok((render(c, old, name, Some(&value))?, info))
 }
@@ -284,6 +306,10 @@ pub(super) fn probe(c: &Config, name: &str, expected: Option<&str>) -> Result<Va
         launcher(&Search::mcp(), v).map_err(|e| anyhow::anyhow!(e.status()))?;
         return Ok(json!({"local":true}));
     }
+    ensure!(
+        v["requires_opencode"] != true,
+        "Test this server in OpenCode"
+    );
     let url = endpoint(v["url"].as_str().context("Missing URL")?)?;
     let start = Instant::now();
     let client = reqwest::blocking::Client::builder()
@@ -344,6 +370,10 @@ pub(super) fn stdio(
     let server = &value[name];
     ensure!(server["enabled"] != false, "Disabled");
     let search = Search::mcp();
+    ensure!(
+        server["requires_opencode"] != true,
+        "Test this server in OpenCode"
+    );
     let found = launcher(&search, server).map_err(|e| anyhow::anyhow!(e.status()))?;
     let path = search.path(&found)?;
     let bin = found.bin;
@@ -351,6 +381,13 @@ pub(super) fn stdio(
         serde_json::from_value(server.get("args").cloned().unwrap_or(json!([])))?;
     let env: std::collections::BTreeMap<String, String> =
         serde_json::from_value(server.get("env").cloned().unwrap_or(json!({})))?;
+    ensure!(
+        c.app != "opencode"
+            || !env
+                .values()
+                .any(|v| v.contains("{env:") || v.contains("{file:")),
+        "Test this server in OpenCode"
+    );
     let home = dirs::home_dir().context("Missing home")?;
     let prompt = format!(
         "{}\n\n{:?} {:?}\n\nenv: {:?}",

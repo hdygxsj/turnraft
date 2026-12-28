@@ -168,3 +168,41 @@ fn check_scope_is_explicit_and_invalid_settings_fail_closed() {
         .success());
     assert!(!home.join("launched").exists());
 }
+
+#[test]
+fn opencode_custom_file_checks_both_layouts_without_exposing_nested_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let path = home.join("private.jsonc");
+    for (table, switch) in [("", "enabled"), ("servers", "disabled")] {
+        let items = json!({
+            "web":{"type":"remote","url":"https://example.com/private","headers":{"KEY":"hidden"}},
+            "tool":{"type":"local","command":["sh","hidden"],"environment":{"TOKEN":"hidden"}},
+            "paused":{"type":"local","command":["missing"],(switch):switch=="disabled"}
+        });
+        let data = if table.is_empty() {
+            items
+        } else {
+            json!({"servers":items})
+        };
+        let text = format!("{{ // sample\n \"mcp\": {data},\n}}");
+        fs::write(&path, &text).unwrap();
+        let out = check(&home)
+            .env("OPENCODE_CONFIG", &path)
+            .args(["opencode", "--strict", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            got,
+            json!({"items":[
+            {"name":"paused","status":"disabled"},
+            {"name":"tool","status":"found","source":"path"},
+            {"name":"web","status":"remote"}
+        ],"issues":0})
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    assert!(!home.join(".turnraft").exists());
+}

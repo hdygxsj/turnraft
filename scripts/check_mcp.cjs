@@ -44,6 +44,8 @@ async function check(browser, home, en) {
   });
   const errors = [],
     calls = [];
+  let layout = null;
+  const previews = [];
   let stale = false,
     release,
     started;
@@ -62,6 +64,34 @@ async function check(browser, home, en) {
     }
     if (cmd !== "desk_request") return {};
     const req = args.req;
+    if (req.app === "opencode") {
+      const path = "/Users/demo/.config/opencode/opencode.jsonc";
+      if (req.op === "get")
+        return {
+          path,
+          hash: "shown",
+          files: [],
+          layout,
+          items: layout ? items.slice(0, 2) : [],
+        };
+      assert.equal(req.op, "copy");
+      assert.equal(req.name, "Books");
+      assert.equal(req.from, "codex");
+      assert(!req.version);
+      previews.push(req.layout);
+      return {
+        path,
+        before: 2,
+        after: 100,
+        changed: true,
+        version: "test",
+        details: {
+          layout: req.layout,
+          server: { type: "local", command: ["book-search"] },
+          omitted_env: [],
+        },
+      };
+    }
     if (req.op === "get")
       return {
         path: "/Users/demo/.codex/config.toml",
@@ -112,12 +142,10 @@ async function check(browser, home, en) {
     name: en ? "Check all binaries" : "检查全部命令",
     exact: true,
   });
-  const single = rows
-    .first()
-    .getByRole("button", {
-      name: en ? "Check binary" : "检查命令",
-      exact: true,
-    });
+  const single = rows.first().getByRole("button", {
+    name: en ? "Check binary" : "检查命令",
+    exact: true,
+  });
   const run = rows
     .first()
     .getByRole("button", { name: en ? "Run test" : "运行测试", exact: true });
@@ -165,6 +193,40 @@ async function check(browser, home, en) {
     .locator("dialog[open] button")
     .filter({ hasText: "Claude Code" })
     .waitFor();
+  const copyTarget = page
+    .locator("dialog[open]")
+    .getByRole("button", { name: "OpenCode" });
+  await copyTarget.click();
+  const choices = page.locator(".mcp-layout .mcp-format");
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 2);
+  assert(
+    await page
+      .locator(".mcp-layout .desk-body")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+  );
+  await page.screenshot({
+    path: "target/mcp-format-" + lang + ".png",
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  assert.deepEqual(previews, []);
+  await copyTarget.click();
+  const index = en ? 1 : 0;
+  const selected = index ? "servers" : "direct";
+  await choices.nth(index).click();
+  const preview = page
+    .locator("dialog[open] pre")
+    .filter({ hasText: "book-search" });
+  await preview.waitFor();
+  assert.deepEqual(previews, [selected]);
+  await page.keyboard.press("Escape");
+  layout = selected;
+  await copyTarget.click();
+  await preview.waitFor();
+  assert.equal(await choices.count(), 0);
+  assert.deepEqual(previews, [selected, selected]);
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await single.click();
   await page
@@ -180,7 +242,10 @@ async function check(browser, home, en) {
   await Promise.race([
     pending,
     new Promise((_, reject) => {
-      setTimeout(() => reject(new Error("Delayed check did not start")), 6000).unref();
+      setTimeout(
+        () => reject(new Error("Delayed check did not start")),
+        6000,
+      ).unref();
     }),
   ]);
   assert(await run.isDisabled());
@@ -205,6 +270,15 @@ async function check(browser, home, en) {
     "check_commands",
     "check_commands",
   ]);
+  await page
+    .locator("#tool-side")
+    .getByRole("button", { name: "OpenCode" })
+    .click();
+  await page
+    .locator(".desk-path")
+    .filter({ hasText: en ? "disabled" : "enabled" })
+    .waitFor();
+  assert.equal(await rows.count(), 2);
   assert.deepEqual(errors, []);
   assert(!fs.existsSync(join(home, "launched")));
   assert.equal(fs.readFileSync(native, "utf8"), config);

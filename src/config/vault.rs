@@ -56,13 +56,16 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
         kind != "api" || project.is_none(),
         "API profiles are user-scoped"
     );
-    if project.is_none() && (kind == "api" || (kind == "mcp" && app == "codex")) {
+    if project.is_none()
+        && (kind == "api" || (kind == "mcp" && matches!(app, "codex" | "opencode")))
+    {
         return Config::local(app.into());
     }
     let root = project.unwrap_or(&base);
     if let Some(p) = project {
         crate::desk::project(p)?;
     }
+    let mut layers = Vec::new();
     let p = match (kind, app, project.is_some()) {
         ("rules", "claude", true) => root.join("CLAUDE.md"),
         ("rules", "codex", true) => root.join("AGENTS.md"),
@@ -95,10 +98,43 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
         ("mcp", "cursor", _) => root.join(".cursor/mcp.json"),
         ("mcp", "codex", true) => root.join(".codex/config.toml"),
         ("mcp", "claude", true) => root.join(".mcp.json"),
+        ("mcp", "opencode", true) => {
+            ensure!(
+                !root.join(".opencode").is_symlink(),
+                "Linked directory not supported"
+            );
+            let mut files = [
+                ".opencode/opencode.json",
+                ".opencode/opencode.jsonc",
+                "opencode.json",
+                "opencode.jsonc",
+            ]
+            .map(|file| root.join(file))
+            .to_vec();
+            let mut chosen = 2;
+            for (i, file) in files.iter().enumerate() {
+                if file.is_symlink() || file.try_exists()? {
+                    chosen = i;
+                    break;
+                }
+            }
+            let path = files.remove(chosen);
+            layers = files;
+            path
+        }
         _ => bail!("Unsupported file or scope"),
     };
     for parent in p.ancestors().skip(1).take_while(|x| *x != root) {
         ensure!(!parent.is_symlink(), "Linked directory not supported")
+    }
+    if app == "opencode" && kind == "mcp" {
+        // An explicit OPENCODE_CONFIG may name the project file. Use the
+        // same profile lock, snapshots and restoration guard in both views.
+        let mut user = Config::local("opencode".into())?;
+        if user.path == p {
+            user.layers.extend(layers);
+            return Ok(user);
+        }
     }
     Ok(Config {
         storage: base
@@ -106,7 +142,7 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
             .join(format!("{}.json", digest(p.to_str()))),
         path: p,
         app: app.into(),
-        layers: vec![],
+        layers,
     })
 }
 
@@ -224,8 +260,13 @@ pub fn run_local(req: &Value) -> Result<Value> {
         } else {
             vec![]
         };
+        let layout = if kind == "mcp" && c.app == "opencode" {
+            mcp::open_code::format(body.as_deref())?
+        } else {
+            None
+        };
         return Ok(
-            json!({"path":c.path,"exists":body.is_some(),"hash":digest(body.as_deref()),"body":if markdown{body.as_deref()}else{None},"files":files,"items":items}),
+            json!({"layout":layout,"path":c.path,"exists":body.is_some(),"hash":digest(body.as_deref()),"body":if markdown{body.as_deref()}else{None},"files":files,"items":items}),
         );
     }
     let (mut output,change)=c.locked(|state,old|{
@@ -264,7 +305,7 @@ pub fn run_local(req: &Value) -> Result<Value> {
                 ensure!(state.backup.is_none(),"Restore the active API profile before changing MCP in this file");
                 let (text,summary)=mcp::change(&c,old.as_deref(),req,project)?;
                 details=summary;
-                if op=="toggle" && req["enable"]==false {reason=format!("off:{}",field("name")?)}
+                if op=="toggle" && req["enable"]==false {reason=if c.app=="opencode" {"disable".into()} else {format!("off:{}",field("name")?)}}
                 Some(text)
             }
             _=>bail!("Unknown action")

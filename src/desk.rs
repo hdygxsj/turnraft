@@ -27,11 +27,16 @@ pub use export::{export, ExportRecord, ExportRequest, ExportReview, ExportScope,
 static KEYS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:[a-z0-9_-]*(?:api[_-]?key|password|passwd|token|secret|authorization|cookie|private_key)[a-z0-9_-]*["']?\s*[:=]\s*|bearer\s+)[^\r\n]*|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{8,}|-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----|https?://[^/\s]+:[^/\s]+@"#).unwrap()
 });
-pub fn redact(input: &str) -> String {
+pub(crate) fn redact_credentials(input: &str) -> std::borrow::Cow<'_, str> {
     let masked = KEYS.replace_all(input, "[REDACTED]");
     if crate::privacy::possible_credential(&masked) {
         return "[REDACTED]".into();
     }
+    masked
+}
+
+pub fn redact(input: &str) -> String {
+    let masked = redact_credentials(input);
     if let Some(home) = dirs::home_dir() {
         masked.replace(home.to_string_lossy().as_ref(), "~")
     } else {

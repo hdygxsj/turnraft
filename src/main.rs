@@ -222,7 +222,7 @@ enum Command {
     Doctor,
     /// Locate local MCP commands without running them or connecting to servers
     McpCheck {
-        #[arg(value_parser=["codex","claude","cursor"])]
+        #[arg(value_parser=["codex","claude","cursor","opencode"])]
         agent: String,
         /// Check the project configuration instead of user settings
         #[arg(long)]

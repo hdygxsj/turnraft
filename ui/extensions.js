@@ -165,8 +165,9 @@ const filesFor = (kind, scope) =>
     ? Object.keys(names)
     : kind === "api"
       ? Object.keys(protocols)
-      : kind === "mcp" || scope
-        ? ["codex", "claude", "cursor"]
+      : kind === "mcp"
+        ? ["codex", "claude", "cursor", "opencode"]
+        : scope ? ["codex", "claude", "cursor"]
         : ["codex", "claude", "opencode"];
 const kindTitle = (k) =>
   k === "notes" ? txt("项目记忆", "Project notes") : t(k);
@@ -184,6 +185,8 @@ function changeDetails(plan) {
   );
   const impact = historyImpact(plan.codex_history);
   if (impact) block.append(impact);
+  if (plan.details?.layout)
+    block.append(row("OpenCode", layoutName(plan.details.layout)));
   if (plan.details?.server) {
     block.append(
       el("pre", "desk-code", JSON.stringify(plan.details.server, null, 2)),
@@ -210,7 +213,47 @@ function changeDetails(plan) {
     );
   return block;
 }
+function layoutName(value) {
+  return value === "direct"
+    ? "mcp.<name> · enabled"
+    : "mcp.servers.<name> · disabled";
+}
+
+// Ask once per first write, including a batch. No binary is run to infer a version.
+async function openCodeLayout(project) {
+  const doc = await desk({ kind: "mcp", op: "get", app: "opencode", project });
+  if (doc.layout) return doc.layout;
+  const dialog = sheet(txt("选择 OpenCode 配置格式", "Choose the OpenCode format"));
+  dialog.d.classList.add("mcp-layout");
+  dialog.body.append(
+    el("p", "desk-path", doc.path),
+    el("p", "", txt(
+      "这个文件还没有 MCP 服务。请选择客户端支持的格式。已有配置不会转换。",
+      "This file has no MCP entries. Choose the format your client accepts. Existing settings stay in place.",
+    )),
+  );
+  return new Promise(resolve => {
+    for (const [value, label] of [
+      ["direct", txt("已在 OpenCode 1.3.3 验证", "Tested with OpenCode 1.3.3")],
+      ["servers", txt("使用 servers 分组的版本", "Clients using the servers group")],
+    ]) {
+      const choice = action("", "mcp-format", () => {
+        resolve(value);
+        dialog.close();
+      });
+      choice.append(el("code", "", layoutName(value)), el("span", "", label), icon("right"));
+      dialog.body.append(choice);
+    }
+    dialog.d.addEventListener("close", () => resolve(null), { once: true });
+  });
+}
+
 async function confirmChange(req, parent) {
+  if (req.kind === "mcp" && req.app === "opencode" && ["copy","add"].includes(req.op)) {
+    const layout = await openCodeLayout(req.project);
+    if (!layout) return;
+    req = { ...req, layout };
+  }
   const plan = await desk(req);
   const x = sheet(
     plan.changed
@@ -471,6 +514,8 @@ function commandStatus(item) {
 
 function showMcpServers(request, base, controls, doc) {
   const a = area(), { app, project } = base;
+  if (app === "opencode" && doc.layout)
+    a.querySelector(".desk-path").append(" · " + layoutName(doc.layout));
   const feedbackLine = el("div", "mcp-notice");
   feedbackLine.setAttribute("role", "status");
   a.append(feedbackLine);
@@ -573,7 +618,8 @@ function showMcpServers(request, base, controls, doc) {
       );
     }
     const toggle = () => confirmChange({ ...req, op: "toggle", enable: !s.enabled, id: s.id });
-    if (!s.enabled) actions.append(button(t("skillEnable"), toggle));
+    if (s.inherited) actions.append(el("span", "desk-meta", txt("继承配置已停用", "Inherited server disabled")));
+    else if (!s.enabled) actions.append(button(t("skillEnable"), toggle));
     const more = toolButton("dots", "moreActions", () => {});
     more.setAttribute("aria-label", t("moreActions") + " · " + s.name);
     more.setAttribute("aria-haspopup", "menu");
@@ -769,7 +815,11 @@ function environment(project) {
           const base = { kind, project };
           const doc = await desk({ ...base, op: "get", app: src });
           if (kind === "mcp") {
-            for (const srv of doc.items.filter((s) => s.enabled))
+            const active = doc.items.filter((s) => s.enabled);
+            const layout = target === "opencode" && active.length ? await openCodeLayout(project) : null;
+            if (target === "opencode" && active.length && !layout)
+              throw txt("已取消选择配置格式", "Format selection cancelled");
+            for (const srv of active)
               await attempt(srv.name, () =>
                 prepare("MCP · " + srv.name, {
                   ...base,
@@ -777,6 +827,7 @@ function environment(project) {
                   from: src,
                   app: target,
                   name: srv.name,
+                  layout,
                 }),
               );
           } else {
@@ -847,6 +898,7 @@ function environment(project) {
                 from: src,
                 project,
                 names: servers.map((s) => s.name),
+                layout: servers[0].details.layout,
               };
               const batch = await desk(req);
               if (

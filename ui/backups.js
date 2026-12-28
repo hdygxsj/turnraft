@@ -27,6 +27,7 @@ function backupReason(h) {
     ["api-reset", txt("恢复原配置前", "Before restoring original settings")],
     ["restore", txt("恢复快照前", "Before snapshot restore")],
     ["edit", txt("编辑文件前", "Before editing")],
+    ["disable", txt("停用 MCP 前", "Before disabling MCP")],
     ["toggle", txt("启用 MCP 前", "Before enabling MCP")],
     ["env", txt("修改环境变量前", "Before editing environment")],
     ["add", txt("添加 MCP 前", "Before adding MCP")],

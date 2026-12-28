@@ -366,7 +366,7 @@ turnraft teams remove TEAM_ID
 
 ![MCP 检查示例，分别显示找到、无法执行和未找到](mcp-check-zh.png)
 
-1. 选择 Codex、Claude Code 或 Cursor，再选择用户目录或项目。点「检查命令」查看某一行。有多个已启用的本地命令时，点「检查全部命令」一次查看。检查只读文件信息，不启动进程，不发送网络请求。
+1. 选择 Codex、Claude Code、Cursor 或 OpenCode，再选择用户目录或项目。点「检查命令」查看某一行。有多个已启用的本地命令时，点「检查全部命令」一次查看。检查只读文件信息，不启动进程，不发送网络请求。
 2. 「已找到」表示当前用户可执行这个文件。来源可能是绝对路径、当前进程的 PATH、系统目录、用户目录或 nvm。终端和 Finder 的 PATH 可能不同。若未找到，请核对安装位置，必要时在原配置里改用绝对路径。若无法执行，请核对文件类型和权限。相对路径、空命令和混用 URL 与命令的配置需先修改。
 3. 想验证握手时，点「运行测试」，在系统确认框里核对实际命令和参数。仅信任服务及其配置时确认。应用会传入服务配置的环境变量，这些变量可能改变程序的行为。检查启动文件无法验证脚本依赖、登录状态或 Agent 自身的查找方式。原配置有更新时请刷新后再试。
 4. 点行末「更多操作」或右键服务，可查看热力图、管理本地服务的环境变量或停用服务。「测试连接」会向远程服务发送初始化请求，批量检查会跳过远程服务。
@@ -375,9 +375,23 @@ turnraft teams remove TEAM_ID
 turnraft mcp-check codex
 turnraft mcp-check claude --project "$PWD" --strict --json
 turnraft mcp-check cursor --json
+turnraft mcp-check opencode --json
 ```
 
 默认读取用户配置。`--project` 只检查指定项目的配置，目录必须是会话列表中的绝对路径。输出包含服务名，不列出命令、参数、原生配置路径、URL 或变量。仅检查当前配置文件，不读取停用快照。`issues` 统计 `missing`、`relative`、`not_executable` 和 `invalid`，排除 `remote` 和 `disabled`。`--strict` 在发现问题时先输出报告再返回非零退出码。找不到配置文件时返回空列表，文件格式错误时检查失败。
+
+## OpenCode 的 MCP 格式
+
+![首次写入时选择 OpenCode MCP 格式](mcp-format-zh.png)
+
+已有 MCP 服务时，Turnraft 沿用当前文件的格式。首次添加、单项复制或批量复制到空配置时，选一次客户端支持的格式，再预览命令和目标文件。取消不会写入。不会为了判断版本启动 OpenCode。
+
+- 本机实测 OpenCode 1.3.3 支持 `mcp.<服务名>`，用 `enabled: false` 停用。该版本拒绝下面的分组格式。
+- [OpenCode 分组格式](https://opencode.ai/docs/mcp-servers/)使用 `mcp.servers.<服务名>` 和 `disabled: true`。Turnraft 已用合成配置验证读写，尚未在对应版本客户端测试连接。
+
+操作仅针对页面上方显示的文件。用户目录沿用 API 配置的选取规则，优先使用绝对路径 `OPENCODE_CONFIG`，否则在 OpenCode 配置目录依次查找 `opencode.jsonc`、`opencode.json`、`config.json`。项目下依次查找 `.opencode/opencode.json`、`.opencode/opencode.jsonc`、`opencode.json`、`opencode.jsonc`。没有文件时在相应目录创建 `opencode.json`。列表不合并父目录、其他层或组织策略。写入时若同一作用域的其他候选文件定义了同名服务或采用不同 MCP 格式，请先在 OpenCode 中核对。
+
+本地命令与参数合并为 `command` 数组。环境变量使用 `environment`，跨 Agent 复制仅提示省略的变量名。自定义请求头、OAuth、专属策略和工作目录不自动跨端复制。带有文件引用、环境变量替换或专属工作目录的命令请在 OpenCode 中测试。停用只改开关，编辑变量只改指定键。写入前保存快照，恢复整份文件会覆盖之后的更改。
 
 ## MCP、规则与备份
 
@@ -388,16 +402,16 @@ turnraft mcp-check cursor --json
 | Codex | `~/.codex/config.toml` | `.codex/config.toml` | 用户及项目的 `AGENTS.md` |
 | Claude Code | `~/.claude.json` | `.mcp.json` | 用户及项目的 `CLAUDE.md` |
 | Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` | 项目 `.cursor/rules/*.mdc` |
-| OpenCode | — | — | 用户配置旁的 `AGENTS.md` |
+| OpenCode | `~/.config/opencode/opencode.json(c)` 等 | `opencode.json(c)` 或 `.opencode/opencode.json(c)` | 用户配置旁的 `AGENTS.md` |
 
-- 添加、停用、重新启用和跨 Agent 复制普通 stdio 或 HTTP 服务。停用时将配置保存在本地快照并从原文件移出。环境变量可单独设置或删除。复制省略变量值，特殊认证和权限配置会被拒绝。检查启动参数和 URL 中的敏感内容，避免将凭据写入版本库。Codex 用户配置有活跃 API 方案时，先恢复原配置再修改 MCP。
+- 添加、停用、重新启用和跨 Agent 复制普通 stdio 或 HTTP 服务。OpenCode 在原文件里切换状态，其他 Agent 停用时会将配置保存到本地快照并从原文件移出。环境变量可单独设置或删除。复制省略变量值，特殊认证和权限配置会被拒绝。检查启动参数和 URL 中的敏感内容，避免将凭据写入版本库。Codex 和 OpenCode 用户配置有活跃 API 方案时，先恢复原配置再修改 MCP。
 - 「检查命令」只检查程序路径。「运行测试」会先弹出原生确认框，确认后执行本地程序并传入其配置的环境变量。只运行信任的服务。HTTP 测试向指定地址发送无凭据的初始化请求。测试不会调用服务提供的工具。测试超时为 8 秒。
 - 「规则」可编辑、跨格式复制和查看差异。Cursor 文件头会转换，复制前请复查作用域。项目列表来自已有会话，项目配置是否生效仍取决于目标 Agent 的信任与加载设置。
 - 「备份」可以手动创建快照。Turnraft 在切换原生 API 配置、写入规则、项目笔记或 MCP 文件前也会自动保存原文件。选择版本可预览差异，恢复前再次保存当前文件。原生配置只展示变动字段和字节数。快照可能包含明文密钥，保存在本机 `~/.turnraft/`，请勿共享。
 
 ### 查看与清理快照
 
-在「备份」中选择 Agent 和文件类型。选择 MCP、规则或项目记忆时，先核对左侧作用域与页面上的路径。Codex 的用户 API 和 MCP 共用同一份配置，两个入口看到的也是同一组快照。
+在「备份」中选择 Agent 和文件类型。选择 MCP、规则或项目记忆时，先核对左侧作用域与页面上的路径。Codex 和 OpenCode 各自的用户 API 和 MCP 共用同一份配置，两个入口看到的也是同一组快照。
 
 列表显示每个版本的创建原因、时间、编号前八位和快照文件大小。悬停可看完整编号。「与当前文件相同」只比较文件正文。「重复」表示存在更新的版本，且文件正文和关联的 API 恢复状态都相同。统计包含快照内部保存的配置与元数据，跳过不能读取的条目。显示的字节数可能与文件系统实际释放的磁盘空间不同。
 
