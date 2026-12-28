@@ -2,6 +2,7 @@
 pub(crate) mod codex_resume;
 mod impact;
 mod opencode;
+pub use opencode::OpenCodeFormat;
 mod recovery;
 pub mod vault;
 use super::*;
@@ -42,6 +43,8 @@ struct Stored {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Backup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opencode_format: Option<OpenCodeFormat>,
     #[serde(default)]
     managed: Option<String>,
     path: PathBuf,
@@ -63,6 +66,8 @@ struct State {
 }
 #[derive(Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_format: Option<OpenCodeFormat>,
     profiles: Vec<Profile>,
     path: PathBuf,
     active: Option<String>,
@@ -73,6 +78,8 @@ pub struct Status {
 }
 #[derive(Serialize)]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opencode_format: Option<OpenCodeFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_history: Option<impact::Impact>,
     fields: Vec<&'static str>,
@@ -213,14 +220,19 @@ fn validate(app: &str, p: &Profile, key: &str) -> Result<()> {
             (app, p.protocol.as_str()),
             ("codex", "openai-responses")
                 | ("claude", "anthropic" | "bearer")
-                | ("opencode", "openai" | "anthropic")
+                | ("opencode", "openai" | "anthropic" | "openai-responses")
                 | ("qoder-cli", "openai" | "openai-responses" | "anthropic")
         ),
         "Unsupported protocol"
     );
     Ok(())
 }
-fn render(app: &str, original: Option<&str>, s: &Stored) -> Result<String> {
+fn render(
+    app: &str,
+    original: Option<&str>,
+    s: &Stored,
+    format: Option<OpenCodeFormat>,
+) -> Result<String> {
     let p = &s.profile;
     validate(app, p, &s.secret)?;
     if app == "codex" {
@@ -256,7 +268,7 @@ fn render(app: &str, original: Option<&str>, s: &Stored) -> Result<String> {
         return Ok(doc.to_string());
     }
     if app == "opencode" {
-        return opencode::render(original, s);
+        return opencode::render(original, s, format.unwrap_or(OpenCodeFormat::V1));
     }
     let mut doc = recovery::values(app, original.unwrap_or("{}"))?;
     let root = doc.as_object_mut().context("Expected a JSON object")?;
@@ -316,7 +328,7 @@ impl Backup {
     // strict JSON with a final LF. Reconstruct that form only as evidence of
     // what was applied. Never use it to rewrite the user's settings.
     fn applied_text(&self, app: &str, stored: &Stored) -> Result<String> {
-        let text = render(app, self.original.as_deref(), stored)?;
+        let text = render(app, self.original.as_deref(), stored, self.opencode_format)?;
         if digest(Some(&text)) == self.hash {
             return Ok(text);
         }
@@ -431,9 +443,33 @@ impl Config {
             .as_ref()
             .is_some_and(|b| b.path != self.path || b.hash != digest(native))
     }
+    fn implicit_legacy_path(&self) -> bool {
+        self.app == "opencode"
+            && opencode::legacy(&self.path)
+            && std::env::var_os("OPENCODE_CONFIG").is_none_or(|v| v.is_empty())
+    }
     pub fn status(&self) -> Result<Status> {
         self.locked(|s, native| {
+            let opencode_format = if self.app != "opencode" {
+                None
+            } else if let Some(active) = &s.backup {
+                Some(active.opencode_format.unwrap_or(OpenCodeFormat::V1))
+            } else if self.implicit_legacy_path() {
+                None
+            } else {
+                // A leftover config.json alone cannot distinguish the installed client.
+                let current: Vec<_> = self
+                    .layers
+                    .iter()
+                    .filter(|p| !opencode::legacy(p))
+                    .cloned()
+                    .collect();
+                opencode::inspect_layers(native.as_deref(), &current, None)
+                    .ok()
+                    .and_then(|(detected, _)| detected)
+            };
             Ok(Status {
+                opencode_format,
                 path: self.path.clone(),
                 storage: self.storage.clone(),
                 active: s.backup.as_ref().map(|b| b.active.clone()),
@@ -604,6 +640,34 @@ impl Config {
     }
     // A null id restores the baseline. With no version this is strictly a preview.
     pub fn change(&self, id: Option<String>, version: Option<String>) -> Result<Plan> {
+        self.change_with_format(id, version, None)
+    }
+
+    pub fn change_with_format(
+        &self,
+        id: Option<String>,
+        version: Option<String>,
+        format: Option<OpenCodeFormat>,
+    ) -> Result<Plan> {
+        ensure!(
+            format.is_none() || (self.app == "opencode" && id.is_some()),
+            "Format selection requires an OpenCode switch"
+        );
+        // With only config.json present, v2 needs a new opencode.json. The
+        // explicit OPENCODE_CONFIG override always wins, even for config.json.
+        if format == Some(OpenCodeFormat::V2) && self.implicit_legacy_path() {
+            let path = self.path.with_file_name("opencode.json");
+            let mut layers = self.layers.clone();
+            layers.retain(|p| p != &path);
+            layers.push(self.path.clone());
+            let target = Self {
+                app: self.app.clone(),
+                storage: self.storage.clone(),
+                path,
+                layers,
+            };
+            return target.change_with_format(id, version, format);
+        }
         let (mut plan, change) = self.locked(|s, native| {
             ensure!(
                 !self.conflict(s, native.as_deref()),
@@ -613,10 +677,29 @@ impl Config {
                 Some(b) => b.original.clone(),
                 None => native.clone(),
             };
-            let layers = if id.is_some() {
-                opencode::check_layers(&self.layers)?
+            let active_format = s
+                .backup
+                .as_ref()
+                .filter(|_| self.app == "opencode")
+                .map(|b| b.opencode_format.unwrap_or(OpenCodeFormat::V1));
+            let (opencode_format, layers) = if self.app == "opencode" && id.is_some() {
+                ensure!(
+                    active_format.is_none() || format.is_none() || format == active_format,
+                    "Restore the active OpenCode profile before changing formats"
+                );
+                let (detected, layers) = opencode::inspect_layers(
+                    baseline.as_deref(),
+                    &self.layers,
+                    format.or(active_format),
+                )?;
+                let selected = detected.unwrap_or(OpenCodeFormat::V1);
+                ensure!(
+                    selected != OpenCodeFormat::V2 || !self.implicit_legacy_path(),
+                    "OpenCode 2 ignores config.json. Select --format v2"
+                );
+                (Some(selected), layers)
             } else {
-                Vec::new()
+                (active_format, Vec::new())
             };
             let next = if let Some(id) = &id {
                 let profile = s
@@ -624,7 +707,12 @@ impl Config {
                     .iter()
                     .find(|x| x.profile.id == *id)
                     .context("Unknown profile")?;
-                Some(render(&self.app, baseline.as_deref(), profile)?)
+                Some(render(
+                    &self.app,
+                    baseline.as_deref(),
+                    profile,
+                    opencode_format,
+                )?)
             } else {
                 ensure!(s.backup.is_some(), "No backup to restore");
                 baseline.clone()
@@ -647,8 +735,12 @@ impl Config {
             let change =
                 impact::preview(self, native.as_deref(), next.as_deref(), version.is_none());
             let plan = Plan {
+                opencode_format,
                 codex_history: None,
-                fields: vec![],
+                fields: opencode_format
+                    .map(|f| f.fields(baseline.as_deref()))
+                    .transpose()?
+                    .unwrap_or_default(),
                 profile: id
                     .as_ref()
                     .and_then(|id| s.profiles.iter().find(|x| &x.profile.id == id))
@@ -661,6 +753,7 @@ impl Config {
             if let Some(version) = version {
                 ensure!(version == plan.version, "Settings changed. Preview again.");
                 let backup = id.map(|active| Backup {
+                    opencode_format,
                     managed,
                     active,
                     original: baseline,

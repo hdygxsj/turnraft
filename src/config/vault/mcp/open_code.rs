@@ -6,7 +6,7 @@ use jsonc_parser::cst::{CstInputValue, CstObject};
 const DIRECT: &str = "direct";
 const NESTED: &str = "servers";
 
-fn layout(data: &Value) -> Result<Option<&'static str>> {
+pub(in crate::config) fn layout(data: &Value) -> Result<Option<&'static str>> {
     let Some(mcp) = data.get("mcp") else {
         return Ok(None);
     };

@@ -48,6 +48,7 @@ const providerLabels = {
   noProvider: ["没有匹配的供应商", "No matching providers"],
 };
 function protocolTitle(id) {
+  if (apiApp === "opencode" && id === "openai-responses") return "Responses · OpenCode 2";
   return apiApp === "claude" && id === "anthropic"
     ? "API Key"
     : protocolNames[id] || id;
@@ -187,6 +188,8 @@ function showProfiles(data) {
     path = el("code", "", data.path);
   path.title = data.path;
   native.append(icon("folder"), path);
+  if (apiApp === "opencode" && data.opencode_format)
+    native.append(el("span", "desk-meta", data.opencode_format === "v2" ? "OpenCode 2" : "OpenCode 1"));
   if (data.active && !data.conflict) {
     const restore = action(t("restore"), "secondary", () =>
       previewChange(data, null),

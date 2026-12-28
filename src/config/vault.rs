@@ -2,6 +2,7 @@
 use super::*;
 mod backups;
 mod mcp;
+pub(super) use mcp::open_code::layout as opencode_mcp_layout;
 use std::collections::BTreeSet;
 
 #[derive(Serialize, Deserialize)]

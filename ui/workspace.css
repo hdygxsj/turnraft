@@ -1412,12 +1412,38 @@ input::placeholder {
 #switcher .buttons {
   margin-top: 16px;
 }
+#switch-format:not([hidden]) {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+#switch-format strong { grid-column: 1 / -1; font-size: 13px; }
+#switch-format button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  gap: 6px;
+  padding: 0 12px;
+}
+#switch-format code { color: var(--muted); font-size: 11px; }
+#switch-format button[aria-pressed="true"] {
+  color: var(--green);
+  border-color: var(--green);
+  background: var(--selected);
+}
 #switcher #change-fields {
   gap: 8px 16px;
   margin: 2px 0 16px;
 }
 #switcher #change-warning {
   margin-bottom: 0;
+}
+@media (max-height: 600px) {
+  #switcher[open] { padding-block: 16px; }
+  #switch-format:not([hidden]) { margin-bottom: 10px; }
+  #switcher #change-fields { row-gap: 6px; margin-bottom: 10px; }
 }
 .history-impact {
   margin-bottom: 16px;

@@ -183,3 +183,69 @@ fn legacy_opencode_restores_only_verified_fields_after_an_external_edit() {
     let actual: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(actual, serde_json::json!({"theme":"dark","keep":true}));
 }
+
+#[test]
+fn old_profile_can_target_opencode_two_without_overwriting_implicit_config_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let dir = home.join(".config/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir(home.join(".turnraft")).unwrap();
+    let legacy = dir.join("config.json");
+    let modern = dir.join("opencode.json");
+    let old = r#"{"provider":{"other":{}}}"#;
+    fs::write(&legacy, old).unwrap();
+    let mut state = fixture()["profiles"]["opencode"]["state"].clone();
+    state["backup"] = Value::Null;
+    fs::write(home.join(".turnraft/opencode.json"), state.to_string()).unwrap();
+    let id = state["profiles"][0]["profile"]["id"].as_str().unwrap();
+    let attempt = |args: &[&str], explicit: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        cmd.env_clear().env("HOME", &home).current_dir(&home);
+        if explicit {
+            cmd.env("OPENCODE_CONFIG", &legacy);
+        }
+        let result = cmd.args(args).arg("--json").output().unwrap();
+        for data in [&result.stdout, &result.stderr] {
+            assert!(!String::from_utf8_lossy(data).contains("turnraft-synthetic-only"));
+        }
+        result
+    };
+    let ambiguous = attempt(&["api", "switch", "opencode", id], false);
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("--format"));
+    let args = ["api", "switch", "opencode", id, "--format", "v2"];
+    let preview = run(&home, &args);
+    assert_eq!(preview["path"], modern.to_str().unwrap());
+    assert!(!modern.exists());
+    let mut confirm = args.to_vec();
+    confirm.extend(["--version", preview["version"].as_str().unwrap()]);
+    assert_eq!(run(&home, &confirm)["applied"], true);
+    assert_eq!(
+        run(&home, &["api", "status", "opencode"])["opencode_format"],
+        "v2"
+    );
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), old);
+    let restore = run(&home, &["api", "restore", "opencode"]);
+    run(
+        &home,
+        &[
+            "api",
+            "restore",
+            "opencode",
+            "--version",
+            restore["version"].as_str().unwrap(),
+        ],
+    );
+    assert!(!modern.exists());
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), old);
+
+    // An explicit override with the same basename must stay the target.
+    assert!(!attempt(&args, true).status.success());
+    fs::write(&legacy, "{}").unwrap();
+    let output = attempt(&args, true);
+    assert!(output.status.success());
+    let explicit: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(explicit["path"], legacy.to_str().unwrap());
+    assert!(!modern.exists());
+}

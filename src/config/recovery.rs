@@ -33,7 +33,12 @@ fn keys(app: &str) -> Result<&'static [&'static str]> {
             "env.ANTHROPIC_DEFAULT_OPUS_MODEL",
         ],
         "qoder-cli" => &["model.name", "providers.turnraft"],
-        "opencode" => &["model", "provider.turnraft", "$schema"],
+        "opencode" => &[
+            "model",
+            "provider.turnraft",
+            "providers.turnraft",
+            "$schema",
+        ],
         _ => bail!("Unsupported agent"),
     })
 }
@@ -260,6 +265,7 @@ impl Config {
                     _ => "Unable to verify API fields. Review your backups.",
                 })
             })?;
+            let opencode_format = s.backup.as_ref().and_then(|b| b.opencode_format);
             let token = digest(Some(&serde_json::to_string(&(
                 "restore-api",
                 &self.app,
@@ -280,6 +286,7 @@ impl Config {
             }
             Ok((
                 Plan {
+                    opencode_format,
                     codex_history: None,
                     fields: restore.fields,
                     profile: None,

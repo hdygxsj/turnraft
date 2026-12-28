@@ -114,6 +114,21 @@ async function check(browser, en) {
         }
       }
     }
+    if (args?.app === "opencode") {
+      const version = args.version ? ["--version", args.version] : [];
+      const format = args.format ? ["--format", args.format] : [];
+      const result = cmd === "profiles"
+        ? cli("status", args.app)
+        : args.id
+          ? cli("switch", args.app, args.id, ...format, ...version)
+          : cli("restore", args.app, ...version);
+      assert.equal(result.path, join(home, ".config/opencode/opencode.jsonc"));
+      return {
+        ...result,
+        path: "/Users/demo/.config/opencode/opencode.jsonc",
+        storage: "/Users/demo/.turnraft/opencode.json",
+      };
+    }
     if (cmd === "profiles" || cmd === "restore_api") {
       try {
         const data =
@@ -290,11 +305,63 @@ async function check(browser, en) {
   const undo = backups("restore", manual.id);
   backups("restore", manual.id, "--version", undo.version);
   assert.equal(read(), modified);
+  const directory = join(home, ".config/opencode");
+  fs.mkdirSync(directory, { recursive: true });
+  const settings = join(directory, "opencode.jsonc");
+  const initial = "{ /* local settings */ }";
+  fs.writeFileSync(settings, initial);
+  const common = { ...profile, effort: "", models: ["model-2"] };
+  fs.writeFileSync(
+    join(home, ".turnraft/opencode.json"),
+    JSON.stringify({
+      profiles: [
+        { profile: { ...common, protocol: "openai" }, secret },
+        { profile: { ...common, name: "Responses", id: "profile-2" }, secret },
+      ],
+      backup: null,
+      pending: null,
+    }),
+  );
+  await page.click("#view-api");
+  await page.locator("#tool-side button").filter({ hasText: "OpenCode" }).click();
+  const switchButton = page.locator(".provider-status button").first();
+  await switchButton.click();
+  const picker = page.locator("#switch-format");
+  await picker.waitFor();
+  assert(await page.isDisabled("#apply-change"));
+  await page.keyboard.press("Escape");
+  assert.equal(fs.readFileSync(settings, "utf8"), initial);
+  await switchButton.click();
+  for (const [key, scope] of [["v1", "provider"], ["v2", "providers"]]) {
+    await picker.locator(`[data-format="${key}"]`).click();
+    await page.locator("#apply-change:enabled").waitFor();
+    assert.equal(await picker.locator('[aria-pressed="true"]').getAttribute("data-format"), key);
+    assert((await page.innerText(".api-fields")).split(", ").includes(scope + ".turnraft"));
+    assert.equal(fs.readFileSync(settings, "utf8"), initial);
+  }
+  assert(await page.locator("#switch-body").evaluate((b) => b.scrollHeight <= b.clientHeight + 1));
+  if (process.env.PROFILE_SCREENSHOTS) await page.waitForSelector("#item-status:empty", { state: "attached" });
+  await capture("opencode-api");
+  await page.click("#apply-change");
+  await page.waitForSelector(".native button");
+  assert.match(fs.readFileSync(settings, "utf8"), /"providers"/);
+  assert.match(await page.innerText(".native"), /OpenCode 2/);
+  await switchButton.click();
+  await page.locator("#apply-change:enabled").waitFor();
+  assert(await picker.isHidden());
+  assert.match(await page.innerText("#change-fields"), /Responses/);
+  await page.click("#apply-change");
+  await page.locator("#switcher").waitFor({ state: "hidden" });
+  assert.match(fs.readFileSync(settings, "utf8"), /openai-compatible\/responses/);
+  await page.click(".native button");
+  await page.click("#apply-change:enabled");
+  await page.locator("#switcher").waitFor({ state: "hidden" });
+  assert.equal(fs.readFileSync(settings, "utf8"), initial);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
     lang,
-    "preview, cancel, stale write, selective restore, changed credentials and selective snapshot cleanup passed",
+    "preview, cancel, stale write, selective restore, changed credentials and selective snapshot cleanup and OpenCode format selection passed",
   );
 }
 async function main() {

@@ -229,10 +229,11 @@ async fn change_profile(
     app: String,
     id: Option<String>,
     version: Option<String>,
+    format: Option<turnraft::config::OpenCodeFormat>,
 ) -> Result<Plan, String> {
     work(move || {
         Config::local(app)
-            .and_then(|c| c.change(id, version))
+            .and_then(|c| c.change_with_format(id, version, format))
             .map_err(|e| e.to_string())
     })
     .await

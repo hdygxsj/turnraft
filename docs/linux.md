@@ -83,7 +83,9 @@ In conversation mode, Codex members use a separate native thread for each approv
 
 ## OpenCode sessions
 
-The 2.6.7 CLI uses a separate session table. With both layouts present, Turnraft reads unique sessions from both and writes new copies to v2. An archived v2 ID stays hidden even if it exists in v1. A preview with `opencode_project_required` means the folder has no unique local project match. Run `opencode session list` in the exact folder, verify the project in OpenCode, then exit the client and back up its data. Repeat the preview before copying. Use `opencode session list` and `opencode --session ID` to check the copy. The session list, export, history in follow-up requests and usage after a fork were tested with a loopback provider on Linux arm64. Configure providers inside OpenCode for v2.
+The 2.6.7 CLI uses a separate session table. With both layouts present, Turnraft reads unique sessions from both and writes new copies to v2. An archived v2 ID stays hidden even if it exists in v1. A preview with `opencode_project_required` means the folder has no unique local project match. Run `opencode session list` in the exact folder, verify the project in OpenCode, then exit the client and back up its data. Repeat the preview before copying. Use `opencode session list` and `opencode --session ID` to check the copy. The session list, export, history in follow-up requests and usage after a fork were tested with a loopback provider on Linux arm64.
+
+Preview a saved global profile with `./turnraft api switch opencode PROFILE_ID --format v2` for 2.6.7 or `--format v1` for 1.3.3. Repeat with the same format and `--version TOKEN` to confirm. Use `./turnraft api restore opencode` to preview restoring the original settings. Version 2 ignores an implicit legacy `config.json`. Check the path in the preview and restart OpenCode after switching.
 
 ## Check local MCP commands
 

@@ -223,6 +223,7 @@ mod tests {
         let c = config(temp.path());
         let first = seed(&c, 1, "secret", None);
         let active = Backup {
+            opencode_format: None,
             path: c.path.clone(),
             active: "saved".into(),
             original: Some("original".into()),

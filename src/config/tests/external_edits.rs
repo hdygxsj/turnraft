@@ -239,3 +239,98 @@ fn recovery_never_follows_a_new_native_path() {
     assert!(c.restore_api(Some(token)).is_err());
     assert_eq!(fs::read_to_string(&c.path).unwrap(), current);
 }
+
+#[test]
+fn opencode_v2_detects_sibling_validates_preview_and_restores_jsonc() {
+    use OpenCodeFormat::{V1, V2};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = test_config(tmp.path(), "opencode");
+    let lower = tmp.path().join("opencode.json");
+    let legacy = tmp.path().join("config.json");
+    let original = "{ // keep\n \"$schema\":\"custom\", \"model\":\"local/original\", }\n";
+    fs::write(&c.path, original).unwrap();
+    fs::write(&legacy, r#"{"provider":{"turnraft":{}}}"#).unwrap();
+    c.layers = vec![legacy, lower.clone()];
+    let mut p = draft("new", "openai-responses");
+    p.profile.models.push("extra".into());
+    let id = Some(c.save(p).unwrap());
+    assert_eq!(c.status().unwrap().opencode_format, None);
+    fs::write(&lower, r#"{"mcp":{"servers":{}}}"#).unwrap();
+    assert_eq!(c.status().unwrap().opencode_format, Some(V2));
+    assert!(c.change_with_format(id.clone(), None, Some(V1)).is_err());
+    let plan = c.change(id.clone(), None).unwrap();
+    assert_eq!(plan.fields, ["model", "providers.turnraft"]);
+    assert!(!serde_json::to_string(&plan).unwrap().contains("dummy-"));
+    fs::write(&lower, r#"{"providers":{"another":{}}}"#).unwrap();
+    assert!(c.change(id.clone(), Some(plan.version)).is_err());
+    assert_eq!(fs::read_to_string(&c.path).unwrap(), original);
+    apply(&c, id.clone());
+    let text = fs::read_to_string(&c.path).unwrap();
+    assert!(text.contains("// keep"));
+    let doc = recovery::values("opencode", &text).unwrap();
+    assert_eq!(doc["$schema"], "custom");
+    assert_eq!(doc["model"], "turnraft/model-1");
+    let entry = &doc["providers"]["turnraft"];
+    assert_eq!(
+        entry["package"],
+        "@opencode/ai/providers/openai-compatible/responses"
+    );
+    assert_eq!(entry["settings"]["apiKey"], "dummy-new");
+    assert_eq!(entry["models"]["extra"]["name"], "extra");
+    assert!(doc.get("provider").is_none());
+    assert!(!c.status().unwrap().modified);
+    assert!(c.change_with_format(id, None, Some(V1)).is_err());
+    apply(&c, None);
+    assert_eq!(fs::read_to_string(&c.path).unwrap(), original);
+}
+
+#[test]
+fn opencode_format_is_bound_to_preview_and_rejects_ambiguous_settings() {
+    use OpenCodeFormat::{V1, V2};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = test_config(tmp.path(), "opencode");
+    let lower = tmp.path().join("opencode.json");
+    c.layers.push(lower.clone());
+    let id = Some(c.save(draft("chat", "openai")).unwrap());
+    let plan = c.change_with_format(id.clone(), None, Some(V1)).unwrap();
+    assert!(c
+        .change_with_format(id.clone(), Some(plan.version), Some(V2))
+        .is_err());
+    let responses = Some(c.save(draft("responses", "openai-responses")).unwrap());
+    assert!(c.change_with_format(responses, None, Some(V1)).is_err());
+    for invalid in [
+        r#"{"providers":{"\u0074urnraft":{}}}"#,
+        r#"{"providers":{},"pro\u0076iders":{}}"#,
+        r#"{"providers":{},"provider":{}}"#,
+        r#"{"providers":{},"mcp":{"local":{"enabled":false}}}"#,
+    ] {
+        fs::write(&lower, invalid).unwrap();
+        assert!(c.change_with_format(id.clone(), None, Some(V2)).is_err());
+    }
+    assert!(!c.path.exists());
+}
+
+#[test]
+fn opencode_v2_selective_recovery_preserves_external_servers_and_rejects_key_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = test_config(tmp.path(), "opencode");
+    fs::write(&c.path, r#"{"providers":{},"model":"prior/model"}"#).unwrap();
+    let id = c.save(draft("dev", "anthropic")).unwrap();
+    apply(&c, Some(id));
+    let mut doc = recovery::values("opencode", &fs::read_to_string(&c.path).unwrap()).unwrap();
+    doc["providers"]["other"] = json!({"name":"other"});
+    doc["mcp"] = json!({"servers":{"test":{"disabled":true}}});
+    let text = doc.to_string();
+    fs::write(&c.path, text.replace("dummy-dev", "changed-key")).unwrap();
+    assert!(c.restore_api(None).is_err());
+    fs::write(&c.path, format!("// local\n{text}")).unwrap();
+    let plan = recover(&c);
+    assert!(plan.fields.contains(&"providers.turnraft"));
+    let after = fs::read_to_string(&c.path).unwrap();
+    assert!(after.contains("// local"));
+    let actual = recovery::values("opencode", &after).unwrap();
+    assert_eq!(actual["model"], "prior/model");
+    assert_eq!(actual["providers"], json!({"other":{"name":"other"}}));
+    assert_eq!(actual["mcp"], doc["mcp"]);
+    assert!(actual.get("$schema").is_none());
+}

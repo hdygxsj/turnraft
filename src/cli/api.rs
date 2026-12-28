@@ -1,7 +1,7 @@
 //! Use saved profiles only. Never accept an API key on the command line.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
-use turnraft::config::Config;
+use turnraft::config::{Config, OpenCodeFormat};
 
 #[derive(Subcommand)]
 pub enum ApiCommand {
@@ -11,6 +11,9 @@ pub enum ApiCommand {
     Switch {
         agent: String,
         profile: String,
+        /// OpenCode provider format. Use v2 for 2.6.7 or v1 for 1.3.3
+        #[arg(long, value_enum)]
+        format: Option<OpenCodeFormat>,
         #[arg(long)]
         version: Option<String>,
         /// Include affected Codex project paths in the preview
@@ -48,12 +51,22 @@ pub fn run(cmd: ApiCommand, json: bool) -> Result<()> {
         ApiCommand::Switch {
             agent,
             profile,
+            format,
             version,
             projects,
         } => {
             let applied = version.is_some();
+            let auto = agent == "opencode" && format.is_none();
+            let config = Config::local(agent)?;
+            let format = if auto {
+                Some(config.status()?.opencode_format.context(
+                    "Cannot determine OpenCode format. Specify --format v1 or --format v2.",
+                )?)
+            } else {
+                format
+            };
             (
-                Config::local(agent)?.change(Some(profile), version)?,
+                config.change_with_format(Some(profile), version, format)?,
                 applied,
                 projects,
             )

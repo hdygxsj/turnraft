@@ -94,7 +94,7 @@ const protocols = {
   codex: ["openai-responses"],
   claude: ["anthropic", "bearer"],
   "qoder-cli": ["openai", "openai-responses", "anthropic"],
-  opencode: ["openai", "anthropic"],
+  opencode: ["openai", "openai-responses", "anthropic"],
 };
 const protocolNames = {
   openai: "OpenAI Chat",
@@ -261,51 +261,89 @@ async function previewChange(data, p, operation = "change") {
     for (const [name, id] of Object.entries(p.aliases || {})) detail(name, id);
     if (p.models?.length) detail(t("extra"), p.models.join(", "));
   }
+  const args = { app: apiApp, id: p?.id || null };
+  const openCodeSwitch = args.app === "opencode" && p && !deleting;
+  const choice = $("switch-format");
+  dialog.request = null;
+  choice.replaceChildren();
+  choice.hidden = true;
   if (p) describe(p);
   dialog.showModal();
-  const args = { app: apiApp, id: p?.id || null };
-  const change = async (version) => {
-    try {
-      return await (recover
-        ? invoke("restore_api", { app: args.app, version })
-        : invoke("change_profile", { ...args, version }));
-    } catch (error) {
-      if (/Settings changed|Settings path changed|Settings file is missing|No external changes|API settings were edited|Unable to verify API fields/.test(String(error)))
-        throw t("staleSettings");
-      throw error;
-    }
-  };
-  const request = Symbol();
-  dialog.request = request;
-  try {
-    const plan = deleting ? null : await change(null);
-    if (!dialog.open || request !== dialog.request) return;
-    if (plan) {
-      const impact = historyImpact(plan.codex_history);
-      if (impact) $("history-impact").append(impact);
-      if (plan.profile) describe(plan.profile);
-      detail(t("nativePath"), plan.path);
-      if (recover) {
-        detail(t("recoveryFields"), plan.fields.join("\n"));
-        fields.lastElementChild.className = "api-fields";
+
+  async function preview(format) {
+    const request = Symbol();
+    dialog.request = request;
+    apply.disabled = true;
+    apply.onclick = null;
+    warning.hidden = true;
+    dialog.querySelector(".problem").textContent = "";
+    if (p) describe(p);
+    const change = async (version) => {
+      try {
+        return await (recover
+          ? invoke("restore_api", { app: args.app, version })
+          : invoke("change_profile", { ...args, version, format }));
+      } catch (error) {
+        const message = String(error);
+        if (/Settings changed|Settings path changed|Settings file is missing|No external changes|API settings were edited|Unable to verify API fields/.test(message))
+          throw t("staleSettings");
+        if (message.includes("Conflicting OpenCode formats"))
+          throw txt("不同配置文件的 OpenCode 格式不一致。请核对 provider、providers 和 MCP。", "OpenCode formats conflict. Check provider, providers and MCP across settings files.");
+        if (message.includes("A native turnraft provider"))
+          throw txt("已有名为 turnraft 的供应商。请先核对 OpenCode 配置。", "A provider named turnraft already exists. Check your OpenCode settings.");
+        if (message.includes("OpenAI Responses requires"))
+          throw txt("Responses 需要 OpenCode 2。请核对版本或编辑方案更换协议。", "Responses requires OpenCode 2. Check the version or edit the profile to use another protocol.");
+        throw error;
       }
-      if (p) detail(t("localBackup"), data.storage);
-      warning.hidden = false;
-      warning.textContent = t(
-        recover ? "recoveryWarning" : p ? "switchWarning" : plan.removes ? "removeWarning" : "restoreWarning",
-      );
+    };
+    try {
+      const plan = deleting ? null : await change(null);
+      if (!dialog.open || request !== dialog.request) return;
+      if (plan) {
+        const impact = historyImpact(plan.codex_history);
+        if (impact) $("history-impact").append(impact);
+        if (plan.profile) describe(plan.profile);
+        if (plan.opencode_format && choice.hidden)
+          detail(txt("配置格式", "Format"), plan.opencode_format === "v2" ? "OpenCode 2" : "OpenCode 1");
+        detail(t("nativePath"), plan.path);
+        if (recover || (openCodeSwitch && plan.fields?.length)) {
+          detail(recover ? t("recoveryFields") : txt("写入字段", "Fields to write"), plan.fields.join(recover ? "\n" : ", "));
+          fields.lastElementChild.className = "api-fields";
+        }
+        if (p) detail(t("localBackup"), data.storage);
+        warning.hidden = false;
+        warning.textContent = t(
+          recover ? "recoveryWarning" : p ? "switchWarning" : plan.removes ? "removeWarning" : "restoreWarning",
+        );
+      }
+      apply.disabled = false;
+      apply.onclick = () => submitDialog(dialog, () =>
+        deleting ? invoke("remove_profile", args) : change(plan.version));
+    } catch (e) {
+      if (dialog.request === request) dialog.querySelector(".problem").textContent = String(e);
     }
-    apply.disabled = false;
-    apply.onclick = () =>
-      submitDialog(dialog, () =>
-        deleting
-          ? invoke("remove_profile", args)
-          : change(plan.version),
-      );
-  } catch (e) {
-    if (dialog.request === request)
-      dialog.querySelector(".problem").textContent = String(e);
   }
+
+  if (openCodeSwitch && !data.opencode_format && p.protocol !== "openai-responses") {
+    choice.hidden = false;
+    const title = txt("选择 OpenCode 版本", "Choose the OpenCode version");
+    choice.setAttribute("aria-label", title);
+    choice.append(el("strong", "", title));
+    for (const [value, label, section] of [["v1", "OpenCode 1", "provider"], ["v2", "OpenCode 2", "providers"]]) {
+      const button = action("", "secondary", () => {
+        for (const item of choice.querySelectorAll("button"))
+          item.setAttribute("aria-pressed", String(item === button));
+        preview(value);
+      });
+      button.dataset.format = value;
+      button.setAttribute("aria-pressed", "false");
+      button.append(el("span", "", label), el("code", "", section));
+      choice.append(button);
+    }
+    choice.querySelector("button").focus();
+    return;
+  }
+  return preview(openCodeSwitch ? data.opencode_format || "v2" : null);
 }
 const measureLabels = {
   input: "input",

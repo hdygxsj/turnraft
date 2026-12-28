@@ -659,7 +659,7 @@ claude plugin install review-kit@turnraft-review-kit
 
 两个版本可能共用一个数据库。Turnraft 同时列出旧表和新表里能读的独立会话。相同 ID 以新表为准，已归档或回退的新版记录不会从旧表重新出现。检测到 `session_v2` 后只向新版表写入，不转换旧会话。OpenCode 自身升级的会话可能把内容保存在消息内部。Turnraft 会在缺少独立内容记录时读取这些内容，并使用原有的位置标记还原图文顺序。命令行预览若出现 `opencode_project_required`，请先核对项目。
 
-已在隔离环境中通过 OpenCode 2.6.7 命令行验证列表、导出和续聊，覆盖用户图片、读图工具、并行调用与失败结果。测试使用临时项目和本机模拟模型。未验证 OpenCode 桌面侧栏、远程工作区和其他版本的内部数据库。API 方案切换仍按 1.3.3 的格式写入，2.6.7 用户请在 OpenCode 内配置供应商。
+已在隔离环境中通过 OpenCode 2.6.7 命令行验证列表、导出和续聊，覆盖用户图片、读图工具、并行调用与失败结果。测试使用临时项目和本机模拟模型。未验证 OpenCode 桌面侧栏、远程工作区和其他版本的内部数据库。[API 方案切换](#切换-opencode-供应商)也支持这两个版本。
 
 ## 复制整个项目的会话
 
@@ -997,11 +997,36 @@ turnraft activity --history all --json
 | Codex | `~/.codex/config.toml` | Responses 供应商、模型与 Bearer 密钥，保留 `auth.json` |
 | Claude Code | `~/.claude/settings.json` | 模型、Base URL、API Key 或 Bearer Token |
 | Qoder CLI | `~/.qoder/settings.json` | 自定义供应商与默认模型，使用前可能需要登录 |
-| OpenCode | `~/.config/opencode/opencode.json` | OpenAI 兼容或 Anthropic 供应商与默认模型 |
+| OpenCode | `~/.config/opencode/opencode.json` | Chat Completions、Anthropic Messages 或 Responses（仅 OpenCode 2） |
 
-OpenCode 遵循 `OPENCODE_CONFIG`、`XDG_CONFIG_HOME`。指定配置路径时只写该文件。否则按 [OpenCode 的全局配置优先级](https://github.com/anomalyco/opencode/blob/v1.3.3/packages/opencode/src/config/config.ts) 选择已有的 `opencode.jsonc`、`opencode.json`、`config.json` 中的第一个，均不存在时新建 `opencode.json`。多个文件可以共存，切换时保留 JSONC 注释和其他文件，恢复时还原目标文件原文。符号链接、无效配置、同名 `turnraft` 供应商或预览后的文件变动会阻止切换。New Qoder、TRAE 和 Cursor 尚未接入 API 切换。
+New Qoder、TRAE 和 Cursor 尚未接入 API 切换。
 
 **密钥与原文件备份以明文保存在本机 `~/.turnraft/<Agent 标识>.json`。** macOS 上文件权限为 `0600`，新建目录权限为 `0700`。请勿上传或共享这些文件。切换时也会把密钥写入原生配置。
+
+### 切换 OpenCode 供应商
+
+![切换前检查 OpenCode 版本、目标文件和字段，使用示例配置](opencode-api-zh.png)
+
+在「API 配置」选 OpenCode，保存方案后点「切换」。Turnraft 根据已有供应商或 MCP 结构判断格式，不会启动客户端。若没有足够信息，请用 `opencode --version` 核对版本。Responses 方案仅支持 OpenCode 2。切换后重启客户端，检查默认模型。项目配置和启动参数可能覆盖用户配置。
+
+| 实测版本 | 方案字段 | 接口 |
+| --- | --- | --- |
+| 1.3.3 | `provider.turnraft` 的 `npm` 和 `options` | Chat Completions、Anthropic Messages |
+| 2.6.7 | [`providers.turnraft` 的 `package` 和 `settings`](https://opencode.ai/docs/providers/) | 同上，另支持 Responses |
+
+两版都会设置 `model`，缺少 `$schema` 时会补上。Base URL 填写服务的接口前缀，例如服务要求 `/v1/messages` 时，填到 `/v1` 为止。CLI 可从 `api status` 的 `profiles[].id` 找到方案 ID。
+
+```sh
+turnraft api status opencode
+turnraft api switch opencode PROFILE_ID --format v2
+turnraft api switch opencode PROFILE_ID --format v2 --version TOKEN
+turnraft api restore opencode
+```
+
+第二条命令只预览。第三条使用预览返回的 `version` 确认。1.3.3 使用 `--format v1`。最后一条预览恢复，核对后追加它自己的 `--version TOKEN` 确认。更换格式前请先恢复原配置。
+
+- 仅切换用户配置。指定绝对路径 `OPENCODE_CONFIG` 时写入该文件。否则在 `$XDG_CONFIG_HOME/opencode`（默认 `~/.config/opencode`）优先找 `opencode.jsonc`，其次是 `opencode.json`。[1.3.3](https://github.com/anomalyco/opencode/blob/v1.3.3/packages/opencode/src/config/config.ts) 还会查找 `config.json`。只有这个旧文件时，选 2.6.7 会另建 `opencode.json`。
+- 切换会保留 JSONC 注释和其他文件。配置格式冲突、重复键、同名 `turnraft` 供应商或预览后文件变动会阻止写入。完整恢复还原文件原文。若后来添加了 MCP 服务，可先检查[能否保留外部改动](#保留外部改动)。
 
 ### 切换前查看 Codex 会话
 
