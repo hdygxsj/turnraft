@@ -102,13 +102,15 @@ If a newly eligible chat enters the selection or a selected source or repeat des
 
 ### Stop a batch and review the rest
 
+Before selecting a destination, choose [Cancel preview](docs/batch-preview-en.png) or press Esc to stop after the current check. Your filters and selection stay in place. No copies are created.
+
 Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. After a restart, open [Pending](docs/pending-list-en.png) at the bottom of the Projects sidebar to see all unfinished copies, even when a search or agent filter hides the source. Choose **Review** or **Review archived** for the project and destination you want. Each source counts once per pending destination. Missing sources are counted separately and stay out of the preview.
 
 For a single project, choose [Review](docs/batch-pending-en.png) in its batch view to keep the current agent and archive filters. Refreshing the list keeps your selection and leaves new sessions unchecked. Clear removes the pending entries and image choices for that destination, including hidden entries. It leaves chats and copies intact.
 
 Image exclusions carry over for unchanged sources. A new batch that includes the same sessions combines exclusions across pending destinations. Changed or flagged sessions require individual selection. Turnraft saves pending entries locally once it receives the results. A forced exit before the report may leave no record of unfinished work. Nothing resumes automatically.
 
-With `copy-project`, add `--progress` when writing to print counts to stderr. On macOS and Linux, Ctrl+C during writing stops at a session boundary. If any sessions remain unstarted, the command exits with a nonzero status. With `--json`, stdout includes those source IDs in `not_started` and the completed attempts in `results`. Review the remaining IDs with `--only` and `--dry-run` before retrying.
+With `copy-project`, add `--progress` to print counts to stderr. The `checked` count covers all selected sources, including skipped chats. The `processed` count covers only the write queue. Progress also works with `--dry-run --json` and leaves the review token unchanged. On macOS and Linux, Ctrl+C during preview exits with a nonzero status and discards the partial plan. During writing, Ctrl+C stops at a session boundary. If any sessions remain unstarted, the command exits with a nonzero status. With `--json`, stdout includes those source IDs in `not_started` and the completed attempts in `results`. Review the remaining IDs with `--only` and `--dry-run` before retrying.
 
 ### Leave images out of a copy
 

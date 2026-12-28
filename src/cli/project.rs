@@ -34,8 +34,8 @@ pub struct ProjectArgs {
     #[arg(long)]
     #[serde(skip)]
     dry_run: bool,
-    /// Print per-session progress to stderr while copying
-    #[arg(long, conflicts_with = "dry_run")]
+    /// Print preview and copy counts to stderr, including for --dry-run
+    #[arg(long)]
     #[serde(skip)]
     progress: bool,
     /// Confirm the exact selection and options from --dry-run --json
@@ -100,13 +100,22 @@ impl ProjectArgs {
             ProjectFilter::Full
         };
 
-        let items = lib.preview_project_for(
-            project,
-            &keys,
+        #[cfg(unix)]
+        turnraft::interrupt::watch_interrupts();
+        let destination = turnraft::ProjectDestination {
             to,
             filter,
-            self.copy_again && (self.dry_run || self.review.is_some()),
-        )?;
+            include_repeats: self.copy_again && (self.dry_run || self.review.is_some()),
+        };
+        let items = lib
+            .preview_project_controlled(project, &keys, Some(destination), |checked, total| {
+                if self.progress {
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr().lock(), "{checked}/{total} checked");
+                }
+                !turnraft::interrupt::stopped()
+            })?
+            .context("Preview cancelled. No copies were created.")?;
         Ok((items, catalog.issues))
     }
 
@@ -304,6 +313,10 @@ impl ProjectArgs {
         } else {
             None
         };
+        ensure!(
+            !turnraft::interrupt::stopped(),
+            "Preview cancelled. No copies were created."
+        );
         if !json {
             self.print_plan(&plan, &batch);
         }
@@ -355,8 +368,6 @@ impl ProjectArgs {
         let mut results = if ready.is_empty() {
             vec![]
         } else {
-            #[cfg(unix)]
-            turnraft::interrupt::watch_interrupts();
             let request = turnraft::ProjectCopy {
                 project,
                 to,

@@ -744,7 +744,11 @@ claude plugin install review-kit@turnraft-review-kit
 
 ### 停止批量复制
 
-桌面端的进度条显示已处理数和本次要复制的总数。下方分别统计新建、已有副本和失败的条数。短时间内完成的复制会直接显示结果。
+**选择目标前**，Turnraft 会先检查所选会话。检查耗时较长时会显示进度。点「取消预览」或按 `Esc`，应用会在当前会话检查结束后返回列表，保留筛选和勾选。即使最后一条刚好检查完，已取消的预览也不会打开确认框。此时还没有写入副本。
+
+![检查五条示例会话时的取消预览按钮](batch-preview-zh.png)
+
+**确认写入后**，进度条改为显示已处理数和本次要复制的总数。下方分别统计新建、已有副本和失败的条数。短时间内完成的复制会直接显示结果。
 
 ![从 Codex 向 Claude Code 复制五条示例会话时查看进度](batch-progress-zh.png)
 
@@ -771,10 +775,12 @@ claude plugin install review-kit@turnraft-review-kit
 - 完成的条目从对应目标的待处理列表移除。「清除」会移除该项目和目标下的全部待处理记录及图片选择，包括暂时看不到的条目，保留原会话和副本。
 - 桌面端收到结果后才会保存待处理项。强制退出或本机存储不可用时，重启后可能找不到本次记录。请重新核对复制结果和图片选择。
 
-命令行可在实际写入时加 `--progress`，进度只写到标准错误，`--json` 的标准输出仍是一份 JSON。进度行只包含数量。macOS 和 Linux 在写入阶段收到 Ctrl+C 后会在会话之间停止。仍有未开始的会话时，命令以非零状态退出，`not_started` 列出对应来源 ID，`results` 保留已处理的成功和失败项。预演期间中断没有写入。强制结束进程可能拿不到报告。
+命令行加 `--progress` 可以在标准错误中查看进度，进度行只包含数量。预检阶段的 `checked` 统计所选来源，包括最后会跳过的会话。写入阶段的 `processed` 只统计实际进入复制队列的会话。预演也支持 `--progress`，成功时 `--json` 的标准输出和确认令牌不受影响。
+
+在 macOS 和 Linux 上，预检时按 Ctrl+C 会取消整份预览，命令以非零状态退出，不输出部分计划或确认令牌。写入阶段收到 Ctrl+C 后会在会话之间停止。仍有未开始的会话时，命令以非零状态退出，`not_started` 列出对应来源 ID，`results` 保留已处理的成功和失败项。强制结束进程可能拿不到报告。
 
 ```sh
-turnraft copy-project "$PWD" --from codex --to claude --dry-run --json
+turnraft copy-project "$PWD" --from codex --to claude --dry-run --progress --json
 turnraft copy-project "$PWD" --from codex --to claude --review TOKEN --progress --json
 ```
 

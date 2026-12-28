@@ -1,7 +1,7 @@
 //! Batch plans contain metadata only. Each conversation is validated and
 //! published independently, so one bad transcript need not lose other copies.
 use crate::{copies::Policy, Library, Receipt, Skipped};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -15,10 +15,11 @@ pub enum ProjectFilter {
     HideSensitive,
 }
 
-struct Destination<'a> {
-    to: &'a str,
-    filter: ProjectFilter,
-    include_repeats: bool,
+/// Optional destination-specific checks for a project preview.
+pub struct ProjectDestination<'a> {
+    pub to: &'a str,
+    pub filter: ProjectFilter,
+    pub include_repeats: bool,
 }
 
 #[derive(Serialize)]
@@ -113,7 +114,8 @@ fn validate<'a>(project: &Path, keys: impl Iterator<Item = &'a str>) -> Result<(
 
 impl Library {
     pub fn preview_project(&self, project: &Path, keys: &[String]) -> Result<Vec<ProjectItem>> {
-        self.plan_project(project, keys, None)
+        self.preview_project_controlled(project, keys, None, |_, _| true)?
+            .context("Project preview cancelled")
     }
 
     pub fn preview_project_without_images(
@@ -144,24 +146,32 @@ impl Library {
         filter: ProjectFilter,
         include_repeats: bool,
     ) -> Result<Vec<ProjectItem>> {
-        self.plan_project(
+        self.preview_project_controlled(
             project,
             keys,
-            Some(Destination {
+            Some(ProjectDestination {
                 to,
                 filter,
                 include_repeats,
             }),
-        )
+            |_, _| true,
+        )?
+        .context("Project preview cancelled")
     }
 
-    fn plan_project(
+    /// Report (checked, total) at session boundaries. A cancelled preview
+    /// returns None, never a partial plan or a token for a smaller selection.
+    pub fn preview_project_controlled(
         &self,
         project: &Path,
         keys: &[String],
-        destination: Option<Destination<'_>>,
-    ) -> Result<Vec<ProjectItem>> {
+        destination: Option<ProjectDestination<'_>>,
+        mut proceed: impl FnMut(usize, usize) -> bool,
+    ) -> Result<Option<Vec<ProjectItem>>> {
         validate(project, keys.iter().map(String::as_str))?;
+        if !proceed(0, keys.len()) {
+            return Ok(None);
+        }
         let index = self.journal.open(false)?;
         let mut items = Vec::with_capacity(keys.len());
         let mut scan = crate::Scan::new(self);
@@ -267,6 +277,9 @@ impl Library {
                 privacy: Default::default(),
                 issue: Some(e.to_string()),
             }));
+            if !proceed(items.len(), keys.len()) {
+                return Ok(None);
+            }
         }
         // Prefer the original source to a copy that may have lost a tool or
         // image on the way. Never combine unrelated sessions by title or text.
@@ -288,7 +301,7 @@ impl Library {
                 }
             }
         }
-        Ok(items)
+        Ok(Some(items))
     }
 
     /// Resolve only the previous copies explicitly checked in the desktop

@@ -18,7 +18,17 @@ for (let i = 0; i < 500; i++)
   messages.push({role: "assistant", detail: {kind: "result", id: "job-" + i},
     text: i === 475 ? "A **receipt**" : "Output " + i});
 messages.push({role: "assistant", text: "Last **receipt**"});
-window.__TAURI__ = {core: {invoke: async (cmd, args) => {
+let finishPreview;
+window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
+  if (cmd === "preview_project") {
+    args.progress.onmessage({ job: 42, checked: 137, total: args.keys.length });
+    return new Promise(resolve => { finishPreview = resolve; });
+  }
+  if (cmd === "stop_project_copy" && args.job === 42) {
+    finishPreview(null);
+    return true;
+  }
+  if (cmd === "migrate_project") throw new Error("Unexpected write");
   if (cmd === "desk_request" && args.req.op === "teams") {
     const team = { id:"group", lead:"codex", members:["claude"], writers:[], name:"Review", workspace:row.project };
     if (args.req.action === "list") return {teams:[team], clients:[], jobs:[
@@ -114,6 +124,16 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   get("back-filters").click();
   key(filter, "Escape");
   require(!filter.value && get("check-all").checked, "Restore batch filter");
+  get("move-project").click();
+  const preview = () => document.querySelector(".project-progress[open]");
+  for (let i = 0; i < 30 && !preview(); i++) await wait();
+  require(preview()?.querySelector("strong").textContent === "137 / 501", "Batch preview counts");
+  const cancelPreview = preview().querySelector("button");
+  require(cancelPreview.getBoundingClientRect().bottom <= innerHeight, "Preview cancel offscreen");
+  cancelPreview.click();
+  await wait();
+  require(!preview() && document.activeElement === get("move-project") && get("check-all").checked &&
+    !get("confirm").open && !get("error").open, "Batch preview cancellation");
   get("exit-batch").click();
   await wait();
   get("scan-issues").click();

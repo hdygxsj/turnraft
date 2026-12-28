@@ -44,7 +44,7 @@ async function check(browser, zh) {
         ...args.keys.flatMap(key => ["--only", key])).items;
     return {};
   });
-  await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge } }; });
+  await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } }; });
   const shot = async name => page.screenshot({ path: "target/" + name + "-" + lang + ".png", animations: "disabled" });
   const notice = page.locator("#notice-actions");
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);

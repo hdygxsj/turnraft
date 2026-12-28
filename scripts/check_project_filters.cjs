@@ -49,7 +49,7 @@ async function check(browser, en) {
       };
     }
     if (cmd === "preview_project") {
-      requests.push(args);
+      requests.push({ project: args.project, keys: args.keys });
       return args.keys.map((key) => ({
         key,
         version: "a".repeat(64),
@@ -67,7 +67,40 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript(() => {
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.previewChannels = [];
+    window.stopJobs = [];
+    window.__TAURI__ = {
+      core: {
+        Channel: class {},
+        async invoke(cmd, args) {
+          if (cmd === "stop_project_copy") {
+            window.stopJobs.push(args.job);
+            if (window.stopJobs.length === 1) throw Error("Delivery failed");
+            return args.job === 21;
+          }
+          if (cmd !== "preview_project") return window.bridge(cmd, args);
+          const { project, keys, progress } = args;
+          const result = await window.bridge(cmd, { project, keys });
+          window.previewChannels.push(progress);
+          switch (window.previewChannels.length) {
+            case 1:
+            case 2: {
+              // Keep progress delivery and worker completion independently controllable.
+              const cancelled = await new Promise((resolve) => {
+                window.finishPreview = resolve;
+              });
+              return cancelled ? null : result;
+            }
+            case 3:
+              return result.slice(1);
+            case 4:
+              return [...result.slice(1), result.at(-1)];
+            default:
+              return result;
+          }
+        },
+      },
+    };
   });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
   const field = page.locator("#batch-search");
@@ -121,6 +154,75 @@ async function check(browser, en) {
     path: "target/batch-filters-" + (en ? "en" : "zh") + ".png",
     animations: "disabled",
   });
+  const progress = page.locator(".project-progress[open]");
+  const cancel = progress.locator("button");
+  const update = (channel, job, checked) =>
+    page.evaluate(
+      ([index, id, n]) =>
+        window.previewChannels[index].onmessage({ job: id, checked: n, total: 5 }),
+      [channel, job, checked],
+    );
+  const stopped = async () => {
+    await progress.waitFor({ state: "detached" });
+    assert.equal(await page.locator("#confirm[open], #report[open], #error[open]").count(), 0);
+    assert.ok(
+      await page
+        .locator("#move-project")
+        .evaluate((b) => b === document.activeElement && !b.disabled),
+    );
+    assert.equal(await field.inputValue(), order);
+    assert.deepEqual(await selected(), keys);
+    assert.deepEqual(writes, []);
+  };
+  await page.click("#move-project");
+  await progress.waitFor();
+  await page.waitForFunction(() => window.previewChannels.length === 1);
+  await update(0, 21, 3);
+  await update(0, 21, 1);
+  await update(0, 22, 5);
+  assert.equal(await progress.locator("strong").innerText(), "3 / 5");
+  assert.equal(await progress.locator("progress").evaluate((n) => n.value), 3);
+  const status = await progress.innerText();
+  for (const r of rows) assert(!status.includes(r.title) && !status.includes(r.key));
+  assert(!status.includes(project));
+  await page.mouse.move(0, 0);
+  await page.screenshot({
+    path: "target/batch-preview-" + (en ? "en" : "zh") + ".png",
+    animations: "disabled",
+  });
+  await page.evaluate(() => window.batchCloseRequested());
+  assert.match(await progress.innerText(), en ? /before closing/ : /关闭窗口/);
+  await cancel.click();
+  await progress.getByText(en ? /Try again/ : /重试/).waitFor();
+  await cancel.click();
+  assert.ok(await cancel.isDisabled());
+  await page.evaluate(() => window.finishPreview(true));
+  await stopped();
+
+  // Cancel before the first progress packet. Even if the worker already
+  // completed, the late plan must not open the destination dialog.
+  await page.click("#move-project");
+  await progress.waitFor();
+  await page.waitForFunction(() => window.previewChannels.length === 2);
+  await page.keyboard.press("Escape");
+  await update(0, 21, 5);
+  assert.equal(await progress.locator("strong").innerText(), "0 / 5");
+  await update(1, 22, 0);
+  await update(1, 22, 5);
+  assert.deepEqual(await page.evaluate(() => window.stopJobs), [21, 21, 22]);
+  await page.evaluate(() => window.finishPreview(false));
+  await stopped();
+
+  for (let i = 0; i < 2; i++) {
+    await page.click("#move-project");
+    await page.locator("#error[open]").waitFor();
+    assert.match(await page.innerText("#error-text"), en ? /does not match/ : /不一致/);
+    await page.keyboard.press("Escape");
+    await page.locator("#batch-search").waitFor();
+    assert.deepEqual(await selected(), keys);
+    assert.deepEqual(writes, []);
+  }
+
   await page.click("#move-project");
   await page.waitForSelector("#confirm[open]");
   assert.deepEqual(requests.at(-1), { project, keys });

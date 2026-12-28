@@ -330,7 +330,21 @@ async function reviewProject(retry = null) {
   let plans;
   lockProject(true, "checking");
   try {
-    plans = await invoke("preview_project", { project, keys });
+    plans = await runProjectPreview(project, keys);
+    if (plans === null) {
+      feedback(txt("已取消预览，未创建副本", "Preview cancelled. No copies created."));
+      return;
+    }
+    // Never let an incomplete or duplicated reply become a new selection.
+    const remaining = new Set(keys);
+    if (!Array.isArray(plans) || plans.length !== keys.length ||
+        plans.some(p => !remaining.delete(p?.key))) {
+      projectError(txt(
+        "预览与勾选的会话不一致。请重新检查，未创建副本。",
+        "The preview does not match the selection. Check again. No copies were created.",
+      ));
+      return;
+    }
     if (!retry) {
       const { groups, incomplete } = await pendingCopies.read(project, keys);
       retry = { ...pendingFilters(groups), incomplete };
@@ -340,6 +354,7 @@ async function reviewProject(retry = null) {
     return;
   } finally {
     lockProject(false);
+    if (plans === null) $("move-project").focus({ preventScroll: true });
   }
   const targets = Array.from(new Set(plans.flatMap((p) => p.targets)))
     .filter((to) => !retry?.to || retry.to === to);

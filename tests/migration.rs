@@ -308,6 +308,54 @@ fn batch_rechecks_scope_and_stale_sources_and_keeps_successful_copies() {
 }
 
 #[test]
+fn preview_reports_every_source_and_discards_partial_and_late_cancellations() {
+    let s = Store::new();
+    let project = s.root.path();
+    let (first, original) = s.sample();
+    let (second, _) = s.sample();
+    let keys = vec![first, "codex:missing".to_string(), second];
+    let before = fs::read(&original).unwrap();
+    for boundary in 0..=keys.len() {
+        let mut events = vec![];
+        let result = s
+            .lib
+            .preview_project_controlled(project, &keys, None, |done, total| {
+                events.push((done, total));
+                done != boundary
+            })
+            .unwrap();
+        assert!(result.is_none());
+        assert_eq!(
+            events,
+            (0..=boundary)
+                .map(|done| (done, keys.len()))
+                .collect::<Vec<_>>()
+        );
+    }
+    let mut events = vec![];
+    let complete = s
+        .lib
+        .preview_project_controlled(project, &keys, None, |done, total| {
+            events.push((done, total));
+            true
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(events, [(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert!(complete[1].issue.is_some());
+    assert_eq!(
+        serde_json::to_value(complete).unwrap(),
+        serde_json::to_value(s.lib.preview_project(project, &keys).unwrap()).unwrap()
+    );
+    assert!(s
+        .lib
+        .preview_project_controlled(project, &[], None, |_, _| panic!("invalid scope"))
+        .is_err());
+    assert_eq!(before, fs::read(&original).unwrap());
+    assert_eq!(fs::read_dir(&s.claude).unwrap().count(), 0);
+}
+
+#[test]
 fn stopping_a_batch_keeps_finished_receipts_and_skips_unstarted_sources() {
     use turnraft::{ProjectCopy, Selection};
     let s = Store::new();
@@ -933,31 +981,17 @@ fn batch_result(c: &mut Command) -> Value {
 }
 
 #[cfg(unix)]
-#[test]
-fn interrupt_project_cli_prints_unstarted_keys_and_retry_only_writes_the_rest() {
+fn interrupt_batch_at(
+    command: &mut Command,
+    db: &rusqlite::Connection,
+    wait_for: &'static str,
+) -> (std::process::Output, Vec<String>) {
     use std::{
         io::{BufRead, BufReader},
         process::Stdio,
         time::Duration,
     };
-    let s = Store::new();
-    s.sample();
-    batch_result(&mut batch_command(&s));
-    for _ in 0..6 {
-        s.sample();
-    }
-    let reviewed = batch_result(batch_command(&s).arg("--dry-run"));
-    assert_eq!(reviewed["ready"], 6);
-    // A write lock allows preflight reads but prevents publication until
-    // we have received the first progress line and signalled the child.
-    let db = rusqlite::Connection::open(s.root.path().join(".turnraft/copies.sqlite")).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let mut child = batch_command(&s)
-        .args([
-            "--progress",
-            "--review",
-            reviewed["review"]["token"].as_str().unwrap(),
-        ])
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -968,7 +1002,7 @@ fn interrupt_project_cli_prints_unstarted_keys_and_retry_only_writes_the_rest() 
         let mut log = vec![];
         for line in BufReader::new(stderr).lines() {
             let line = line.unwrap();
-            if log.is_empty() {
+            if line == wait_for {
                 let _ = tx.send(line.clone());
             }
             log.push(line);
@@ -985,11 +1019,92 @@ fn interrupt_project_cli_prints_unstarted_keys_and_retry_only_writes_the_rest() 
     db.execute_batch("ROLLBACK").unwrap();
     let out = child.wait_with_output().unwrap();
     let log = lines.join().unwrap();
+    assert_eq!(progress.as_deref(), Some(wait_for), "{log:?}");
+    (out, log)
+}
+
+#[test]
+fn progress_during_dry_run_only_reports_counts_without_changing_approval() {
+    let s = Store::new();
+    s.sample();
+    s.sample();
+    let quiet = batch_result(batch_command(&s).arg("--dry-run"));
+    let out = batch_command(&s)
+        .args(["--dry-run", "--progress"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
     assert_eq!(
-        progress.as_deref(),
-        Some("0/6 processed, 0 created, 0 previous, 0 failed"),
-        "{log:?}"
+        String::from_utf8(out.stderr).unwrap(),
+        "0/2 checked\n1/2 checked\n2/2 checked\n"
     );
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), quiet);
+    assert!(!s.root.path().join(".turnraft/copies.sqlite").exists());
+    assert_eq!(fs::read_dir(&s.claude).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_preview_does_not_return_a_partial_token_or_start_copying() {
+    let s = Store::new();
+    s.sample();
+    batch_result(&mut batch_command(&s));
+    s.sample();
+    s.sample();
+    let reviewed = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(reviewed["ready"], 2);
+    let db = rusqlite::Connection::open(s.root.path().join(".turnraft/copies.sqlite")).unwrap();
+    for dry_run in [true, false] {
+        // Hold the read-only preview at its first journal read until SIGINT.
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let mut command = batch_command(&s);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let (out, log) = interrupt_batch_at(command.arg("--progress"), &db, "0/3 checked");
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(log.last().unwrap().contains("Preview cancelled"), "{log:?}");
+        assert!(log.iter().all(|line| !line.contains("processed")));
+        assert_eq!(batch_result(batch_command(&s).arg("--dry-run")), reviewed);
+        assert_eq!(
+            s.lib
+                .list()
+                .sessions
+                .iter()
+                .filter(|r| r.app == "claude")
+                .count(),
+            1
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_project_cli_prints_unstarted_keys_and_retry_only_writes_the_rest() {
+    let s = Store::new();
+    s.sample();
+    batch_result(&mut batch_command(&s));
+    for _ in 0..6 {
+        s.sample();
+    }
+    let reviewed = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(reviewed["ready"], 6);
+    // A write lock allows preflight reads but prevents publication until
+    // we have received the first write progress line and signalled the child.
+    let db = rusqlite::Connection::open(s.root.path().join(".turnraft/copies.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (out, log) = interrupt_batch_at(
+        batch_command(&s).args([
+            "--progress",
+            "--review",
+            reviewed["review"]["token"].as_str().unwrap(),
+        ]),
+        &db,
+        "0/6 processed, 0 created, 0 previous, 0 failed",
+    );
+    assert_eq!(log.first().unwrap(), "0/7 checked");
+    assert_eq!(log[7], "7/7 checked");
     assert!(!out.status.success());
     assert!(log.last().unwrap().contains("Copy stopped"));
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();

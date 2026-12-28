@@ -66,7 +66,8 @@ async function check(browser) {
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "preview_project") {
       previews.push(args);
-      assert.deepEqual(args, { project, keys: expected });
+      assert.equal(args.project, project);
+      assert.deepEqual(args.keys, expected);
       items = cli(...batch, ...only, "--dry-run").items;
       return items;
     }

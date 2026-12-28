@@ -60,7 +60,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 - [历史工具失败](docs/tool-failures-zh.png)。确认复制前可查看失败记录，点「查看原文」核对。Codex 的命令和 MCP 失败状态会随可匹配的结果一起复制。Claude Code 会保存失败截图，续聊时可能只发送文字。[各目标的处理方式](docs/guide.md#工具失败和续聊)
 - [内嵌图片](docs/inspect-image.png)。可以逐张查看并[排除敏感截图](docs/exclude-image.png)。Codex、Claude Code 和 OpenCode 支持工具截图。OpenCode 把截图附在结果文字后，复制回来时 Turnraft 可恢复原来的图文顺序。
 
-右键项目打开「批量复制」，可以[按关键词和来源 Agent 分批勾选](docs/guide.md#在项目内分批勾选)。点击「已选」可核对筛选外的会话。默认[跳过已有副本的版本](docs/guide.md#重复复制与重试)，未修改的副本也不会自动写回原 Agent。能多保留工具对或图片时，确认框会显示具体数量。[停止复制](docs/guide.md#停止批量复制)会等当前会话写完，失败和未开始的会话会列在[待处理](docs/pending-list-zh.png)中。重启后可按项目和目标重新核对。
+右键项目打开「批量复制」，可以[按关键词和来源 Agent 分批勾选](docs/guide.md#在项目内分批勾选)。点击「已选」可核对筛选外的会话。检查时可[取消预览](docs/batch-preview-zh.png)，保留当前勾选。默认[跳过已有副本的版本](docs/guide.md#重复复制与重试)，未修改的副本也不会自动写回原 Agent。能多保留工具对或图片时，确认框会显示具体数量。[停止复制](docs/guide.md#停止批量复制)会等当前会话写完，失败和未开始的会话会列在[待处理](docs/pending-list-zh.png)中。重启后可按项目和目标重新核对。
 
 也可以在终端先预演。用列表第一列的完整标识替换 `codex:UUID`，确认后再去掉 `--dry-run`。
 

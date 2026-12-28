@@ -70,7 +70,7 @@ async function check(browser, en) {
       };
     }
     if (cmd === "preview_project") {
-      requests.push(args);
+      requests.push({ project: args.project, keys: args.keys });
       return args.keys.map((key) => ({
         key,
         version,
@@ -88,7 +88,7 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript((settings) => {
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
     for (const [key, value] of Object.entries(settings)) localStorage.setItem(key, value);
   }, settings);
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);

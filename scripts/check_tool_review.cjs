@@ -116,7 +116,7 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript(() => {
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
   });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
   const open = page.locator("#losses .inspect-tools");

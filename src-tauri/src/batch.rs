@@ -1,4 +1,4 @@
-//! A project copy owns its slot until the blocking worker has returned.
+//! A project preview or copy owns its slot until the blocking worker has returned.
 //! Never hold the slot lock across filesystem work or a webview call.
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{ipc::Channel, AppHandle, Manager, WebviewWindow};
-use turnraft::{Library, Outcome, ProjectCopy, ProjectProgress, Selection};
+use turnraft::{Library, Outcome, ProjectCopy, ProjectItem, ProjectProgress, Selection};
 
 #[derive(Default, Clone)]
 pub struct Queue(Arc<Mutex<Slot>>);
@@ -60,19 +60,36 @@ impl Queue {
 
 impl Job {
     fn update(&mut self, progress: &Channel<Update>, counts: ProjectProgress) -> bool {
-        // Throttle only rendering. Check for a stop between every pair of writes.
-        if counts.processed() == counts.total
+        self.report(
+            progress,
+            Update {
+                job: self.id,
+                counts,
+            },
+            counts.processed() == counts.total,
+        )
+    }
+
+    fn preview(&mut self, progress: &Channel<PreviewUpdate>, checked: usize, total: usize) -> bool {
+        self.report(
+            progress,
+            PreviewUpdate {
+                job: self.id,
+                checked,
+                total,
+            },
+            checked == total,
+        )
+    }
+
+    fn report<T: Serialize>(&mut self, progress: &Channel<T>, update: T, last: bool) -> bool {
+        // Only throttle rendering. Both workers check cancellation on every row.
+        if last
             || self
                 .last
                 .is_none_or(|at| at.elapsed() >= Duration::from_millis(60))
         {
-            if progress
-                .send(Update {
-                    job: self.id,
-                    counts,
-                })
-                .is_err()
-            {
+            if progress.send(update).is_err() {
                 return false;
             }
             self.last = Some(Instant::now());
@@ -126,6 +143,36 @@ pub struct Update {
     job: u64,
     #[serde(flatten)]
     counts: ProjectProgress,
+}
+
+#[derive(Serialize)]
+pub struct PreviewUpdate {
+    job: u64,
+    checked: usize,
+    total: usize,
+}
+
+#[tauri::command]
+pub async fn preview_project(
+    window: WebviewWindow,
+    project: PathBuf,
+    keys: Vec<String>,
+    progress: Channel<PreviewUpdate>,
+) -> Result<Option<Vec<ProjectItem>>, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    let mut job = window.state::<Queue>().begin()?;
+    super::work(move || {
+        Library::local()
+            .and_then(|lib| {
+                lib.preview_project_controlled(&project, &keys, None, |checked, total| {
+                    job.preview(&progress, checked, total)
+                })
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -200,6 +247,38 @@ mod tests {
         assert_eq!(
             terminal,
             serde_json::json!({"job":next.id,"total":2,"created":1,"previous":0,"failed":1})
+        );
+    }
+
+    #[test]
+    fn preview_sends_counts_only_and_cannot_stop_a_later_copy() {
+        let queue = Queue::default();
+        let mut job = queue.begin().unwrap();
+        let id = job.id;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let channel = Channel::<PreviewUpdate>::new(move |body| {
+            let tauri::ipc::InvokeResponseBody::Json(data) = body else {
+                panic!("Expected JSON")
+            };
+            tx.send(serde_json::from_str::<serde_json::Value>(&data).unwrap())
+                .unwrap();
+            Ok(())
+        });
+        assert!(job.preview(&channel, 0, 10));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::json!({"job":id,"checked":0,"total":10})
+        );
+        assert!(queue.stop(id));
+        assert!(!job.preview(&channel, 1, 10));
+        drop(job);
+        let mut next = queue.begin().unwrap();
+        assert!(!queue.stop(id));
+        assert!(next.preview(&channel, 0, 2));
+        assert!(next.preview(&channel, 2, 2));
+        assert_eq!(
+            rx.try_iter().last().unwrap(),
+            serde_json::json!({"job":next.id,"checked":2,"total":2})
         );
     }
 

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::path::PathBuf;
-use turnraft::{Catalog, Library, Preview, ProjectItem, Receipt, Selection};
+use turnraft::{Catalog, Library, Preview, Receipt, Selection};
 
 async fn work<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -134,16 +134,6 @@ async fn migrate(
                     hide_sensitive.unwrap_or_default(),
                 )
             })
-            .map_err(|e| e.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn preview_project(project: PathBuf, keys: Vec<String>) -> Result<Vec<ProjectItem>, String> {
-    work(move || {
-        Library::local()
-            .and_then(|lib| lib.preview_project(&project, &keys))
             .map_err(|e| e.to_string())
     })
     .await
@@ -333,7 +323,7 @@ fn main() {
             check_copies,
             copy_review,
             migrate,
-            preview_project,
+            batch::preview_project,
             review_project_repeats,
             batch::migrate_project,
             batch::stop_project_copy,

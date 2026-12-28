@@ -25,7 +25,10 @@ use scan::Scan;
 pub use scan::ScanIssues;
 mod stores;
 pub mod teams;
-pub use project::{Outcome, ProjectCopy, ProjectFilter, ProjectItem, ProjectProgress, Selection};
+pub use project::{
+    Outcome, ProjectCopy, ProjectDestination, ProjectFilter, ProjectItem, ProjectProgress,
+    Selection,
+};
 use stores::STORES;
 
 use adapters::{adapter, Adapter, ADAPTERS};

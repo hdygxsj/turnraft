@@ -72,7 +72,9 @@ async function check(browser, en) {
       assert(!JSON.stringify(p).includes("base64,"));
       return p;
     }
-    if (cmd === "preview_project") return cli("copy-project", project, "--to", "claude", "--dry-run").items;
+    if (cmd === "preview_project")
+      return cli("copy-project", project, "--to", "claude", "--dry-run",
+        ...args.keys.flatMap((key) => ["--only", key])).items;
     if (cmd === "copy_review") {
       const plan = cli("copy",args.key,"--to",args.to,"--dry-run",...skip(args.excludedImages));
       assert.equal(plan.version,args.version);
