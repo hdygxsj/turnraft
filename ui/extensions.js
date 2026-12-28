@@ -219,9 +219,45 @@ function layoutName(value) {
     : "mcp.servers.<name> · disabled";
 }
 
+const mcpFiles = new Map();
+
+async function openCodeFiles(project) {
+  const { files, selected } = await desk({ op: "mcp_files", kind: "mcp", app: "opencode", project });
+  const remembered = mcpFiles.get(project || "");
+  const file = files.some(row => row.file === remembered) ? remembered : selected;
+  return { file, files };
+}
+
+function fileInfo(row) {
+  if (row.invalid) return txt("无法读取", "Unreadable");
+  if (!row.exists) return txt("新文件", "New file");
+  return [row.count + txt(" 个服务", row.count === 1 ? " service" : " services"), row.layout && layoutName(row.layout)]
+    .filter(Boolean).join(" · ");
+}
+
+async function chooseOpenCodeFile(project, source = false) {
+  const { file, files } = await openCodeFiles(project);
+  if (files.length === 1) return file;
+  const dialog = sheet(source ? txt("选择 OpenCode 来源文件", "Choose the OpenCode source")
+    : txt("选择 OpenCode 目标文件", "Choose the OpenCode destination"));
+  dialog.d.classList.add("mcp-layout");
+  return new Promise(resolve => {
+    for (const row of files) {
+      const choice = action("", "mcp-format", () => {
+        resolve(row.file);
+        dialog.close();
+      });
+      choice.disabled = !!row.invalid || (source && !row.exists);
+      choice.append(el("code", "", row.file), el("span", "", fileInfo(row)), icon("right"));
+      dialog.body.append(choice);
+    }
+    dialog.d.addEventListener("close", () => resolve(null), { once: true });
+  });
+}
+
 // Ask once per first write, including a batch. No binary is run to infer a version.
-async function openCodeLayout(project) {
-  const doc = await desk({ kind: "mcp", op: "get", app: "opencode", project });
+async function openCodeLayout(project, file) {
+  const doc = await desk({ kind: "mcp", op: "get", app: "opencode", project, file });
   if (doc.layout) return doc.layout;
   const dialog = sheet(txt("选择 OpenCode 配置格式", "Choose the OpenCode format"));
   dialog.d.classList.add("mcp-layout");
@@ -235,7 +271,7 @@ async function openCodeLayout(project) {
   return new Promise(resolve => {
     for (const [value, label] of [
       ["direct", txt("已在 OpenCode 1.3.3 验证", "Tested with OpenCode 1.3.3")],
-      ["servers", txt("使用 servers 分组的版本", "Clients using the servers group")],
+      ["servers", txt("已在 OpenCode 2.6.7 验证", "Tested with OpenCode 2.6.7")],
     ]) {
       const choice = action("", "mcp-format", () => {
         resolve(value);
@@ -250,9 +286,11 @@ async function openCodeLayout(project) {
 
 async function confirmChange(req, parent) {
   if (req.kind === "mcp" && req.app === "opencode" && ["copy","add"].includes(req.op)) {
-    const layout = await openCodeLayout(req.project);
+    const file = req.file || await chooseOpenCodeFile(req.project);
+    if (!file) return;
+    const layout = await openCodeLayout(req.project, file);
     if (!layout) return;
-    req = { ...req, layout };
+    req = { ...req, file, layout };
   }
   const plan = await desk(req);
   const x = sheet(
@@ -413,6 +451,30 @@ async function extensions(request) {
   }
   if (toolPage === "mcp") controls.append(button(t("heatmap"), () => openActivity("mcp")));
   a.replaceChildren(heading(t(toolPage), controls));
+  if (kind === "mcp" && app === "opencode") {
+    const { file, files } = await openCodeFiles(project);
+    if (request !== toolRequest) return;
+    base.file = file;
+    if (files.length > 1) {
+      side().append(picker(
+        files.map(row => [row.file, row.file + " · " + fileInfo(row)]),
+        file,
+        value => {
+          mcpFiles.set(project || "", value);
+          refreshPage();
+        },
+        { id: "mcp-file", label: txt("MCP 配置文件", "MCP configuration file"),
+          display: text => text.split(" · ")[0] },
+      ));
+    }
+    if (history) {
+      const catalog = await desk({ ...base, op: "backups" });
+      if (request !== toolRequest) return;
+      a.append(el("p", "desk-path", catalog.path));
+      showBackups(base, controls, catalog);
+      return;
+    }
+  }
   const doc = await desk({ ...base, op: "get" });
   if (request !== toolRequest) return;
   if (doc.files.length)
@@ -598,7 +660,7 @@ function showMcpServers(request, base, controls, doc) {
         testButton(local ? txt("运行测试", "Run test") : txt("测试连接", "Test"), async () => {
           status.textContent = "";
           const result = local
-            ? await invoke("test_stdio", { app, project, name: s.name, hash: doc.hash })
+            ? await invoke("test_stdio", { app, project, file: base.file, name: s.name, hash: doc.hash })
             : await desk({ ...req, op: "probe", hash: doc.hash });
           return () => {
             status.dataset.ok = "true";
@@ -611,7 +673,7 @@ function showMcpServers(request, base, controls, doc) {
           for (const id of filesFor("mcp", project).filter((v) => v !== app))
             x.body.append(
               button(names[id], () =>
-                confirmChange({ ...req, op: "copy", from: app, app: id }, x),
+                confirmChange({ ...req, op: "copy", from: app, from_file: base.file, app: id, file: null }, x),
               ),
             );
         }),
@@ -705,6 +767,9 @@ function environment(project) {
         if (req.kind === "mcp")
           tasks.at(-1).server = {
             name: req.name,
+            file: req.file,
+            from_file: req.from_file,
+            path: plan.path,
             details: plan.details,
             hash: plan.hash,
           };
@@ -813,11 +878,17 @@ function environment(project) {
           );
         } else {
           const base = { kind, project };
-          const doc = await desk({ ...base, op: "get", app: src });
+          const selectSource = kind === "mcp" && src === "opencode";
+          const fromFile = selectSource ? await chooseOpenCodeFile(project, true) : null;
+          if (selectSource && !fromFile) throw txt("已取消选择文件", "File selection cancelled");
+          const doc = await desk({ ...base, op: "get", app: src, file: fromFile });
           if (kind === "mcp") {
             const active = doc.items.filter((s) => s.enabled);
-            const layout = target === "opencode" && active.length ? await openCodeLayout(project) : null;
-            if (target === "opencode" && active.length && !layout)
+            const selectTarget = target === "opencode" && active.length;
+            const file = selectTarget ? await chooseOpenCodeFile(project) : null;
+            if (selectTarget && !file) throw txt("已取消选择文件", "File selection cancelled");
+            const layout = selectTarget ? await openCodeLayout(project, file) : null;
+            if (selectTarget && !layout)
               throw txt("已取消选择配置格式", "Format selection cancelled");
             for (const srv of active)
               await attempt(srv.name, () =>
@@ -827,6 +898,8 @@ function environment(project) {
                   from: src,
                   app: target,
                   name: srv.name,
+                  file,
+                  from_file: fromFile,
                   layout,
                 }),
               );
@@ -899,12 +972,14 @@ function environment(project) {
                 project,
                 names: servers.map((s) => s.name),
                 layout: servers[0].details.layout,
+                file: servers[0].file,
+                from_file: servers[0].from_file,
               };
               const batch = await desk(req);
               if (
                 servers.some(
                   (s, i) =>
-                    s.hash !== batch.hash ||
+                    s.path !== batch.path || s.hash !== batch.hash ||
                     JSON.stringify(s.details) !==
                       JSON.stringify(batch.details[i]),
                 )

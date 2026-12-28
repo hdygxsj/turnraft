@@ -149,6 +149,9 @@ body:has(#workspace:not([hidden])) {
   line-height: 1.3;
   font-weight: 500;
 }
+/* Keep the identifying .json or .jsonc suffix visible in a narrow sidebar. */
+#mcp-file { margin-top: 8px; width: 100%; }
+#mcp-file > span { direction: rtl; text-align: left; }
 .desk-picker > span {
   flex: 1 1 auto;
   min-width: 0;

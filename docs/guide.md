@@ -387,9 +387,23 @@ turnraft mcp-check opencode --json
 已有 MCP 服务时，Turnraft 沿用当前文件的格式。首次添加、单项复制或批量复制到空配置时，选一次客户端支持的格式，再预览命令和目标文件。取消不会写入。不会为了判断版本启动 OpenCode。
 
 - 本机实测 OpenCode 1.3.3 支持 `mcp.<服务名>`，用 `enabled: false` 停用。该版本拒绝下面的分组格式。
-- [OpenCode 分组格式](https://opencode.ai/docs/mcp-servers/)使用 `mcp.servers.<服务名>` 和 `disabled: true`。Turnraft 已用合成配置验证读写，尚未在对应版本客户端测试连接。
+- [OpenCode 分组格式](https://opencode.ai/docs/mcp-servers/)使用 `mcp.servers.<服务名>` 和 `disabled: true`。已在断网 Linux 容器用 OpenCode 2.6.7 和示例 stdio 服务验证连接、停用和重新启用。此处只验证 MCP。
 
-操作仅针对页面上方显示的文件。用户目录沿用 API 配置的选取规则，优先使用绝对路径 `OPENCODE_CONFIG`，否则在 OpenCode 配置目录依次查找 `opencode.jsonc`、`opencode.json`、`config.json`。项目下依次查找 `.opencode/opencode.json`、`.opencode/opencode.jsonc`、`opencode.json`、`opencode.jsonc`。没有文件时在相应目录创建 `opencode.json`。列表不合并父目录、其他层或组织策略。写入时若同一作用域的其他候选文件定义了同名服务或采用不同 MCP 格式，请先在 OpenCode 中核对。
+![选择 OpenCode 的 MCP 文件，示例配置](mcp-files-zh.png)
+
+同一位置有多个配置文件时，在 OpenCode 下方切换。列表、命令检查、连接测试和备份都针对选中的文件。复制到 OpenCode 或批量复制环境时，先选文件，再核对变更。文件选择在本次运行中按项目分别记住，不会切换 API 方案。
+
+- 用户目录优先使用绝对路径 `OPENCODE_CONFIG`，否则依次查找 `opencode.jsonc`、`opencode.json`、`config.json`。后者是旧版文件，2.6.7 测试中未加载它。
+- 项目优先查找 `.opencode/`，其次是根目录。同一目录两种后缀并存时，实测 1.3.3 优先使用 `opencode.json`，2.6.7 优先使用 `opencode.jsonc`。Turnraft 在检测到分组格式时默认选 JSONC，否则默认选 JSON。没有文件时默认新建 `opencode.json`。
+- 这些默认值用于选择编辑对象，客户端还可能合并父目录和组织策略。若其他候选文件定义了同名服务或采用不同 MCP 格式，Turnraft 会阻止修改服务。备份恢复按整个文件操作。
+
+命令行先列出候选文件，星号标出默认项。`--file` 只接收列表里的标识。查看项目配置时，给下列每条命令加上 `--project "$PWD"`，目录需要有已收录的会话。
+
+```sh
+turnraft mcp-check opencode --files
+turnraft mcp-check opencode --file opencode.jsonc --json
+turnraft backups list opencode --kind mcp --file opencode.jsonc
+```
 
 本地命令与参数合并为 `command` 数组。环境变量使用 `environment`，跨 Agent 复制仅提示省略的变量名。自定义请求头、OAuth、专属策略和工作目录不自动跨端复制。带有文件引用、环境变量替换或专属工作目录的命令请在 OpenCode 中测试。停用只改开关，编辑变量只改指定键。写入前保存快照，恢复整份文件会覆盖之后的更改。
 

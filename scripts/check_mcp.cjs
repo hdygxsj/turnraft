@@ -44,7 +44,8 @@ async function check(browser, home, en) {
   });
   const errors = [],
     calls = [];
-  let layout = null;
+  let layout = null, multiple = false;
+  const checkedFiles = [];
   const previews = [];
   let stale = false,
     release,
@@ -65,14 +66,24 @@ async function check(browser, home, en) {
     if (cmd !== "desk_request") return {};
     const req = args.req;
     if (req.app === "opencode") {
-      const path = "/Users/demo/.config/opencode/opencode.jsonc";
+      if (req.op === "mcp_files") {
+        const files = [{ file: "opencode.jsonc", count: layout ? 2 : 0, exists: true, layout }];
+        if (multiple) files.push({ file: "opencode.json", count: 1, exists: true, layout });
+        return { selected: files[0].file, files };
+      }
+      const path = "/Users/demo/.config/opencode/" + req.file;
+      if (req.op === "check_commands") {
+        checkedFiles.push(req.file);
+        return { items: [{ name: "Notes", status: "missing" }], issues: 1 };
+      }
+      if (req.op === "copy") assert.equal(req.file, multiple ? "opencode.json" : "opencode.jsonc");
       if (req.op === "get")
         return {
           path,
           hash: "shown",
           files: [],
           layout,
-          items: layout ? items.slice(0, 2) : [],
+          items: req.file === "opencode.json" ? items.slice(2, 3) : layout ? items.slice(0, 2) : [],
         };
       assert.equal(req.op, "copy");
       assert.equal(req.name, "Books");
@@ -227,6 +238,12 @@ async function check(browser, home, en) {
   assert.equal(await choices.count(), 0);
   assert.deepEqual(previews, [selected, selected]);
   await page.keyboard.press("Escape");
+  multiple = true;
+  await copyTarget.click();
+  await choices.nth(1).click();
+  await preview.waitFor();
+  assert.deepEqual(previews, [selected, selected, selected]);
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await single.click();
   await page
@@ -279,6 +296,20 @@ async function check(browser, home, en) {
     .filter({ hasText: en ? "disabled" : "enabled" })
     .waitFor();
   assert.equal(await rows.count(), 2);
+  const file = page.locator("#mcp-file");
+  await file.click();
+  const option = page.getByRole("option", { name: /^opencode\.json ·/ });
+  await option.waitFor();
+  await page.screenshot({ path: "target/mcp-files-" + lang + ".png", animations: "disabled" });
+  await option.click();
+  await rows.filter({hasText:"Notes"}).waitFor();
+  assert.equal(await rows.count(), 1);
+  await single.click();
+  await page.locator(".mcp-notice").filter({ hasText: en ? "1 checked" : "已检查 1" }).waitFor();
+  assert.deepEqual(checkedFiles, ["opencode.json"]);
+  await page.locator("#reload").click();
+  await rows.filter({hasText:"Notes"}).waitFor();
+  assert.equal(await file.evaluate(b => b.value), "opencode.json");
   assert.deepEqual(errors, []);
   assert(!fs.existsSync(join(home, "launched")));
   assert.equal(fs.readFileSync(native, "utf8"), config);

@@ -27,7 +27,7 @@ fn sandbox(name: &str) -> bool {
     let dir = tmp.path().canonicalize().unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"]).env_clear();
-    if name == "native_opencode_mcp" {
+    if matches!(name, "native_opencode_mcp" | "native_opencode_v2_mcp") {
         command
             .arg("--ignored")
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -697,17 +697,50 @@ fn native_opencode_mcp() {
     if !sandbox("native_opencode_mcp") {
         return;
     }
+    native_mcp_roundtrip(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Only run inside a dedicated offline container with OpenCode 2.6.7"]
+fn native_opencode_v2_mcp() {
+    if std::env::var_os("TURNRAFT_TEST_SANDBOX").is_none() {
+        assert_eq!(
+            std::env::var("TURNRAFT_ISOLATED_CONTAINER").as_deref(),
+            Ok("1")
+        );
+    }
+    if sandbox("native_opencode_v2_mcp") {
+        native_mcp_roundtrip(true);
+    }
+}
+
+fn native_mcp_roundtrip(grouped: bool) {
     let home = std::env::current_dir().unwrap();
     let project = home.join("sample");
     fs::create_dir(&project).unwrap();
+    if grouped {
+        let path = Command::new("opencode")
+            .args(["debug", "paths", "home"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            Path::new(String::from_utf8_lossy(&path.stdout).trim()),
+            home
+        );
+        let version = Command::new("opencode").arg("--version").output().unwrap();
+        assert!(String::from_utf8_lossy(&version.stdout).contains("2.6.7"));
+    }
     put(
         "server.sh",
         r#"#!/bin/sh
 printf '%s' "$DEMO" > "$HOME/launched"
 while IFS= read -r line; do
+ id=$(echo "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
  case "$line" in
-    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}}' ;;
-    *'"method":"tools/list"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}' ;;
+    *'"method":"server/discover"'*) echo '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32601,"message":"Method not found"}}' ;;
+    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}}' ;;
+    *'"method":"tools/list"'*) echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"tools":[]}}' ;;
  esac
 done
 "#,
@@ -717,27 +750,47 @@ done
         ".config/opencode/opencode.jsonc",
         "{\n  // Preserve this\n  \"$schema\": \"https://opencode.ai/config.json\"\n}\n",
     );
+    let layout = if grouped { "servers" } else { "direct" };
+    let sibling = r#"{"$schema":"https://opencode.ai/config.json"}"#;
+    put(".config/opencode/opencode.json", sibling);
     commit(
-        json!({"kind":"mcp","app":"opencode","op":"copy","from":"claude","layout":"direct","name":"example"}),
+        json!({"kind":"mcp","app":"opencode","op":"copy","from":"claude","layout":layout,"file":"opencode.jsonc","name":"example"}),
     );
-    let list = || {
-        let output = Command::new("opencode")
-            .args(["mcp", "list"])
-            .current_dir(&project)
-            .output()
-            .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.status.success() && text.contains("example"),
-            "{text}"
-        );
-        text
+    let check = |expected: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        // Version 2 starts a background service. The initial list can be empty.
+        let (ok, text) = loop {
+            let output = Command::new("opencode")
+                .args(["mcp", "list"])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let ok = output.status.success()
+                && text.contains("example")
+                && text.contains(expected)
+                && !text.contains("disconnected");
+            if ok || !grouped || std::time::Instant::now() >= deadline {
+                break (ok, text);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(180));
+        };
+        if grouped {
+            assert!(Command::new("opencode")
+                .args(["service", "stop"])
+                .current_dir(&project)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+        assert!(ok, "{text}");
     };
-    assert!(list().contains("connected"));
+    check("connected");
     assert_eq!(fs::read_to_string("launched").unwrap(), "");
     fs::remove_file("launched").unwrap();
     let toggle = |enable: bool| {
@@ -746,14 +799,17 @@ done
         );
     };
     toggle(false);
-    let stopped = list();
-    assert!(stopped.contains("disabled"), "{stopped}");
+    check("disabled");
     assert!(!Path::new("launched").exists());
     commit(
         json!({"kind":"mcp","op":"env","app":"opencode","name":"example","variable":"DEMO","value":"verified"}),
     );
     toggle(true);
-    assert!(list().contains("connected"));
+    check("connected");
+    assert_eq!(
+        fs::read_to_string(".config/opencode/opencode.json").unwrap(),
+        sibling
+    );
     assert_eq!(fs::read_to_string("launched").unwrap(), "verified");
     assert!(fs::read_to_string(".config/opencode/opencode.jsonc")
         .unwrap()
@@ -807,6 +863,19 @@ fn opencode_project_scope_preserves_user_settings_and_checks_native_paths() {
     let cursor: Value =
         serde_json::from_str(&fs::read_to_string("demo/.cursor/mcp.json").unwrap()).unwrap();
     assert_eq!(cursor["mcpServers"]["test"]["args"][0], json!(path));
+    put("demo/.opencode/opencode.json", "{}");
+    assert_eq!(
+        run(req("mcp_files", "")).unwrap()["selected"],
+        ".opencode/opencode.jsonc"
+    );
+    let mut explicit = req("get", "");
+    explicit["file"] = json!(".opencode/opencode.json");
+    assert_eq!(run(explicit).unwrap()["items"], json!([]));
+    put(file, r#"{"mcp":{"one":{"type":"local","command":["sh"]}}}"#);
+    assert_eq!(
+        run(req("mcp_files", "")).unwrap()["selected"],
+        ".opencode/opencode.json"
+    );
     assert!(!Path::new("demo/opencode.json").exists());
     assert!(!Path::new(".cursor/mcp.json").exists());
 }
@@ -841,4 +910,63 @@ fn opencode_mcp_rejects_mixed_layout_duplicate_and_active_api() {
         .to_string()
         .contains("Restore the active API"));
     assert_eq!(fs::read_to_string(file).unwrap(), profile["native"]);
+}
+
+#[test]
+fn opencode_secondary_file_snapshots_and_copy_follow_selection() {
+    if !sandbox("opencode_secondary_file_snapshots_and_copy_follow_selection") {
+        return;
+    }
+    let file = ".config/opencode/opencode.json";
+    let primary = ".config/opencode/opencode.jsonc";
+    let original = r#"{"mcp":{"servers":{"example":{"type":"local","command":["sh"]}}}}"#;
+    put(file, original);
+    put(primary, "{ /* primary */ }");
+    let req = |op: &str| json!({"kind":"mcp","app":"opencode","file":"opencode.json","name":"example","op":op});
+    let doc = run(req("get")).unwrap();
+    assert_eq!(doc["items"][0]["name"], "example");
+    let snapshot = run(req("snapshot")).unwrap();
+    let mut env = req("env");
+    env["variable"] = json!("TEST");
+    env["value"] = json!("private-value");
+    commit(env);
+    commit(
+        json!({"kind":"mcp","app":"cursor","op":"copy_set","from":"opencode","from_file":"opencode.json","names":["example"]}),
+    );
+    let target = fs::read_to_string(".cursor/mcp.json").unwrap();
+    assert!(target.contains("example") && !target.contains("private-value"));
+    let mut toggle = req("toggle");
+    toggle["enable"] = json!(false);
+    commit(toggle);
+    assert_eq!(run(req("get")).unwrap()["items"][0]["enabled"], false);
+    let mut restore = req("restore");
+    restore["id"] = snapshot["id"].clone();
+    restore["file"] = json!("opencode.jsonc");
+    assert!(run(restore.clone()).is_err());
+    restore["file"] = json!("opencode.json");
+    commit(restore);
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+    assert_eq!(fs::read_to_string(primary).unwrap(), "{ /* primary */ }");
+    fs::remove_file(file).unwrap();
+    assert!(run(req("get")).is_err());
+}
+
+#[test]
+fn opencode_secondary_writes_respect_active_profile() {
+    if !sandbox("opencode_secondary_writes_respect_active_profile") {
+        return;
+    }
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/turnraft-0.6.json")).unwrap();
+    let profile = &fixture["profiles"]["opencode"];
+    let mut state = profile["state"].clone();
+    let primary = ".config/opencode/opencode.jsonc";
+    state["backup"]["path"] = json!(std::env::current_dir().unwrap().join(primary));
+    put(".turnraft/opencode.json", &state.to_string());
+    put(primary, profile["native"].as_str().unwrap());
+    put(".config/opencode/opencode.json", "{}");
+    let req = json!({"kind":"mcp","app":"opencode","file":"opencode.json","op":"add","name":"test","layout":"direct","server":{"command":"sh"}});
+    assert!(run(req)
+        .unwrap_err()
+        .to_string()
+        .contains("Restore the active API"));
 }

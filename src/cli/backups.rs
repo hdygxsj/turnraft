@@ -12,7 +12,7 @@ pub struct Scope {
     /// Absolute path to a project in the local session catalog
     #[arg(long)]
     project: Option<PathBuf>,
-    /// Cursor .mdc file name within the project's rules directory
+    /// Cursor project rule or OpenCode MCP file identifier
     #[arg(long)]
     file: Option<String>,
 }
@@ -75,8 +75,9 @@ pub fn run(command: BackupCommand, json: bool) -> Result<()> {
     );
     ensure!(
         scope.file.is_none()
+            || (scope.agent == "opencode" && scope.kind == "mcp")
             || (scope.agent == "cursor" && scope.kind == "rules" && scope.project.is_some()),
-        "Choose a project Cursor rule for --file"
+        "Choose a project Cursor rule or an OpenCode MCP file"
     );
     request["kind"] = json!(scope.kind);
     request["app"] = json!(scope.agent);

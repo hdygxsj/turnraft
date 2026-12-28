@@ -85,6 +85,8 @@ In conversation mode, Codex members use a separate native thread for each approv
 
 Run `./turnraft mcp-check codex --json` with `codex`, `claude`, `cursor` or `opencode`. Add `--project "$PWD"` for an existing session project instead of user settings. Only entries in that file are checked. No child process or network request is made. The report includes server names and lookup sources, without arguments, paths, URLs or environment variables. The CLI and the desktop app may inherit different search paths.
 
+Run `./turnraft mcp-check opencode --files` to see file identifiers, MCP layouts and counts. The star marks Turnraft’s default. Use an identifier such as `./turnraft mcp-check opencode --file opencode.jsonc` or `./turnraft backups list opencode --kind mcp --file opencode.jsonc`. With both extensions in one project directory, OpenCode 1.3.3 favored JSON and 2.6.7 favored JSONC in local MCP tests. Turnraft defaults to JSONC when it sees the grouped format in either project file. Check your client’s active settings before making changes.
+
 Use `--strict` to exit unsuccessfully after printing a report with unresolved commands. Missing, relative, invalid and non-executable commands count as issues. Remote and disabled entries are skipped. A missing configuration produces an empty list. Finding a launcher does not verify its interpreter, dependencies or authentication.
 
 ## Check a Codex thread

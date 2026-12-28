@@ -206,3 +206,55 @@ fn opencode_custom_file_checks_both_layouts_without_exposing_nested_values() {
     }
     assert!(!home.join(".turnraft").exists());
 }
+
+#[test]
+fn opencode_catalog_and_file_selection_are_scoped_and_redacted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let dir = home.join(".config/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let explicit = home.join("private-location.jsonc");
+    fs::write(&explicit, "{}").unwrap();
+    fs::write(dir.join("opencode.jsonc"), "{malformed").unwrap();
+    fs::write(dir.join("opencode.json"), r#"{"mcp":{"servers":{"secret-name":{"type":"local","command":["sh","private-argument"]}}}}"#).unwrap();
+    let cli = |args: &[&str]| {
+        check(&home)
+            .env("OPENCODE_CONFIG", &explicit)
+            .arg("opencode")
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["--files"]);
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let catalog: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        catalog,
+        json!({"selected":"OPENCODE_CONFIG","files":[
+            {"file":"OPENCODE_CONFIG","exists":true,"layout":null,"count":0},
+            {"file":"opencode.jsonc","exists":true,"invalid":true},
+            {"file":"opencode.json","exists":true,"layout":"servers","count":1}
+        ]})
+    );
+    let out = cli(&["--file", "opencode.json", "--strict"]);
+    assert!(out.status.success());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["items"][0]["name"], "secret-name");
+    assert!(!result.to_string().contains("private-argument"));
+    for bad in [
+        "../opencode.json",
+        "config.json",
+        "opencode.jsonc",
+        explicit.to_str().unwrap(),
+    ] {
+        assert!(!cli(&["--file", bad]).status.success());
+    }
+    assert!(!check(&home)
+        .args(["codex", "--files"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!home.join(".turnraft").exists());
+}

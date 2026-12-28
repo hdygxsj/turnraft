@@ -34,7 +34,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 终端能用的 MCP 命令，在桌面版里却找不到？到「MCP」点[检查全部命令](docs/mcp-check-zh.png)，逐项查看程序来源、文件权限或路径问题。也可以运行 `turnraft mcp-check codex --json`。[检查范围和处理办法](docs/guide.md#检查-mcp-命令)
 
-「MCP」支持在 Codex、Claude Code、Cursor 和 OpenCode 之间复制服务。OpenCode 支持用户和项目 JSONC 配置，已存在的服务保持原格式。[第一次写入怎样选择格式](docs/guide.md#opencode-的-mcp-格式)
+「MCP」支持在 Codex、Claude Code、Cursor 和 OpenCode 之间复制服务。OpenCode 支持[切换用户和项目配置文件](docs/mcp-files-zh.png)，检查、复制与备份均按文件操作。[第一次写入怎样选择格式](docs/guide.md#opencode-的-mcp-格式)
 
 ## 从 0.6.0 升级
 

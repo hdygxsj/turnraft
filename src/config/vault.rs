@@ -56,16 +56,20 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
         kind != "api" || project.is_none(),
         "API profiles are user-scoped"
     );
-    if project.is_none()
-        && (kind == "api" || (kind == "mcp" && matches!(app, "codex" | "opencode")))
-    {
+    if kind == "mcp" && app == "opencode" {
+        return mcp::files::Files::new(project)?.config(rule);
+    }
+    ensure!(
+        kind != "mcp" || rule.is_none(),
+        "Only OpenCode MCP accepts a file selection"
+    );
+    if project.is_none() && (kind == "api" || (kind == "mcp" && app == "codex")) {
         return Config::local(app.into());
     }
     let root = project.unwrap_or(&base);
     if let Some(p) = project {
         crate::desk::project(p)?;
     }
-    let mut layers = Vec::new();
     let p = match (kind, app, project.is_some()) {
         ("rules", "claude", true) => root.join("CLAUDE.md"),
         ("rules", "codex", true) => root.join("AGENTS.md"),
@@ -98,43 +102,10 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
         ("mcp", "cursor", _) => root.join(".cursor/mcp.json"),
         ("mcp", "codex", true) => root.join(".codex/config.toml"),
         ("mcp", "claude", true) => root.join(".mcp.json"),
-        ("mcp", "opencode", true) => {
-            ensure!(
-                !root.join(".opencode").is_symlink(),
-                "Linked directory not supported"
-            );
-            let mut files = [
-                ".opencode/opencode.json",
-                ".opencode/opencode.jsonc",
-                "opencode.json",
-                "opencode.jsonc",
-            ]
-            .map(|file| root.join(file))
-            .to_vec();
-            let mut chosen = 2;
-            for (i, file) in files.iter().enumerate() {
-                if file.is_symlink() || file.try_exists()? {
-                    chosen = i;
-                    break;
-                }
-            }
-            let path = files.remove(chosen);
-            layers = files;
-            path
-        }
         _ => bail!("Unsupported file or scope"),
     };
     for parent in p.ancestors().skip(1).take_while(|x| *x != root) {
         ensure!(!parent.is_symlink(), "Linked directory not supported")
-    }
-    if app == "opencode" && kind == "mcp" {
-        // An explicit OPENCODE_CONFIG may name the project file. Use the
-        // same profile lock, snapshots and restoration guard in both views.
-        let mut user = Config::local("opencode".into())?;
-        if user.path == p {
-            user.layers.extend(layers);
-            return Ok(user);
-        }
     }
     Ok(Config {
         storage: base
@@ -142,7 +113,7 @@ fn setting(kind: &str, app: &str, project: Option<&Path>, rule: Option<&str>) ->
             .join(format!("{}.json", digest(p.to_str()))),
         path: p,
         app: app.into(),
-        layers,
+        layers: vec![],
     })
 }
 
@@ -215,7 +186,7 @@ pub fn run(req: &Value) -> Result<Value> {
         let name = req["name"].as_str().context("Missing server")?;
         let project = req["project"].as_str().map(Path::new);
         return mcp::probe(
-            &setting("mcp", app, project, None)?,
+            &setting("mcp", app, project, req["file"].as_str())?,
             name,
             req["hash"].as_str(),
         );
@@ -230,6 +201,10 @@ pub fn run_local(req: &Value) -> Result<Value> {
     let kind = field("kind")?;
     let app = field("app")?;
     let project = req["project"].as_str().map(Path::new);
+    let open_code = kind == "mcp" && app == "opencode";
+    if open_code && op == "mcp_files" {
+        return mcp::files::Files::new(project)?.options();
+    }
     let c = setting(kind, app, project, req["file"].as_str())?;
     let markdown = matches!(kind, "rules" | "notes");
     if matches!(op, "backups" | "clean_backups") {
@@ -269,6 +244,11 @@ pub fn run_local(req: &Value) -> Result<Value> {
             json!({"layout":layout,"path":c.path,"exists":body.is_some(),"hash":digest(body.as_deref()),"body":if markdown{body.as_deref()}else{None},"files":files,"items":items}),
         );
     }
+    let other_layer = if open_code {
+        mcp::files::guard(&c)?
+    } else {
+        None
+    };
     let (mut output,change)=c.locked(|state,old|{
         if op=="snapshot"{return Ok((json!({"id":capture(&c,state,old,"manual")?}),None))}
         let mut restored=None;
@@ -277,6 +257,7 @@ pub fn run_local(req: &Value) -> Result<Value> {
         let next=match op{
             "restore"=>{
                 let snap=snapshot(&c,field("id")?)?;
+                ensure!(other_layer.is_none()||snap.active.is_none(),"Restore this API snapshot from its original profile file");
                 restored=snap.active;
                 snap.body
             }
@@ -345,8 +326,19 @@ pub fn test_reviewed_stdio(
     hash: &str,
     approve: impl FnOnce(&str) -> bool,
 ) -> Result<Value> {
+    test_selected_stdio(app, name, project, None, hash, approve)
+}
+#[cfg(unix)]
+pub fn test_selected_stdio(
+    app: &str,
+    name: &str,
+    project: Option<&Path>,
+    file: Option<&str>,
+    hash: &str,
+    approve: impl FnOnce(&str) -> bool,
+) -> Result<Value> {
     mcp::stdio(
-        &setting("mcp", app, project, None)?,
+        &setting("mcp", app, project, file)?,
         name,
         Some(hash),
         approve,

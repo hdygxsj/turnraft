@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod files;
 pub(super) mod open_code;
 use crate::executables::{Launcher, Problem, Search};
 use std::time::{Duration, Instant};
@@ -228,7 +229,7 @@ pub(super) fn change(
                 "Server already exists"
             );
             let source = if let Some(from) = req["from"].as_str() {
-                let src = setting("mcp", from, project, None)?;
+                let src = setting("mcp", from, project, req["from_file"].as_str())?;
                 servers(&src, read_native(&src.path)?.as_deref())?[name].clone()
             } else {
                 req["server"].clone()

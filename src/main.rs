@@ -227,6 +227,12 @@ enum Command {
         /// Check the project configuration instead of user settings
         #[arg(long)]
         project: Option<std::path::PathBuf>,
+        /// Select a known OpenCode file by the identifier from --files
+        #[arg(long)]
+        file: Option<String>,
+        /// List OpenCode file identifiers, layouts and server counts
+        #[arg(long,conflicts_with_all=["file","strict"])]
+        files: bool,
         /// Return a nonzero exit code for unresolved commands
         #[arg(long)]
         strict: bool,
@@ -473,11 +479,42 @@ fn main() -> Result<()> {
         Command::McpCheck {
             agent,
             project,
+            file,
+            files,
             strict,
         } => {
+            ensure!(
+                agent == "opencode" || (!files && file.is_none()),
+                "File selection requires OpenCode"
+            );
             let report = turnraft::config::vault::run_local(&serde_json::json!({
-                "op":"check_commands","kind":"mcp","app":agent,"project":project
+                "op":if files{"mcp_files"}else{"check_commands"},"kind":"mcp","app":agent,"project":project,"file":file
             }))?;
+            if files {
+                if args.json {
+                    println!("{}", serde_json::to_string(&report)?)
+                } else {
+                    for row in report["files"].as_array().into_iter().flatten() {
+                        let mark = if row["file"] == report["selected"] {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        let mode = if row["invalid"] == true {
+                            "unreadable"
+                        } else {
+                            row["layout"].as_str().unwrap_or("empty")
+                        };
+                        println!(
+                            "{mark} {}  {mode}  {}",
+                            row["file"].as_str().unwrap_or_default(),
+                            row["count"]
+                        );
+                    }
+                    println!("* Default Turnraft file");
+                }
+                return Ok(());
+            }
             if args.json {
                 println!("{}", serde_json::to_string(&report)?);
             } else {

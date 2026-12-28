@@ -23,7 +23,7 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 运行 `cargo test --locked --test mcp --test workbench` 验证 MCP 命令发现、原生确认与配置变化。运行 `node scripts/check_mcp.cjs target/debug/turnraft`，用临时配置和真实 CLI 检查桌面版中英文的批量结果、单项复查、菜单、页面切换和过期提示。系统确认框用模拟的取消响应。示例截图生成在 `target/mcp-check-*.png`。
 
-OpenCode MCP 兼容性用 `cargo test --locked --test workbench opencode` 和 `cargo test --locked --test mcp` 检查。安装 OpenCode 1.3.3 后可另运行 `cargo test --locked --test workbench native_opencode_mcp -- --ignored --exact`。测试通过临时主目录把 Claude Code 服务复制给 OpenCode，调用本机 `opencode mcp list` 连接临时 stdio 脚本，检查停用期间没有启动脚本，重新启用后能读到目标变量。分组格式另用合成文件测试。浏览器脚本 `scripts/check_mcp.cjs` 验证格式选择、取消及自动沿用。
+OpenCode MCP 兼容性用 `cargo test --locked --test workbench opencode` 和 `cargo test --locked --test mcp` 检查。安装 OpenCode 1.3.3 后可另运行 `cargo test --locked --test workbench native_opencode_mcp -- --ignored --exact`。测试通过临时主目录把 Claude Code 服务复制给 OpenCode，调用本机 `opencode mcp list` 连接临时 stdio 脚本，检查停用期间没有启动脚本，重新启用后能读到目标变量。分组格式测试要求使用独立的断网 Linux 容器，提供 OpenCode 2.6.7、Rust 和离线依赖，在容器内运行 `TURNRAFT_ISOLATED_CONTAINER=1 cargo test --locked --test workbench native_opencode_v2_mcp -- --ignored --exact`。该测试会停止容器内的 OpenCode 后台服务，不能在日常工作环境运行。浏览器脚本 `scripts/check_mcp.cjs` 验证文件选择、刷新、格式选择、取消及自动沿用。
 
 ## 源码打包
 
