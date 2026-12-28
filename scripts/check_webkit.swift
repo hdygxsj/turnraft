@@ -19,6 +19,18 @@ for (let i = 0; i < 500; i++)
     text: i === 475 ? "A **receipt**" : "Output " + i});
 messages.push({role: "assistant", text: "Last **receipt**"});
 window.__TAURI__ = {core: {invoke: async (cmd, args) => {
+  if (cmd === "desk_request" && args.req.op === "teams") {
+    const team = { id:"group", lead:"codex", members:["claude"], writers:[], name:"Review", workspace:row.project };
+    if (args.req.action === "list") return {teams:[team], clients:[], jobs:[
+      {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title}
+    ]};
+    if (args.req.action !== "show") throw new Error("Unexpected team command");
+    return { id:"review", team, version:"1", state:"done", chat:{events:[
+      {type:"delegate",call:1,to:"claude",task:"Check totals"},
+      {type:"report",call:1,from:"claude",text:"The receipt is correct."},
+      ...Array.from({length:250},(_,i)=>({type:"reply",text:"Later reply "+i}))
+    ]}};
+  }
   if (cmd === "desk_request" && args.req.op === "search")
     return {items: [1375, 1400].map(index => ({
       row, index, kind: index === 1375 ? "result" : "assistant",
@@ -84,6 +96,35 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(document.querySelector("#stream article strong mark"), "Next global result");
   key(get("stream"), "[", true);
   require(!get("workspace").hidden && document.activeElement === hits[1], "Return to result");
+  get("view-teams").click();
+  await wait();
+  document.querySelector(".team-task").click();
+  await wait();
+  const draft = document.querySelector(".team-input");
+  draft.value = "Check again";
+  const auto = document.querySelector(".team-compose input");
+  auto.checked = true;
+  key(draft, "f", true);
+  const term = document.querySelector(".team-find[open] input");
+  require(term, "Team shortcut");
+  term.value = "receipt";
+  key(term, "Enter");
+  await wait();
+  const found = document.querySelector(".team-call[open] .team-report mark");
+  require(found && found.textContent === "receipt", "Team report");
+  const bounds = get("workspace").getBoundingClientRect();
+  const hit = found.getBoundingClientRect();
+  require(hit.top >= bounds.top && hit.bottom <= bounds.bottom, "Report offscreen");
+  const selection = getSelection();
+  selection.removeAllRanges();
+  const range = document.createRange();
+  range.selectNodeContents(found);
+  selection.addRange(range);
+  document.querySelector(".team-call .member-quote").click();
+  require(draft.value.startsWith("Check again") && draft.value.endsWith("> receipt") && !auto.checked,
+    "Team quote or auto-approve");
+  document.querySelector(".team-history-nav button:last-child").click();
+  require(get("workspace").textContent.includes("Later reply 249"), "Return to latest");
   report("OK");
 })().catch(e => report(String(e)));
 })();

@@ -165,6 +165,12 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 Select a workspace and a lead in Teams. Add a second Codex instance or a read-only Claude Code member. Send the lead a task, review its proposed delegation and approve it. This runs installed CLIs and can incur model charges.
 
+Press **⌘ F** or **Ctrl F** inside a team chat to find messages, assignments and reports across the full history, including collapsed tasks and synced Codex messages. Filter by member and open a result to jump to its source. **Back to results** keeps the search and position. **Jump to latest** returns to the end of the chat.
+
+![Jump to a member report in a synthetic team conversation](docs/team-jump-en.png)
+
+Use **Quote in draft** on a report or a member follow-up. Select text within it first to quote just that excerpt. Quotes append to the existing draft, identify the member and assignment, and turn off auto-approval. Review before sending. The draft limit is 32 KiB.
+
 Expand a Codex assignment to copy the **Member thread** ID or check the Codex list. On macOS, **Open in Codex** inside the assignment opens that member’s thread. The button at the top opens the lead. Conversation mode starts a fresh native Codex thread for each assignment by default. Follow-ups made directly in a member’s thread stay there. Other team members can still see changes to shared files.
 
 ![Member thread controls with a simulated Codex client](docs/team-member-en.png)

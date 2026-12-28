@@ -537,3 +537,72 @@
   width: 100%;
   min-width: 0;
 }
+
+.team-overview .desk-group .team-find-toggle { padding: 0; width: 33px; }
+.team-find .desk-body { overflow: hidden; }
+.team-find .desk-body > .desk-group { flex-wrap: nowrap; }
+.team-find input { flex: 1; min-width: 0; }
+.team-find .desk-picker { width: 170px; flex: none; }
+.team-find .team-find-list {
+  overflow-y: auto;
+  min-height: 0;
+  height: min(420px, 49vh);
+  flex: 1 1 auto;
+  padding: 3px;
+}
+.team-find-empty {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.team-find-empty .team-path { color: var(--green); font-weight: 600; }
+.team-find-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 7px;
+  padding: 12px;
+  text-align: left;
+  border-radius: 10px;
+}
+.team-find-row:hover, .team-find-row:focus-visible { background: var(--wash); }
+.team-find-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.team-find-meta .badge { font-size: 13px; }
+.team-find-meta :is(svg, img) { width: 16px; height: 16px; }
+.team-find-meta > span:last-child:not(.badge) { color: var(--green); }
+.team-find-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.team-chat .member-quote {
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 560;
+  padding: 4px 0;
+}
+.team-history-nav {
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  justify-content: space-between;
+  padding: 6px 0;
+  background: var(--paper);
+  border-block: 1px solid var(--rule);
+}
+.team-history-nav button:hover {color: var(--green)}
+.team-located { background: var(--pool); }

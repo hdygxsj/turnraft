@@ -45,7 +45,7 @@
 }
 #reader-find:not([hidden]) + #stream { padding-top: 15px; }
 #stream .hit:has(mark.reader-match) { outline: 0; }
-#stream mark.reader-match {
+:is(#stream, .team-chat, .team-find) mark.reader-match {
   color: #382601;
   background: #ffda7d;
   border-radius: 3px;
@@ -57,7 +57,7 @@
   overflow-wrap: anywhere;
 }
 @media (forced-colors: active) {
-  #stream mark.reader-match { color: HighlightText; background: Highlight; }
+  :is(#stream, .team-chat, .team-find) mark.reader-match { color: HighlightText; background: Highlight; }
 }
 
 #search-context {

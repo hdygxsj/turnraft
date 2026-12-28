@@ -303,38 +303,6 @@ function viewMemberHistory(job, call, id, member) {
   ));
   x.body.append(meta, nav, list, note);
   let cursor, task;
-  function composerForRun() {
-    const root = area().querySelector(".team-chat");
-    const box = root?.querySelector(".team-input");
-    if (toolPage !== "teams" || teamPage.run !== job.id ||
-        root?.dataset.version !== job.version || !box || box.readOnly) return null;
-    return box;
-  }
-  function quote(message, number) {
-    const box = composerForRun();
-    if (!box) {
-      x.error.textContent = txt("主对话已更新，请重新打开。", "The lead chat changed. Reopen this view.");
-      return;
-    }
-    const label = instanceName(member) + txt(" · 指派 #", " · Assignment #") + call +
-      txt(" · 后续回复 #", " · Follow-up #") + number;
-    const block = message.split(/\r\n?|\n/).map((line) => "> " + line).join("\n");
-    const next = box.value + (box.value ? "\n\n" : "") + label + "\n" + block;
-    if (new TextEncoder().encode(next).length > 32768) {
-      x.error.textContent = txt(
-        "加入后草稿超过 32 KiB，请手动复制需要的部分。",
-        "The draft would exceed 32 KiB. Select and copy a shorter excerpt.",
-      );
-      return;
-    }
-    box.value = next;
-    box.closest(".team-compose").querySelector("input[type=checkbox]").checked = false;
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    x.close();
-    box.focus();
-    box.setSelectionRange(next.length, next.length);
-    box.scrollTop = box.scrollHeight;
-  }
   function render(turn) {
     const item = el("article", "member-turn");
     item.dataset.number = turn.number;
@@ -343,10 +311,10 @@ function viewMemberHistory(job, call, id, member) {
       if (m.type === "user") {
         item.append(el("p", "team-text team-user", m.text));
       } else if (m.type === "reply") {
-        item.append(instanceBadge(member), el("p", "team-text team-answer", m.text));
-        if (!turn.aborted && composerForRun()) {
-          const add = action(txt("引用到草稿", "Quote in draft"), "team-path member-quote",
-            () => quote(m.text, turn.number));
+        const answer = el("p", "team-text team-answer", m.text);
+        item.append(instanceBadge(member), answer);
+        if (!turn.aborted && teamComposer(job)) {
+          const add = teamQuoteButton(job, member, call, answer, turn.number, x);
           add.setAttribute("aria-label", add.textContent + " · #" + turn.number);
           item.append(add);
         }
@@ -1105,71 +1073,6 @@ function teamFailure(job) {
   return note;
 }
 
-// Native messages are positioned between Turnraft events. A report belongs
-// inside its assignment, even when that pair straddles the page boundary.
-function renderTeamHistory(host, main, job, previous, follow, renderEntry) {
-  const events = job.chat.events;
-  const desktop = new Map();
-  for (const msg of job.desktop?.messages || []) {
-    if (msg.type !== "user" && msg.type !== "reply") continue;
-    const pos = Math.min(msg.after, events.length);
-    if (!desktop.has(pos)) desktop.set(pos, []);
-    desktop.get(pos).push(msg);
-  }
-  const entries = [];
-  for (let i = 0; i <= events.length; i++) {
-    for (const msg of desktop.get(i) || [])
-      entries.push({ event: msg, index: i, external: true });
-    const event = events[i];
-    if (
-      !event ||
-      event.type === "report" ||
-      (event.type === "stopped" &&
-        event.reason === "failed" &&
-        events[i - 1]?.type === "delegate")
-    )
-      continue;
-    entries.push({ event, index: i });
-  }
-  const size = 80;
-  const earlier = el(
-    "button",
-    "more-messages previous",
-    txt("加载更早消息", "Earlier messages"),
-  );
-  earlier.append(icon("chevron"));
-  // Preserve the reader's position on a native update. Follow the latest
-  // window only while already at the bottom and no older pages were requested.
-  const preserve = previous && (!follow || previous.dataset.paged);
-  let start = preserve
-    ? Math.min(Number(previous.dataset.start), entries.length)
-    : Math.max(0, entries.length - size);
-  if (previous?.dataset.paged) main.dataset.paged = "1";
-  main.dataset.start = start;
-  const page = (from, to) => {
-    const batch = document.createDocumentFragment();
-    for (let i = from; i < to; i++) {
-      if (entries[i].external && (i === from || !entries[i - 1].external))
-        batch.append(el("div", "team-external-label", txt("来自 Codex", "From Codex")));
-      renderEntry(batch, entries[i]);
-    }
-    return batch;
-  };
-  if (start) main.append(earlier);
-  main.append(page(start, entries.length));
-  earlier.onclick = () => {
-    const height = host.scrollHeight;
-    const top = host.scrollTop;
-    const from = Math.max(0, start - size);
-    earlier.after(page(from, start));
-    start = from;
-    main.dataset.start = start;
-    main.dataset.paged = "1";
-    if (!start) earlier.remove();
-    host.scrollTop = top + (host.scrollHeight - height);
-  };
-}
-
 function renderConversation(job, team) {
   const live = teamBusy(job.state);
   const controls = group();
@@ -1203,7 +1106,8 @@ function renderConversation(job, team) {
       node.open,
     ]),
   );
-  function renderEntry(batch, { event: e, index: i, external }) {
+  const quotable = canContinue && !live && !job.desktop?.busy && !job.desktop_error;
+  function renderEntry(batch, { event: e, index: i, external, report }) {
     if (e.type === "user") {
       const line = el("p", "team-text team-user", e.text);
       if (external) line.title = txt("来自 Codex", "From Codex");
@@ -1228,8 +1132,6 @@ function renderConversation(job, team) {
       );
     if (e.type !== "delegate") return;
     const next = events[i + 1];
-    const report =
-      next?.type === "report" && next.call === e.call ? next.text : null;
     const pending = !next && job.state === "review";
     const detail = el("details", "team-call");
     const summary = el("summary");
@@ -1263,7 +1165,11 @@ function renderConversation(job, team) {
         el("small", "", txt("重新指派", "Reassigned") + " · #" + e.retry_of),
       );
     detail.append(summary, el("p", "team-text", e.task));
-    if (report) detail.append(el("p", "team-text team-report", report));
+    if (report) {
+      const text = el("p", "team-text team-report", report);
+      detail.append(text);
+      if (quotable) detail.append(teamQuoteButton(job, e.to, e.call, text));
+    }
     if (stoppedWithSession) {
       detail.append(el("p", "team-resume-note", txt(
         "原会话已保留。继续前请检查文件改动，避免重复执行。",
@@ -1304,7 +1210,7 @@ function renderConversation(job, team) {
     }
     batch.append(detail);
   }
-  renderTeamHistory(host, main, job, previous, follow, renderEntry);
+  renderTeamHistory(host, main, job, previous, follow, renderEntry, controls, expanded);
   if (!live && job.desktop_error)
     main.append(el("p", "problem", job.desktop_error));
   if (!live && job.desktop?.busy)
@@ -1378,7 +1284,7 @@ function renderConversation(job, team) {
   }
   if (keepAuto && newBox && oldBox.value === newBox.value && newBox.value)
     main.querySelector(".team-compose input[type=checkbox]").checked = true;
-  host.scrollTop = follow ? host.scrollHeight : top;
+  host.scrollTop = follow && !main.dataset.end ? host.scrollHeight : top;
 }
 function renderTeamJob(job, team) {
   if (job.chat) return renderConversation(job, team);

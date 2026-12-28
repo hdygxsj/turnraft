@@ -55,6 +55,7 @@ jobs:
           node scripts/check_brand.cjs target/release/turnraft
           node scripts/check_images.cjs target/release/turnraft
           node scripts/check_teams.cjs target/release/turnraft
+          node scripts/check_team_history.cjs
           node scripts/check_team_destination.cjs target/release/turnraft
           node scripts/check_claude_member.cjs target/release/turnraft
           node scripts/check_single.cjs target/release/turnraft
