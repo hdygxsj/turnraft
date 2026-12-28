@@ -20,6 +20,8 @@ cargo build --release --locked -p turnraft
 
 On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. Codex, Claude Code and OpenCode preserve matched parallel tool calls and embedded screenshots. OpenCode attaches images after the result text. Turnraft restores the original order when you copy back.
 
+Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations.
+
 ## Upgrading from 0.6.0
 
 Back up your Turnraft data and native agent settings before upgrading. Quit the old app and check the active profiles in API settings after starting the new version. OpenCode profiles written by 0.6.0 can be verified against the original file format. If you changed unrelated settings, preview **Restore API fields** before confirming.

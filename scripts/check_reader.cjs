@@ -44,8 +44,8 @@ function fixture() {
             ? "第 7001 条 · 商品金额已校验"
             : i === 7002
               ? "先应用优惠券，还是先计算会员折扣？"
-              : i === 7100
-                ? "HTML 示例 <em>OK</em>"
+              : i === 7101
+                ? "HTML 示例 <em>OK</em>\n\n**Search** search"
                 : "示例消息 " + i,
         );
       for (let i = 0; i < 2500; i++) {
@@ -275,7 +275,73 @@ async function main() {
         () => document.querySelectorAll("#stream article").length === 240,
       );
       assert.equal(await page.locator("#stream .hit").count(), 1);
+      // In-conversation search must reach pages that have never entered the DOM.
+      await page.click("#reader-last");
+      assert.match(await page.locator("#stream article").last().textContent(), /先抵扣/);
+      assert.ok(await page.locator("#stream article").count() <= 80);
+      await page.click("#reader-first");
+      assert.match(await page.locator("#stream article").first().textContent(), /核对购物车/);
+      await page.keyboard.press(en ? "Control+f" : "Meta+f");
+      const input = page.locator("#reader-query");
+      const mark = page.locator("#stream mark.reader-match");
+      const expectHit = async (query, text, status) => {
+        await input.fill(query);
+        await page.waitForFunction(
+          ({ text, status }) => document.querySelector("#stream mark.reader-match")?.textContent === text &&
+            document.querySelector("#reader-count").textContent === status,
+          { text, status },
+        );
+      };
+      await expectHit("优惠券", "优惠券", "1 / 3");
+      await input.press("Enter");
+      assert.equal(await page.textContent("#reader-count"), "2 / 3");
+      assert.equal(await record.locator("pre mark").textContent(), "优惠券");
+      assert.ok(await page.locator(".activity-record").count() <= 80);
+      assert.ok(await mark.evaluate((m) => {
+        const box = m.getBoundingClientRect();
+        const bounds = m.closest(".activity-list").getBoundingClientRect();
+        const outer = document.getElementById("stream").getBoundingClientRect();
+        return box.top >= Math.max(bounds.top, outer.top) &&
+          box.bottom <= Math.min(bounds.bottom, outer.bottom);
+      }));
+      if (process.env.READER_SCREENSHOTS)
+        await page.screenshot({path: join("target", "reader-find-" + (en ? "en" : "zh") + ".png")});
+      await page.click("#reader-next");
+      assert.equal(await page.textContent("#reader-count"), "3 / 3");
+      await page.click("#reader-next");
+      assert.equal(await page.textContent("#reader-count"), "1 / 3");
+      await input.press("Shift+Enter");
+      assert.equal(await page.textContent("#reader-count"), "3 / 3");
+      await expectHit("CHECK_PRICE", "check_price", "1 / 2500");
+      await input.press("Shift+Enter");
+      assert.equal(await page.textContent("#reader-count"), "2500 / 2500");
+      assert.match(await record.locator("summary").textContent(), /call-2499/);
+      await expectHit("call-2321", "call-2321", "1 / 2");
+      await expectHit("<em>OK</em>", "<em>OK</em>", "1 / 1");
+      assert.equal(await page.locator("article.hit em").count(), 0);
+      await expectHit("search", "Search", "1 / 2");
+      assert.equal(await page.locator("article.hit strong mark").count(), 1);
+      await input.press("Enter");
+      assert.equal(await mark.textContent(), "search");
+      await expectHit("**Search**", "**Search**", "1 / 1");
+      await page.click("article.hit .message-tools .message-copy");
+      assert.equal(await page.evaluate(() => window.copied), "HTML 示例 <em>OK</em>\n\n**Search** search");
+      await input.fill("R0lGODlh");
+      assert.equal(await page.locator("#stream article strong").first().textContent(), "Search");
+      await page.waitForFunction(() => ["No matches", "无匹配"].includes(
+        document.querySelector("#reader-count").textContent));
+      assert.equal(await mark.count(), 0);
+      await expectHit("第 7001 条", "第 7001 条", "1 / 1");
+      await input.press("Escape");
+      assert.equal(await input.isVisible(), false);
+      assert.equal(await mark.count(), 0);
+      assert.equal(await page.locator("#stream .hit").count(), 0);
+      assert.equal(await page.locator("#stream article").count(), 80);
+      assert.ok(await page.locator("#reader-find-toggle").evaluate((b) => b === document.activeElement));
+      await page.click("#reader-find-toggle");
+      await input.fill("优惠券");
       await page.click("#view-teams");
+      assert.equal(await input.inputValue(), "");
       const thread = page.locator(".team-thread");
       const labels = en
         ? ["Native Codex thread", "Codex copy", "Resumed Codex copy"]

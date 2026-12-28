@@ -127,6 +127,7 @@ function initWorkspace() {
   $("editor").onclose = () => $("profile-form").reset();
 }
 function setTool(name) {
+  if (name) readerFind.close();
   dismissItemMenu();
   closeMenu();
   toolPage = name;

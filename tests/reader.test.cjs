@@ -57,3 +57,33 @@ test("tool images count as attachments without adding tool or user messages", ()
   records.push({ detail: { kind: "image" } }, { detail: { kind: "result" } });
   assert.equal(historyCounts(records, true), "3 条工具记录 · 2 个附件");
 });
+
+const { readerMatches } = require("../ui/reader-find.js");
+
+test("find uses literal Unicode offsets across text, tool names, ids and results", () => {
+  const records = [
+    { text: "🙂İa+B[0] A+b[0]" },
+    { text: "args", detail: { kind: "call", id: "a+b[0]", name: "a+b[0]" } },
+    { text: "a+b[0]", detail: { kind: "result", blocks: [{ kind: "image", data: "a+b[0]" }] } },
+  ];
+  const hits = readerMatches(records, "a+b[0]");
+  assert.equal(hits.count, 5);
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => {
+    const { index, field, offset } = hits.at(i);
+    return [index, field, offset];
+  }), [[0,"text",3], [0,"text",10], [1,"name",0], [1,"id",0], [2,"text",0]]);
+  assert.equal(hits.at(0).match, "a+B[0]");
+  assert.equal(hits.at(-1), null);
+  assert.equal(hits.at(5), null);
+  assert.equal(readerMatches(records, "").count, 0);
+  assert.equal(readerMatches(records, "nothing").count, 0);
+});
+
+test("find can seek in either direction through dense output and adjacent messages", () => {
+  const hits = readerMatches([{ text: "中>".repeat(25000) }, { text: "中" }], "中");
+  assert.equal(hits.count, 25001);
+  for (const n of [24999, 256, 0, 255, 257, 1024, 10001])
+    assert.equal(hits.at(n).offset, n * 2);
+  assert.equal(hits.at(25000).offset, 0);
+  assert.equal(hits.at(25000).index, 1);
+});

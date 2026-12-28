@@ -331,6 +331,12 @@ function historyGroup(records, hit) {
 }
 
 function renderStream(messages, agent, jump = -1) {
+  readerFind.close();
+  $("reader-first").hidden = $("reader-last").hidden = messages.length <= readerPageSize;
+  renderStreamPage(messages, agent, jump);
+}
+
+function renderStreamPage(messages, agent, jump) {
   const groups = historyGroups(messages);
   const stream = $("stream");
   stream.scrollTop = 0;
@@ -345,6 +351,7 @@ function renderStream(messages, agent, jump = -1) {
   if (hit >= 0) {
     const node = stream.querySelector(".activity-record.hit") || stream.querySelector(".hit");
     node?.scrollIntoView({ block: "center" });
+    return node;
   }
 }
 

@@ -176,6 +176,7 @@ const paths = { ...deskPaths,
   folder:
     "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
   workspace: "M3 4h7v6H3ZM14 4h7v6h-7ZM3 14h7v6H3ZM14 14h7v6h-7Z",
+  toEnd: "M12 4v12m-5-5 5 5 5-5M5 20h14",
   chevron: "m6 9 6 6 6-6",
   check: "m4 12 5 5 11-11",
   agents:
@@ -220,6 +221,7 @@ function badge(app) {
   return b;
 }
 function localize() {
+  readerFind.localize();
   document.documentElement.lang = zh ? "zh-CN" : "en";
   document
     .querySelectorAll("[data-t]")
@@ -236,6 +238,7 @@ function localize() {
   $("shortcut").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 }
 function notice(title, detail = "") {
+  readerFind.close();
   $("project-panel").hidden = true;
   $("reader").hidden = true;
   $("empty").hidden = false;
@@ -700,6 +703,7 @@ document.addEventListener("keydown", (e) => {
     $("search").select();
   }
 });
+const readerFind = initReaderFind();
 initWorkspace();
 initProjects();
 initManagement();

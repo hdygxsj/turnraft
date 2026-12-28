@@ -20,6 +20,8 @@
     <link rel="stylesheet" href="image-review.css" />
     <script defer src="image-review.js"></script>
     <script defer src="reader.js"></script>
+    <script defer src="reader-find.js"></script>
+    <link rel="stylesheet" href="reader-find.css" />
     <link rel="stylesheet" href="desk.css" />
     <script defer src="picker.js"></script>
     <script defer src="desk.js"></script>
@@ -185,13 +187,25 @@
       </section>
       <section id="reader" hidden>
         <header class="session-head">
-          <h1 id="title"></h1>
+          <div class="reader-title">
+            <h1 id="title"></h1>
+            <button class="icon" id="reader-first"></button>
+            <button class="icon" id="reader-last"></button>
+            <button class="icon" id="reader-find-toggle" aria-expanded="false" aria-controls="reader-find"></button>
+          </div>
           <div class="meta">
             <span id="provider"></span><span id="cwd"></span
             ><span id="when"></span><span id="amount"></span
             ><button id="back-project" hidden></button>
           </div>
         </header>
+        <div id="reader-find" role="search" hidden>
+          <input id="reader-query" type="text" maxlength="2048" autocomplete="off" spellcheck="false" aria-controls="stream" />
+          <output id="reader-count" for="reader-query" aria-live="polite" aria-atomic="true"></output>
+          <button class="icon" id="reader-prev"></button>
+          <button class="icon" id="reader-next"></button>
+          <button class="icon" id="reader-close"></button>
+        </div>
         <div
           id="stream"
           tabindex="0"
