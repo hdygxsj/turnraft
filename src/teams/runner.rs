@@ -131,14 +131,17 @@ fn command(agent: &str, write: bool, workspace: &Path, stop: &Path) -> Result<Co
 }
 
 static CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-fn kill_group(pid: u32) {
+fn kill_group(pid: u32) -> bool {
     #[cfg(unix)]
     // SAFETY: the child creates a private process group whose ID is its own PID.
     unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
+        libc::kill(-(pid as i32), libc::SIGKILL) == 0
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    {
+        let _ = pid;
+        false
+    }
 }
 pub fn shutdown() {
     crate::interrupt::request_stop();
@@ -197,6 +200,17 @@ pub(super) fn invoke_session(
     answer(agent, raw)
 }
 
+// Only a confirmed process group stop can establish a local interruption
+// boundary. An exit code, a stale busy flag or a missing reply cannot.
+#[derive(Debug)]
+pub(super) struct StoppedMember(pub String);
+impl std::fmt::Display for StoppedMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cancelled OpenCode follow-up. Check history before continuing.")
+    }
+}
+impl std::error::Error for StoppedMember {}
+
 pub(super) fn resume_opencode(
     workspace: &Path,
     write: bool,
@@ -254,6 +268,15 @@ fn run(
         .stdin(stdin)
         .stdout(out.try_clone()?)
         .stderr(err.try_clone()?);
+    let member_role = (agent == "opencode" && cmd.get_args().any(|a| a == "--session"))
+        .then(|| {
+            cmd.get_args()
+                .skip_while(|a| *a != "--agent")
+                .nth(1)?
+                .to_str()
+                .map(str::to_owned)
+        })
+        .flatten();
     let mut child = {
         let mut ids = CHILDREN.lock().unwrap();
         ensure!(!stopped(), "Closing");
@@ -297,9 +320,14 @@ fn run(
     let mut ids = CHILDREN.lock().unwrap();
     ids.retain(|id| *id != child.id());
     if wait.is_err() {
-        kill_group(child.id());
+        let signalled = kill_group(child.id());
         let _ = child.kill();
-        let _ = child.wait();
+        let reaped = child.wait().is_ok();
+        if signalled && reaped && (stop.exists() || stopped()) {
+            if let Some(role) = member_role {
+                return Err(StoppedMember(role).into());
+            }
+        }
     }
     drop(ids);
     let status = wait?;

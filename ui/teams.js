@@ -312,6 +312,8 @@ function openCodeComposer(x, job, call, member, status, reload) {
       x.error.textContent = txt("消息不能超过 32 KiB。", "Keep the message under 32 KiB.");
       return;
     }
+    const reviewedTotal = page.total;
+    const afterStop = page.after_stop === true;
     const args = { id: job.id, call, version: page.member_version };
     const confirm = sheet(txt("单独发送给 ", "Message ") + target);
     confirm.d.classList.add("member-confirm");
@@ -323,7 +325,12 @@ function openCodeComposer(x, job, call, member, status, reload) {
         "OpenCode may send this message and the original history to its configured provider and incur charges. The lead can see shared file changes, but won't receive this message.",
       )),
     );
-    confirm.actions(txt("确认发送", "Confirm & send"), async () => {
+    if (afterStop) confirm.body.after(el("p", "team-note member-stop-note", txt(
+      "上次请求仍在上下文中，成员可能继续执行。请先检查文件改动，并在新消息中说明哪些步骤不要重复。",
+      "The interrupted request remains in context. The member may act on it. Check file changes and specify what to skip in your new message.",
+    )));
+    const label = afterStop ? txt("已核对，发送新消息", "Reviewed, send new message") : txt("确认发送", "Confirm & send");
+    confirm.actions(label, async () => {
       confirm.close();
       x.d.dataset.busy = "1";
       x.body.inert = true;
@@ -343,12 +350,20 @@ function openCodeComposer(x, job, call, member, status, reload) {
       });
       x.bar.replaceChildren(cancel);
       try {
-        await teamRequest("member-say", { ...args, task });
+        await teamRequest("member-say", { ...args, task, after_stop: afterStop });
         box.value = "";
         teamPage.drafts.delete(key);
         await reload();
       } catch (err) {
-        await reload();
+        const latest = await reload();
+        const last = latest?.turns.at(-1);
+        if (latest?.after_stop && latest.total === reviewedTotal + 1 && last?.aborted &&
+            last.messages[0]?.type === "user" && last.messages[0].text === task) {
+          box.value = "";
+          teamPage.drafts.delete(key);
+          enable();
+          return;
+        }
         x.error.textContent = /Refresh first|Another team|version and session/.test(String(err))
           ? txt("会话、权限或客户端版本已变化，或工作区正忙。本次未发送，请核对后再试。", "Session, permissions or client changed, or the workspace is busy. Nothing sent. Check before retrying.")
           : txt("未能确认回复。请先核对会话和文件改动，避免重复发送。", "Reply unconfirmed. Check history and file changes before retrying.");
@@ -437,8 +452,12 @@ function viewMemberHistory(job, call, id, member) {
         throw new Error("Permissions changed");
       if (!before) {
         update?.(data);
-        if (direct && !data.member_version && !data.busy)
+        if (direct && data.busy)
+          note.textContent = txt("上轮尚未结束或无法确认已停止。请在 OpenCode 核对后刷新。", "The last turn is unfinished or its stop could not be verified. Check OpenCode, then refresh.");
+        else if (direct && !data.member_version)
           note.textContent = txt("仅可查看。请检查当前组成员、写权限和本机 OpenCode 数据目录。", "Viewing only. Check the current roster, write access and local OpenCode data directory.");
+        else if (direct && data.after_stop)
+          note.textContent = txt("上轮已中止。请先检查文件改动，再发送新消息。", "Last turn interrupted. Check file changes before sending a new message.");
         else if (direct)
           note.textContent = txt("仅手动引用的内容会加入主对话草稿。", "Only replies you quote are added to the lead draft.");
       }
@@ -468,8 +487,9 @@ function viewMemberHistory(job, call, id, member) {
       status.textContent = (data.total
         ? txt(data.total + " 轮后续对话", data.total + (data.total === 1 ? " follow-up" : " follow-ups"))
         : txt("暂无后续对话", "No follow-ups yet")) +
-        (data.busy ? txt(" · 正在回复", " · In progress") : "");
+        (data.busy ? (direct ? txt(" · 未完成", " · Unfinished") : txt(" · 正在回复", " · In progress")) : "");
       list.scrollTop = before ? top + list.scrollHeight - height : data.total ? list.scrollHeight : 0;
+      return data;
     } catch (error) {
       if (!x.d.open || request !== task) return;
       update?.(null);

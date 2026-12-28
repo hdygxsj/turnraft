@@ -3,7 +3,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, spawn } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -45,6 +45,15 @@ function fixture() {
     const add = (seq, kind, data) => db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)")
       .run("msg_" + (base + seq), sessionID, kind, base + seq, JSON.stringify(data));
     add(1, "user", { text: prompt });
+    if (prompt === "Stop this request") {
+      const agent = process.argv[process.argv.indexOf("--agent") + 1];
+      add(2, "assistant", { agent, finish: "error", time: { completed: 2 }, error: { type: "aborted" } });
+      db.exec("UPDATE session_v2 SET time_busy=3");
+      db.close();
+      setTimeout(() => process.exit(1), 12000);
+      return;
+    }
+    db.exec("UPDATE session_v2 SET time_idle=4");
     add(2, "assistant", { finish: "stop", time: { completed: 1 } });
     db.prepare("INSERT INTO session_part VALUES (?,?,1,'text',?)")
       .run("msg_" + (base + 2), sessionID, JSON.stringify({ type: "text", text }));
@@ -69,10 +78,11 @@ async function check(browser, en) {
   db.exec("CREATE TABLE session_v2(id PRIMARY KEY,directory,project_id,time_created,time_busy,time_idle,parent_id,workspace_id,fork_session_id,time_archived,revert);" +
     "CREATE TABLE session_message(id PRIMARY KEY,session_id,type,seq,data);" +
     "CREATE TABLE session_part(message_id,session_id,ordinal,type,data)");
+  const env = { HOME: home, PATH: bin + ":/usr/bin:/bin", LANG: lang, FIXTURE_DB: path };
   function cli(...args) {
     const proc = spawnSync(binary, ["teams", ...args], {
       cwd: project, encoding: "utf8", timeout: 16000,
-      env: { HOME: home, PATH: bin + ":/usr/bin:/bin", LANG: lang, FIXTURE_DB: path },
+      env,
     });
     if (proc.status !== 0) throw Error(proc.stderr);
     return JSON.parse(proc.stdout.replaceAll(project, "/work/bookstore"));
@@ -88,7 +98,7 @@ async function check(browser, en) {
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  let sends = 0;
+  let sends = 0, active;
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return { sessions: [], unreadable: 0 };
     if (cmd !== "desk_request" || args.req.op !== "teams") return {};
@@ -96,9 +106,25 @@ async function check(browser, en) {
     if (action === "list") return cli("list");
     if (action === "show") return cli("show", id);
     if (action === "member-history") return cli(action, id, "--call", String(call));
+    if (action === "member-cancel") {
+      assert.equal(active.version, version);
+      assert.equal(active.call, call);
+      active.child.kill("SIGINT");
+      return null;
+    }
     assert.equal(action, "member-say");
     sends++;
-    return cli(action, id, task, "--call", String(call), "--version", version);
+    const params = [action, id, task, "--call", String(call), "--version", version];
+    if (args.req.after_stop) params.push("--after-stop");
+    if (task !== "Stop this request") return cli(...params);
+    return new Promise((_, reject) => {
+      const child = spawn(binary, ["teams", ...params], { cwd: project, env, timeout: 16000 });
+      active = { child, call, version };
+      let error = "";
+      child.stderr.on("data", chunk => { error += chunk; });
+      child.on("error", reject);
+      child.on("close", () => { active = null; reject(Error(error)); });
+    });
   });
   await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge } }; });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
@@ -147,6 +173,41 @@ async function check(browser, en) {
   await dialog.locator(".desk-error").filter({ hasText: en ? "Nothing sent" : "本次未发送" }).waitFor();
   assert.equal(await box.inputValue(), "Do not repeat");
   assert.equal(db.prepare("SELECT count(*) n FROM session_message").get().n, 6);
+  await box.fill("Stop this request");
+  await send.click();
+  await review.locator(".primary").click();
+  const stop = dialog.getByRole("button", { name: en ? "Stop" : "停止", exact: true });
+  await stop.waitFor();
+  for (let i = 0; i < 100 && db.prepare("SELECT time_busy FROM session_v2").get().time_busy !== 3; i++)
+    await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(db.prepare("SELECT time_busy FROM session_v2").get().time_busy, 3);
+  await stop.click();
+  await dialog.locator(".member-turn[data-number='2'] small").waitFor();
+  assert.equal(await dialog.locator(".member-turn[data-number='2'] .member-quote").count(), 0);
+  assert.equal(await box.inputValue(), "");
+  assert(await send.isDisabled());
+  assert.equal(sends, 3);
+  await box.fill("Review only. ".repeat(800));
+  await send.click();
+  const warning = review.locator(".member-stop-note");
+  await warning.waitFor();
+  assert(await warning.evaluate(w => w.getBoundingClientRect().bottom <= window.innerHeight &&
+    w.getBoundingClientRect().top >= w.parentElement.querySelector(".desk-body").getBoundingClientRect().bottom));
+  assert(await review.evaluate(d => d.scrollWidth <= d.clientWidth + 1 &&
+    d.querySelector(".primary").getBoundingClientRect().bottom <= window.innerHeight));
+  await page.keyboard.press("Escape");
+  assert.equal(sends, 3);
+  await box.fill(en ? "Only review the discount. Leave the order unchanged." : "只复核折扣计算，别再修改订单。");
+  await send.click();
+  await warning.waitFor();
+  if (process.env.MEMBER_SCREENSHOTS)
+    await page.screenshot({ path: resolve("target/opencode-stop-" + lang + ".png"), animations: "disabled" });
+  await review.locator(".primary").click();
+  await dialog.locator(".member-turn[data-number='3'] .team-answer").waitFor();
+  assert.equal(sends, 4);
+  assert.equal(await box.inputValue(), "");
+  assert.deepEqual(cli("show", job.id), job);
+  assert((await lead.inputValue()).endsWith("> " + answer));
   db.exec("UPDATE session_v2 SET time_archived=1");
   await dialog.locator(".member-nav button").last().click();
   await box.waitFor({ state: "hidden" });
@@ -154,7 +215,7 @@ async function check(browser, en) {
   assert.deepEqual(errors, []);
   db.close();
   await page.close();
-  console.log(lang, "OpenCode member review, private follow-up, draft, quote, stale and archived session passed");
+  console.log(lang, "OpenCode member review, private follow-up, draft, quote, stale, stop, continuation and archive passed");
 }
 
 async function main() {

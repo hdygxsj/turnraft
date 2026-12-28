@@ -57,6 +57,9 @@ pub enum TeamCommand {
     Show { run: String },
     /// Send one private follow-up to an OpenCode member using the reviewed member_version
     MemberSay {
+        /// Acknowledge the interrupted request is still in the model's context
+        #[arg(long)]
+        after_stop: bool,
         run: String,
         #[arg(long)]
         call: usize,
@@ -178,11 +181,14 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         Codex { run } => json!({"action":"codex","id":run}),
         Show { run } => json!({"action":"show","id":run}),
         MemberSay {
+            after_stop,
             run,
             call,
             message,
             version,
-        } => json!({"action":"member-say","id":run,"call":call,"task":message,"version":version}),
+        } => {
+            json!({"action":"member-say","after_stop":after_stop,"id":run,"call":call,"task":message,"version":version})
+        }
         MemberHistory { run, call, before } => {
             json!({"action":"member-history","id":run,"call":call,"before":before})
         }

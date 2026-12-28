@@ -92,7 +92,9 @@ In conversation mode, Codex members use a separate native thread for each approv
 
 Use the returned IDs and latest version. Read the assignment before approving it. The CLI checks `opencode --version` before each task. Each instance gets its own temporary role, and OpenCode 2 runs with `--standalone`. The lead gets the team conversation on follow-up. OpenCode enforces the requested permissions and can treat the containing Git worktree as part of the project. Run only in trusted workspaces. Check for partial changes before retrying.
 
-To continue with a specific OpenCode member, run `./turnraft teams member-history RUN_ID --call 1`. Check the member, workspace, write access and OpenCode provider. When `member_version` is present, `./turnraft teams member-say RUN_ID --call 1 "Your message" --version MEMBER_VERSION` sends directly in the recorded member session. Use the returned `member_version` for the next question. The lead chat stays unchanged. The client may send prior messages to its configured provider. Check for partial changes before retrying a stopped request.
+To continue with a specific OpenCode member, run `./turnraft teams member-history RUN_ID --call 1`. Check the member, workspace, write access and OpenCode provider. When `member_version` is present, `./turnraft teams member-say RUN_ID --call 1 "Your message" --version MEMBER_VERSION` sends directly in the recorded member session. Use the returned `member_version` for the next question. The lead chat stays unchanged. The client may send prior messages to its configured provider.
+
+Press Ctrl+C to stop a member request. Run `member-history` again and check the workspace for partial changes. OpenCode may still include the interrupted request in the next prompt. If `after_stop` is true and a new `member_version` is present, pass `--after-stop` with the new message to acknowledge this. Turnraft does not retry or rewrite OpenCode history. If the stop cannot be verified, sending remains disabled.
 
 ## OpenCode sessions
 

@@ -4434,7 +4434,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "turnraft"
-version = "0.93.0"
+version = "0.94.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4465,7 +4465,7 @@ dependencies = [
 
 [[package]]
 name = "turnraft-desktop"
-version = "0.93.0"
+version = "0.94.0"
 dependencies = [
  "core-foundation",
  "core-graphics",

@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,12 +27,14 @@ def check(home, cli):
     v2 = version == "2.6.7"
     protocol = "turnraft/v1"
     requests = []
+    waiting = threading.Event()
+    release = threading.Event()
 
     def response(index, tools):
         if index == 0:
             return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                    task="Write a one-line fixture to member.txt."))
-        if index in (7, 8):
+        if index in (7, 8, 11, 12):
             return f"Private answer {index}"
         if index in (1, 2, 4):
             tool = "read" if index == 4 else "write"
@@ -53,6 +56,10 @@ def check(home, cli):
             tools = {t["function"]["name"]: t["function"] for t in body.get("tools", [])}
             index = len(requests)
             requests.append((set(tools), body["messages"]))
+            if index == 10:
+                waiting.set()
+                release.wait(30)
+                return
             answer = response(index, tools)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -153,6 +160,48 @@ def check(home, cli):
             assert "Private" not in str(latest) and latest["version"] == followup["version"]
             run("say", job["id"], "What did we check?", "--version", latest["version"])
             assert len(requests) == 10 and "Private" not in str(requests[9][1])
+            # Stop a real client after the new user message is on disk. No
+            # automatic retry. A new question requires an explicit acknowledgement.
+            args = [cli, "teams", "member-say", job["id"], "--call", "1",
+                    "Private interrupted request", "--version", page["member_version"]]
+            child = subprocess.Popen(args, cwd=project, env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                assert waiting.wait(25)
+                busy = run(*history)
+                assert busy["busy"] and "member_version" not in busy
+                overlap = subprocess.run(args, cwd=project, env=env, capture_output=True, text=True, timeout=5)
+                assert overlap.returncode and "Another team" in overlap.stderr and len(requests) == 11
+                child.send_signal(signal.SIGINT)
+                _, error = child.communicate(timeout=10)
+                assert child.returncode and "Cancelled" in error and len(requests) == 11
+            finally:
+                release.set()
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(5)
+            stopped = run(*history)
+            assert stopped["after_stop"] and not stopped["busy"] and stopped["thread_id"] == link["id"], stopped
+            assert stopped["total"] == 3 and stopped["turns"][-1]["aborted"]
+            assert stopped["turns"][-1]["messages"] == [dict(type="user", text="Private interrupted request")]
+            args[-1] = stopped["member_version"]
+            refused = subprocess.run(args, cwd=project, env=env, capture_output=True, text=True, timeout=5)
+            assert refused.returncode and "--after-stop" in refused.stderr and len(requests) == 11
+            page = run("member-say", job["id"], "--call", "1", "Private new message", "--after-stop",
+                       "--version", stopped["member_version"])
+            assert not page["busy"] and not page["after_stop"] and page["thread_id"] == link["id"]
+            assert page["turns"][:3] == stopped["turns"] and page["total"] == 4
+            assert page["turns"][-1]["messages"][1]["text"] == "Private answer 11"
+            assert "Private new message" in str(requests[11][1][-1]) and len(requests) == 12
+            assert "Private interrupted request" in str(requests[11][1])
+            assert "write" in requests[11][0] and not requests[11][0] & {"shell", "bash", "execute"}
+            page = run("member-say", job["id"], "--call", "1", "Private normal follow-up",
+                       "--version", page["member_version"])
+            assert page["total"] == 5 and page["turns"][:3] == stopped["turns"]
+            assert "Private" not in str(run("show", job["id"])) and len(requests) == 13
+            for record in (home / ".turnraft" / "teams").glob("*.stops"):
+                assert "Private" not in record.read_text()
+            print(version, "interrupt, overlap, explicit continuation and next normal turn in same session OK")
             # The original assignment remains readable even after the current
             # roster no longer permits the write scope that was granted then.
             roster = home / ".turnraft" / "teams" / (team["id"] + ".team")
@@ -164,7 +213,7 @@ def check(home, cli):
             revoked = subprocess.run([cli, "teams", "member-say", job["id"], "--call", "1",
                                       "Do not send", "--version", page["member_version"]],
                                      env=env, cwd=project, text=True, timeout=10, capture_output=True)
-            assert revoked.returncode and len(requests) == 10 and "Refresh first" in revoked.stderr
+            assert revoked.returncode and len(requests) == 13 and "Refresh first" in revoked.stderr
             print(version, "revoked member permission blocked follow-up, history preserved")
             print(version, "member resumed twice in original session, stale command blocked, no private text in lead")
             assert native.read_text() == original

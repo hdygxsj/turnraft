@@ -629,7 +629,12 @@ pub fn run(req: &Value) -> Result<Value> {
                     .context("Invalid call")?,
             )?;
             let task = (req["action"] == "member-say").then(message).transpose()?;
-            read_job(param("id")?)?.send_member(call, version, task.as_deref())
+            read_job(param("id")?)?.send_member(
+                call,
+                version,
+                task.as_deref(),
+                req["after_stop"] == true,
+            )
         }
         "member-history" => {
             let number = |v: &Value| -> Result<usize> {
