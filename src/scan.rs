@@ -9,6 +9,9 @@ pub(super) struct Scan<'a> {
     store_projects: HashMap<&'static str, HashMap<String, PathBuf>>,
     originals: HashMap<&'static str, HashMap<[u8; 32], String>>,
     readers: HashMap<&'static str, stores::BatchReader>,
+    // Only database compatibility is shared within a preview. Each chat
+    // still has its own eligibility rules, and writes reopen the database.
+    writer_checks: HashMap<&'static str, bool>,
 }
 
 impl<'a> Scan<'a> {
@@ -19,6 +22,7 @@ impl<'a> Scan<'a> {
             store_projects: HashMap::new(),
             originals: HashMap::new(),
             readers: HashMap::new(),
+            writer_checks: HashMap::new(),
         }
     }
 
@@ -128,7 +132,11 @@ impl<'a> Scan<'a> {
     fn prepare(&mut self, key: &str, fresh: bool) -> Result<Preview> {
         let (app, _) = key.split_once(':').context("Invalid session key")?;
         let (chat, version) = self.source(key, fresh)?;
-        self.lib.plan(key, app, chat, version)
+        if fresh {
+            self.writer_checks.clear();
+        }
+        self.lib
+            .plan(key, app, chat, version, &mut self.writer_checks)
     }
 
     // Inspecting an embedded image needs the exact source snapshot, but must

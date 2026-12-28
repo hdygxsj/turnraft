@@ -258,8 +258,13 @@ impl Library {
     }
 
     pub fn list(&self) -> Catalog {
-        let (files, unreadable) = self.sources();
-        self.catalog(&files, unreadable, None)
+        self.list_for(None)
+    }
+
+    /// Restrict discovery itself, including unreadable counts, to the requested agent.
+    pub fn list_for(&self, agent: Option<&str>) -> Catalog {
+        let (files, unreadable) = self.sources_for(agent);
+        self.catalog(&files, unreadable, agent)
     }
 
     fn catalog(&self, files: &[Source], mut unreadable: usize, agent: Option<&str>) -> Catalog {
@@ -302,7 +307,14 @@ impl Library {
         Scan::new(self).recheck(key)
     }
 
-    fn plan(&self, key: &str, source: &str, chat: Chat, version: String) -> Result<Preview> {
+    fn plan(
+        &self,
+        key: &str,
+        source: &str,
+        chat: Chat,
+        version: String,
+        writer_checks: &mut HashMap<&'static str, bool>,
+    ) -> Result<Preview> {
         let mut targets = Vec::new();
         let mut preservation = std::collections::BTreeMap::new();
         let blocked = if !chat.messages.iter().any(Message::user_text) {
@@ -341,7 +353,14 @@ impl Library {
                 let Some(path) = self.homes.get(store.name()) else {
                     continue;
                 };
-                if let Some(writer) = store.writer().filter(|w| w.ready(path, &chat)) {
+                let Some(writer) = store.writer() else {
+                    continue;
+                };
+                if writer.starts_with_user(&chat, &[])
+                    && *writer_checks
+                        .entry(store.name())
+                        .or_insert_with(|| writer.ready(path))
+                {
                     targets.push(store.name());
                     preservation.insert(
                         store.name(),
@@ -421,7 +440,7 @@ impl Library {
         // Re-open what we wrote using the destination reader before publishing it.
         let (copy, _) = read(dest, tmp.path())?;
         verify(&plan.chat, &copy)?;
-        slot.publish(&id.to_string(), &copy.content_version()?, || {
+        slot.publish(&id.to_string(), &copy, || {
             tmp.persist_noclobber(&path)?;
             Ok(())
         })?;

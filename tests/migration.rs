@@ -536,6 +536,8 @@ fn duplicated_id_does_not_mix_titles_and_messages_or_write_a_copy() {
     let list = store.lib.list();
     assert!(list.sessions.is_empty());
     assert_eq!(list.unreadable, 2);
+    assert_eq!(store.lib.list_for(Some("claude")).unreadable, 0);
+    assert_eq!(store.lib.list_for(Some("codex")).unreadable, 2);
     for query in [Some("different"), None] {
         let result = store.lib.explore(query).unwrap();
         assert_eq!(result["unreadable"], 2);
@@ -1777,7 +1779,16 @@ fn direct_copy_can_keep_images_lost_on_an_indirect_route() {
     let filtered =
         batch_result(single_cli(&s, &key, "claude").args(["--dry-run", "--exclude-image", "1"]));
     assert!(filtered["review"].get("gain").is_none());
+    // Simulate an existing 0.63 journal. Reading it must neither add the
+    // acceleration table nor lose the difference discovered by full review.
+    let journal = s.root.path().join(".turnraft/copies.sqlite");
+    rusqlite::Connection::open(&journal)
+        .unwrap()
+        .execute_batch("DROP TABLE coverage")
+        .unwrap();
+    let old_journal = fs::read(&journal).unwrap();
     let batch = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(fs::read(&journal).unwrap(), old_journal);
     assert_eq!(batch["ready"], 0);
     assert_eq!(batch["items"][0]["improvements"]["claude"], check["review"]);
     assert!(!batch.to_string().contains(PRIVATE_PNG));
@@ -1787,4 +1798,68 @@ fn direct_copy_can_keep_images_lost_on_an_indirect_route() {
     assert!(batch_result(batch_command(&s).arg("--dry-run"))["items"][0]
         .get("improvements")
         .is_none());
+}
+
+#[test]
+fn improved_only_selects_verified_gains_once_without_copying_fresh_or_flagged_chats() {
+    let s = Store::new();
+    fs::create_dir(s.root.path().join(".qoder")).unwrap();
+    let indirect = |flagged| {
+        let (key, path) = screenshots(&s);
+        if flagged {
+            let raw = fs::read_to_string(&path).unwrap();
+            fs::write(path, raw.replace("show", "API_KEY=private-marker-87")).unwrap();
+        }
+        let hop = batch_result(&mut single_cli(&s, &key, "qoder-cli"));
+        let via = format!("qoder-cli:{}", hop["id"].as_str().unwrap());
+        let old = batch_result(&mut single_cli(&s, &via, "claude"));
+        (key, PathBuf::from(old["path"].as_str().unwrap()))
+    };
+    let (eligible, original) = indirect(false);
+    let (flagged, _) = indirect(true);
+    let (continued, changed) = indirect(false);
+    let (gone, missing) = indirect(false);
+    let (fresh, _) = screenshots(&s);
+    let (complete, _) = screenshots(&s);
+    batch_result(&mut single_cli(&s, &complete, "claude"));
+    let before = fs::read(&original).unwrap();
+    let edited = fs::read_to_string(&changed)
+        .unwrap()
+        .replace("show", "edited in Claude");
+    fs::write(&changed, &edited).unwrap();
+    fs::remove_file(&missing).unwrap();
+
+    let run = |args: &[&str]| batch_result(batch_command(&s).arg("--improved-only").args(args));
+    let preview = run(&["--dry-run"]);
+    assert_eq!(preview["ready"], 1);
+    assert_eq!(preview["selected"], json!([eligible]));
+    assert_eq!(preview["sensitive"], json!([flagged]));
+    assert_eq!(preview["skipped"], json!([fresh]));
+    for key in [&continued, &gone, &complete] {
+        assert!(preview["previous"][key].is_string());
+    }
+    assert!(!preview.to_string().contains("private-marker-87"));
+    assert_eq!(run(&["--only", &fresh])["results"], json!([]));
+    for flag in ["--copy-again", "--hide-sensitive", "--exclude-all-images"] {
+        let conflict = batch_command(&s)
+            .args(["--improved-only", flag])
+            .output()
+            .unwrap();
+        assert_eq!(conflict.status.code(), Some(2));
+    }
+
+    let written = run(&[]);
+    let rows = written["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["key"], eligible);
+    assert_eq!(rows[0]["receipt"]["preservation"]["images"], 3);
+    assert_eq!(run(&[])["results"], json!([]));
+    assert_eq!(run(&["--dry-run"])["selected"], json!([]));
+    assert_eq!(fs::read(original).unwrap(), before);
+    assert_eq!(fs::read_to_string(changed).unwrap(), edited);
+    assert!(!missing.exists());
+    assert_eq!(
+        batch_result(batch_command(&s).arg("--dry-run"))["selected"],
+        json!([fresh])
+    );
 }

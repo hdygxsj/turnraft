@@ -213,6 +213,9 @@ enum Command {
         /// Create new copies even for versions with existing local copy records
         #[arg(long)]
         copy_again: bool,
+        /// Only recopy unchanged copies that can retain more tools or images. Skip possible credentials.
+        #[arg(long, conflicts_with_all = ["copy_again", "exclude_all_images", "hide_sensitive"])]
+        improved_only: bool,
         /// Leave every embedded user and tool image out of every copy
         #[arg(long)]
         exclude_all_images: bool,
@@ -396,13 +399,12 @@ fn main() -> Result<()> {
             workspace,
             agent,
         } => {
-            let mut c = lib.list();
+            let mut c = lib.list_for(agent.as_deref());
             c.sessions.retain(|s| {
                 project.as_ref().is_none_or(|p| p == &s.project)
                     && workspace
                         .as_deref()
                         .is_none_or(|p| Some(p) == s.project.parent())
-                    && agent.as_deref().is_none_or(|a| a == s.app)
             });
             if args.json {
                 println!("{}", serde_json::to_string(&c)?);
@@ -498,6 +500,7 @@ fn main() -> Result<()> {
             project,
             from,
             copy_again,
+            improved_only,
             exclude_all_images,
             skip_sensitive,
             hide_sensitive,
@@ -508,10 +511,10 @@ fn main() -> Result<()> {
             let subset: std::collections::HashSet<_> = only.iter().collect();
             ensure!(subset.len() == only.len(), "Duplicate session in --only");
             let keys = lib
-                .list()
+                .list_for(from.as_deref())
                 .sessions
                 .into_iter()
-                .filter(|r| r.project == project && from.as_ref().is_none_or(|a| a == r.app))
+                .filter(|r| r.project == project)
                 .map(|r| r.key)
                 .filter(|k| subset.is_empty() || subset.contains(k))
                 .collect::<Vec<_>>();
@@ -526,6 +529,7 @@ fn main() -> Result<()> {
             } else {
                 lib.preview_project(&project, &keys)?
             };
+            let skip_sensitive = skip_sensitive || improved_only;
             let mut hidden = std::collections::HashSet::new();
             let mut exclusions = std::collections::HashMap::new();
             let mut ready = vec![];
@@ -536,12 +540,16 @@ fn main() -> Result<()> {
             let mut originals = std::collections::BTreeMap::new();
             let mut duplicates = std::collections::BTreeMap::new();
             for item in &plan {
+                let include_repeat =
+                    copy_again || (improved_only && item.improvements.contains_key(to.as_str()));
                 if let Some(winner) = item.duplicates.get(to.as_str()) {
                     duplicates.insert(&item.key, winner);
                 } else if let Some(id) = item.originals.get(to.as_str()).filter(|_| !copy_again) {
                     originals.insert(&item.key, id);
-                } else if let Some(id) = item.copies.get(to.as_str()).filter(|_| !copy_again) {
+                } else if let Some(id) = item.copies.get(to.as_str()).filter(|_| !include_repeat) {
                     previous.insert(item.key.clone(), id.clone());
+                } else if improved_only && !include_repeat {
+                    skipped.push(&item.key);
                 } else if item.targets.contains(&to.as_str())
                     && skip_sensitive
                     && item.privacy.records > 0
@@ -617,7 +625,12 @@ fn main() -> Result<()> {
                             item.privacy.records
                         );
                     }
-                    let status = if skip_sensitive
+                    let status = if improved_only
+                        && item.targets.contains(&to.as_str())
+                        && !item.improvements.contains_key(to.as_str())
+                    {
+                        "skipped (no verified improvement)"
+                    } else if skip_sensitive
                         && item.privacy.records > 0
                         && item.targets.contains(&to.as_str())
                     {
@@ -633,6 +646,11 @@ fn main() -> Result<()> {
                         messages(item.count),
                         status.escape_debug(),
                     );
+                    if improved_only {
+                        if let Some(check) = item.improvements.get(to.as_str()) {
+                            describe_gain(check);
+                        }
+                    }
                     if let Some(note) = skipped_records(&item.skipped) {
                         println!("  {note}");
                     }
@@ -652,7 +670,7 @@ fn main() -> Result<()> {
                         + duplicates.len()
                         + originals.len()
                 );
-                if !previous.is_empty() || !originals.is_empty() {
+                if !improved_only && (!previous.is_empty() || !originals.is_empty()) {
                     println!(
                         "{} with previous copies or originals. Use --copy-again to include them.",
                         previous.len() + originals.len()
@@ -663,7 +681,7 @@ fn main() -> Result<()> {
                 if args.json {
                     println!(
                         "{}",
-                        serde_json::json!({"project":project,"to":to,"items":plan,"ready":ready.len(),"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates})
+                        serde_json::json!({"project":project,"to":to,"items":plan,"ready":ready.len(),"selected":ready.iter().map(|s| &s.key).collect::<Vec<_>>(),"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates})
                     );
                 }
                 return Ok(());
@@ -672,7 +690,9 @@ fn main() -> Result<()> {
                 !ready.is_empty()
                     || !previous.is_empty()
                     || !originals.is_empty()
-                    || !sensitive.is_empty(),
+                    || !sensitive.is_empty()
+                    || (improved_only
+                        && plan.iter().any(|item| item.targets.contains(&to.as_str()))),
                 "No eligible sessions for this project and destination"
             );
             let mut results = if ready.is_empty() {

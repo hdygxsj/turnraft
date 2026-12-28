@@ -311,6 +311,8 @@ fn scoped_search_and_preflight_read_trae_without_destination_probes() {
     let project = f.project.to_str().unwrap();
     let file = f.dir.path().join("open.db");
     fs::write(&file, b"incompatible database").unwrap();
+    assert_eq!(f.run(&["list", "--agent", "trae"])["unreadable"], 0);
+    assert_eq!(f.run(&["list", "--agent", "opencode"])["unreadable"], 1);
     let result = f.run(&["search", "FIRST", "--agent", "trae", "--project", project]);
     assert_eq!(result["unreadable"], 0);
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
@@ -915,4 +917,44 @@ fn new_qoder_incomplete_batch_rolls_back_and_can_be_retried() {
     }
     let receipt = f.run(&["copy", &source, "--to", "new-qoder", "--if-new"]);
     assert_eq!(receipt["preservation"]["native_pairs"], 3);
+}
+
+#[test]
+fn project_review_checks_each_chats_first_role_and_keeps_database_receipts_compatible() {
+    let f = Fixture::new();
+    let project = f.project.to_str().unwrap();
+    let key = parallel_source(&f);
+    let id = Uuid::new_v4();
+    let path = f
+        .dir
+        .path()
+        .join(format!("codex/sessions/2026/12/19/rollout-demo-{id}.jsonl"));
+    let rows = [
+        json!({"type":"session_meta","payload":{"cwd":f.project}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"prior reply"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"question"}}),
+    ];
+    fs::write(path, rows.map(|v| v.to_string()).join("\n")).unwrap();
+
+    for to in ["opencode", "new-qoder"] {
+        let batch = ["copy-project", project, "--from", "codex", "--to", to];
+        let plan = f.run(&[&batch[..], &["--dry-run"]].concat());
+        assert_eq!(plan["selected"], json!([key]));
+        assert_eq!(plan["skipped"], json!([format!("codex:{id}")]));
+        let r = f.run(&batch);
+        let copy = &r["results"][0]["receipt"];
+        assert_eq!(copy["preservation"]["native_pairs"], 3);
+        let again = f.run(&[&batch[..], &["--improved-only", "--dry-run"]].concat());
+        assert_eq!(again["previous"][&key], copy["id"]);
+        assert_eq!(again["selected"], json!([]));
+    }
+    let journal = Connection::open(f.dir.path().join(".turnraft/copies.sqlite")).unwrap();
+    let count: i64 = journal
+        .query_row(
+            "SELECT COUNT(*) FROM coverage WHERE length(fingerprint)=32",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
 }

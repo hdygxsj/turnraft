@@ -131,7 +131,9 @@ impl Library {
                     for &to in &p.targets {
                         let route = self.route(&p, source, to)?;
                         if let Some(id) = index.previous(route)? {
-                            if route.can_compare(&p, to) {
+                            if route.can_compare(&p, to)
+                                && !index.same_coverage(route, &id, &p.preservation[to])?
+                            {
                                 let review =
                                     route.review(&p, to, &index, &mut scan, Some(id.clone()))?;
                                 listed.insert(

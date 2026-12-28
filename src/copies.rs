@@ -14,13 +14,58 @@ pub(super) struct Journal {
     temporary: OnceLock<tempfile::TempDir>,
 }
 
-pub(super) struct Index(Option<Connection>, bool);
+#[derive(Default)]
+pub(super) struct Index {
+    db: Option<Connection>,
+    linked: bool,
+    has_coverage: bool,
+}
 type Fingerprint = [u8; 32];
+
+// A match rules out a gain. It never proves that the destination is
+// unchanged, authorizes a write, or binds a source to a family.
+struct Coverage {
+    native_pairs: usize,
+    images: usize,
+}
+
+impl Coverage {
+    fn read(previous: &Chat) -> Option<Self> {
+        // Count the actual blocks read back from the verified output. Text
+        // placeholders, even ones that resemble tool calls, do not count.
+        let mut calls = 0;
+        let mut results = 0;
+        let mut images = 0;
+        for message in &previous.messages {
+            images += message.image_count();
+            match message.detail {
+                Some(Detail::Call { .. }) => calls += 1,
+                Some(Detail::Result { .. }) => results += 1,
+                _ => {}
+            }
+        }
+        (calls == results).then_some(Self {
+            native_pairs: calls,
+            images,
+        })
+    }
+
+    fn fingerprint(&self, route: Route, id: &str) -> Result<Fingerprint> {
+        digest((
+            "coverage-v1",
+            route.scope,
+            id_digest(id),
+            self.native_pairs,
+            self.images,
+        ))
+    }
+}
 
 const LINKS: &str = "CREATE TABLE IF NOT EXISTS links(
     member BLOB PRIMARY KEY, family BLOB NOT NULL, home BLOB NOT NULL,
     original BLOB NOT NULL, depth INTEGER NOT NULL
-) WITHOUT ROWID;";
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS coverage(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;";
 
 impl Journal {
     pub fn local(home: PathBuf) -> Self {
@@ -38,7 +83,7 @@ impl Journal {
                     let _ = self.temporary.set(tempfile::tempdir()?);
                 }
                 let Some(tmp) = self.temporary.get() else {
-                    return Ok(Index(None, false));
+                    return Ok(Index::default());
                 };
                 tmp.path()
             }
@@ -49,7 +94,7 @@ impl Journal {
         if write {
             config::private_dir(root)?;
         } else if !path.try_exists()? {
-            return Ok(Index(None, false));
+            return Ok(Index::default());
         }
         let path = root.canonicalize()?.join("copies.sqlite");
         // Publish a fully initialized, private file. Concurrent previews must
@@ -84,12 +129,17 @@ impl Journal {
         if write {
             db.execute_batch(LINKS)?;
         }
-        let linked = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='links')",
+        let (linked, has_coverage) = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'),
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='coverage')",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok(Index(Some(db), linked))
+        Ok(Index {
+            db: Some(db),
+            linked,
+            has_coverage,
+        })
     }
 }
 
@@ -167,7 +217,7 @@ impl Library {
                 depth: 0,
             });
         }
-        if let Some(db) = index.0.as_ref().filter(|_| index.1) {
+        if let Some(db) = index.links() {
             let row = db
                 .query_row(
                     "SELECT family,home,original,depth FROM links WHERE member=?1",
@@ -258,11 +308,31 @@ fn lookup(db: &Connection, scope: Fingerprint) -> Result<Option<String>> {
 }
 
 impl Index {
+    fn links(&self) -> Option<&Connection> {
+        self.db.as_ref().filter(|_| self.linked)
+    }
+
+    // Older receipts have no coverage index. Fall back to the full review
+    // for those, and whenever a different writer retained fewer records.
+    pub fn same_coverage(&self, route: Route, id: &str, plan: &Preservation) -> Result<bool> {
+        let Some(db) = self.links().filter(|_| self.has_coverage) else {
+            return Ok(false);
+        };
+        let expected = Coverage {
+            native_pairs: plan.native_pairs,
+            images: plan.images,
+        };
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM coverage WHERE fingerprint=?1)",
+            [expected.fingerprint(route, id)?],
+            |r| r.get(0),
+        )?)
+    }
     pub fn available(&self) -> bool {
-        self.0.is_some()
+        self.db.is_some()
     }
     pub fn previous(&self, route: Route) -> Result<Option<String>> {
-        let Some(db) = &self.0 else { return Ok(None) };
+        let Some(db) = &self.db else { return Ok(None) };
         match lookup(db, route.scope)? {
             None => lookup(db, route.legacy),
             previous => Ok(previous),
@@ -282,7 +352,7 @@ impl Index {
             _ => bail!("Copy record changed. Review your selection again."),
         }
         Ok(Slot {
-            db: self.0.as_ref().context("Copy history unavailable")?,
+            db: self.db.as_ref().context("Copy history unavailable")?,
             route,
             old,
             unconditional: matches!(policy, Policy::Always),
@@ -304,19 +374,18 @@ impl Slot<'_> {
 
     // Capture the target version from the exact bytes or uncommitted database
     // rows that passed verification. Both receipt keys and the link are atomic.
-    pub fn publish(
-        &self,
-        id: &str,
-        version: &str,
-        write: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+    pub fn publish(&self, id: &str, copy: &Chat, write: impl FnOnce() -> Result<()>) -> Result<()> {
         let Route {
             family,
             target,
             scope,
             legacy,
         } = self.route;
-        let member = digest((target, id_digest(id), version))?;
+        let member = digest((target, id_digest(id), copy.content_version()?))?;
+        let coverage = Coverage::read(copy)
+            .filter(|c| c.native_pairs > 0 || c.images > 0)
+            .map(|c| c.fingerprint(self.route, id))
+            .transpose()?;
         let tx = self.transaction()?;
         let prior = [(scope, lookup(&tx, scope)?), (legacy, lookup(&tx, legacy)?)];
         let current = prior[0].1.as_ref().or(prior[1].1.as_ref());
@@ -342,6 +411,9 @@ impl Slot<'_> {
                 family.depth.checked_add(1).context("Invalid copy depth")?
             ],
         )?;
+        if let Some(hash) = coverage {
+            tx.execute("INSERT INTO coverage(fingerprint) VALUES(?1)", [hash])?;
+        }
         tx.commit()?;
         if let Err(error) = write() {
             // Leave later successful claims intact if another writer won.
@@ -360,6 +432,9 @@ impl Slot<'_> {
                 }
             }
             tx.execute("DELETE FROM links WHERE member=?1", [member])?;
+            if let Some(hash) = coverage {
+                tx.execute("DELETE FROM coverage WHERE fingerprint=?1", [hash])?;
+            }
             tx.commit()?;
             return Err(error);
         }
@@ -380,33 +455,55 @@ mod tests {
             legacy: [8; 32],
             ..Default::default()
         };
+        let copy = Chat {
+            messages: vec![Message {
+                role: Role::User,
+                text: String::new(),
+                ts: None,
+                detail: Some(Detail::Image {
+                    mime: "image/gif".into(),
+                    data: "private".into(),
+                }),
+            }],
+            ..Default::default()
+        };
+        let report = Preservation {
+            images: 1,
+            ..Default::default()
+        };
         let one = index.slot(key, Policy::First).unwrap();
         assert!(one
-            .publish("failed", "v", || bail!("simulated publish failure"))
+            .publish("failed", &copy, || bail!("simulated publish failure"))
             .is_err());
         assert!(index.previous(key).unwrap().is_none());
+        assert!(!index.same_coverage(key, "failed", &report).unwrap());
         let second = index.slot(key, Policy::First).unwrap();
         let concurrent = index.slot(key, Policy::First).unwrap();
-        second.publish("saved", "v", || Ok(())).unwrap();
+        second.publish("saved", &copy, || Ok(())).unwrap();
+        assert!(index.same_coverage(key, "saved", &report).unwrap());
+        assert!(!index
+            .same_coverage(key, "saved", &Preservation::default())
+            .unwrap());
+        assert!(!index.same_coverage(key, "different", &report).unwrap());
         let e = concurrent
-            .publish("duplicate", "v", || panic!("duplicate published"))
+            .publish("duplicate", &copy, || panic!("duplicate published"))
             .unwrap_err();
         assert_eq!(e.downcast_ref::<Previous>().unwrap().0, "saved");
         let repeat = index.slot(key, Policy::Always).unwrap();
         assert!(repeat
-            .publish("failed", "v", || bail!("simulated failure"))
+            .publish("failed", &copy, || bail!("simulated failure"))
             .is_err());
         assert_eq!(index.previous(key).unwrap().unwrap(), "saved");
         let delayed = index.slot(key, Policy::Always).unwrap();
         let reviewed = index.slot(key, Policy::Reviewed("saved")).unwrap();
         let competing = index.slot(key, Policy::Reviewed("saved")).unwrap();
-        reviewed.publish("next", "v", || Ok(())).unwrap();
+        reviewed.publish("next", &copy, || Ok(())).unwrap();
         let e = competing
-            .publish("stale", "v", || panic!("stale receipt replaced"))
+            .publish("stale", &copy, || panic!("stale receipt replaced"))
             .unwrap_err();
         assert_eq!(e.downcast_ref::<Previous>().unwrap().0, "next");
         assert!(delayed
-            .publish("failed", "v", || bail!("simulated failure"))
+            .publish("failed", &copy, || bail!("simulated failure"))
             .is_err());
         assert_eq!(index.previous(key).unwrap().unwrap(), "next");
         assert!(index.slot(key, Policy::Reviewed("saved")).is_err());

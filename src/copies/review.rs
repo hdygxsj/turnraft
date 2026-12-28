@@ -29,25 +29,10 @@ pub struct CopyGain {
 
 impl CopyGain {
     fn compared_to(plan: &Preservation, previous: &Chat) -> Option<Self> {
-        // Count the actual blocks read back from the verified output. Text
-        // placeholders, even ones that resemble tool calls, do not count.
-        let mut calls = 0;
-        let mut results = 0;
-        let mut images = 0;
-        for message in &previous.messages {
-            images += message.image_count();
-            match message.detail {
-                Some(Detail::Call { .. }) => calls += 1,
-                Some(Detail::Result { .. }) => results += 1,
-                _ => {}
-            }
-        }
+        let old = Coverage::read(previous)?;
         // Do not suggest an upgrade if either dimension would regress.
-        if calls != results {
-            return None;
-        }
-        let native_pairs = plan.native_pairs.checked_sub(calls)?;
-        let images = plan.images.checked_sub(images)?;
+        let native_pairs = plan.native_pairs.checked_sub(old.native_pairs)?;
+        let images = plan.images.checked_sub(old.images)?;
         (native_pairs > 0 || images > 0).then_some(Self {
             native_pairs,
             images,
@@ -167,7 +152,7 @@ impl Route {
             let same = if original {
                 member == family.id
             } else {
-                let Some(db) = index.0.as_ref().filter(|_| index.1) else {
+                let Some(db) = index.links() else {
                     return Ok(row);
                 };
                 // A legacy directional receipt has no verified output version.
@@ -297,11 +282,9 @@ mod tests {
         let old_chat = lib.preview(&format!("claude:{old}"))?.chat;
         let index = lib.journal.open(true)?;
         let route = lib.route(&plan, lib.family(&index, &plan)?, "claude")?;
-        index.slot(route, Policy::First)?.publish(
-            &old.to_string(),
-            &old_chat.content_version()?,
-            || Ok(()),
-        )?;
+        index
+            .slot(route, Policy::First)?
+            .publish(&old.to_string(), &old_chat, || Ok(()))?;
 
         let single = lib.review_copy(&plan, "claude")?;
         let batch = || lib.preview_project(&project, std::slice::from_ref(&key));

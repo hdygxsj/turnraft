@@ -564,14 +564,19 @@ claude plugin install review-kit@turnraft-review-kit
 
 记录只保存在本机的 `~/.turnraft/copies.sqlite`，不追溯旧版本或其他设备的操作。为防止进程中断后重复写入，Turnraft 在回读验证通过后、提交目标前先登记目标 ID。若恰好在这一步退出，也可能显示「未列出」。删除记录文件会失去重复检测依据。
 
+从 0.64 起，写入后会根据回读结果，在复制记录中为含原生工具对或图片的副本保存一个摘要。摘要关联来源版本、目标、目标会话 ID 和这两项数量，不包含正文或图片。项目预览发现两项数量都相同时，仍会检查目标是否列出，但可省去读取整份副本的开销。旧记录缺少摘要时照常核对，预览不会改写记录。单条复制仍会打开副本核实内容变化。
+
 命令行用 `--only` 指定完整来源标识，可重复传入。若任一标识不属于选定项目和来源，整批取消。加上 `--copy-again` 可重做选中的版本，省略 `--only` 则会对项目筛选范围内所有符合条件的会话生效。确认无误后移除 `--dry-run` 写入。
 
 ```sh
 turnraft copy-project "$PWD" --from codex --to claude --dry-run --json
+turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run --json
 turnraft copy-project "$PWD" --to claude --only codex:UUID --copy-again --dry-run
 ```
 
-预演 JSON 的 `items[].copies` 按目标列出上次记录的 ID，`items[].listed` 表示预演时能否在目标项目列表找到该 ID。`previous` 将被跳过的来源标识映射到上次记录的目标 ID，`skipped` 另列不可复制项。全部已有记录时重复执行默认成功返回，不创建副本。
+命令行的 `--improved-only` 对应桌面端的「仅选可多保留内容的 N 条」。它只为可核实且内容未变的旧副本另建会话，跳过首次复制、已续聊、未列出、无法验证和命中凭据检查的会话。该选项可与 `--only` 组合，不能与 `--copy-again`、`--exclude-all-images` 或 `--hide-sensitive` 同用。图片内容不参与凭据检查，请先核对截图。去掉 `--dry-run` 后会重新筛选，若只想处理刚才看到的几条，请用 `--only` 限定范围。
+
+预演 JSON 的 `selected` 列出这次将复制的来源标识，`ready` 是对应条数。`items[].copies` 按目标列出上次记录的 ID，`items[].listed` 表示预演时能否在目标项目列表找到该 ID。`previous` 将被跳过的来源标识映射到上次记录的目标 ID，`skipped` 另列不可复制项。全部已有记录时重复执行默认成功返回，不创建副本。
 
 ### 在多个 Agent 之间往返复制
 

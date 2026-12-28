@@ -66,6 +66,12 @@ Use `--only` once per source ID to limit a batch. Without that filter, `--copy-a
 ./target/release/turnraft copy-project "$PWD" --to claude --only codex:UUID --copy-again --dry-run
 ```
 
+For a project with older copies, use `--improved-only` to create new chats only where a direct copy preserves more native tool pairs or images. It skips fresh chats, changed or unverifiable copies and suspected credentials. Review images separately, as the credential check only scans text. The dry run lists source IDs in `selected`. A write recalculates the selection, so pass `--only` for each ID to limit its scope.
+
+```sh
+turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run --json
+```
+
 ### Leave images out of a copy
 
 In the copy dialog, open **View images** and choose **Exclude image**. **Include image** reverses the choice. Each occurrence is independent. The original chat stays intact. Tool results retain a `[Image excluded]` marker where each removed image appeared.

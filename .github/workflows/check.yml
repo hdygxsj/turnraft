@@ -37,6 +37,7 @@ jobs:
       - run: cargo clippy --locked -p turnraft --all-targets -- -D warnings
       - run: cargo build --locked --release -p turnraft
       - run: python3 scripts/bench_library.py target/release/turnraft --count 50 --cursor 10 --messages 300 --runs 1
+      - run: python3 scripts/bench_copies.py target/release/turnraft --count 8 --pairs 10 --runs 1
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

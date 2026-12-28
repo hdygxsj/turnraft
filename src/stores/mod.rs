@@ -57,8 +57,8 @@ pub(crate) trait Writer: Store {
             })
             .is_some_and(|(_, m)| m.role == Role::User)
     }
-    fn ready(&self, path: &Path, chat: &Chat) -> bool {
-        self.starts_with_user(chat, &[]) && open(path, true).and_then(|db| self.check(&db)).is_ok()
+    fn ready(&self, path: &Path) -> bool {
+        open(path, true).and_then(|db| self.check(&db)).is_ok()
     }
     fn save(
         &self,
@@ -75,8 +75,7 @@ pub(crate) trait Writer: Store {
         let (id, resume) = self.insert(&tx, chat)?;
         let copy = self.load(&tx, &id)?;
         crate::verify(chat, &copy)?;
-        let version = copy.content_version()?;
-        slot.publish(&id, &version, || Ok(tx.commit()?))?;
+        slot.publish(&id, &copy, || Ok(tx.commit()?))?;
         Ok(Receipt {
             id,
             app: self.name().into(),

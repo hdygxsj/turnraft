@@ -89,6 +89,10 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。
 
+检查已有副本的项目预览时，运行 `python3 scripts/bench_copies.py target/release/turnraft`。脚本会在临时主目录中创建 60 条各含 80 对工具调用的 Codex 会话，分别复制到 Claude Code 和 Qoder CLI。样例还包含一个未列出的副本和一条经中转丢失图片的会话。脚本核对预演结果、确认预演未改动复制记录，再报告多次运行的中位数。
+
+对比 0.63 及以上的两个版本时，依次传入两个程序的路径，脚本会交替运行并比较结果。默认用最后一个程序创建副本。加上 `--seed 旧版程序路径` 可检查旧版记录的兼容性。
+
 `check_clients.py` 会在另一个 Codex app-server 保持打开时复制会话，再核对同一 ID 能否在项目和账号筛选下列出、原文件字节是否保持不变。单独运行 `NATIVE_CODEX_LIST=1 node scripts/check_codex_list.cjs target/release/turnraft` 可在隔离目录中使用已安装的 Codex CLI 测试复制结果和右键入口。默认模式使用模拟客户端，还会检查归档、账号与供应商筛选、冲突及不支持过滤的响应。
 
 `python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。
