@@ -165,16 +165,25 @@ impl Writer for OpenCode {
             .optional()?
             .unwrap_or_else(|| "1.3.3".into());
         db.execute("INSERT INTO session(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![id,project,format!("turnraft-{}",&id[16..]),cwd,title(chat),version,now])?;
-        // Use only the target's own most recent model identifiers for follow-up.
-        // Keep imported assistant records labelled as synthetic.
-        let selected = db.query_row(
-            "SELECT json_extract(data,'$.model.providerID'), json_extract(data,'$.model.modelID')
-             FROM message WHERE json_valid(data) AND json_extract(data,'$.role')='user'
-             AND json_extract(data,'$.model.providerID') != 'turnraft'
-             AND json_type(data,'$.model.modelID')='text'
-             ORDER BY time_created DESC LIMIT 1",[],
-            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?))
-        ).optional()?.unwrap_or_else(||("turnraft".into(),"imported".into()));
+        // Non-Git directories share "global". A project ID alone cannot
+        // establish that the previous session belongs to this workspace.
+        let selected = crate::config::opencode_review::copy_model(&chat.project, || {
+            let workspace = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='workspace_id')",
+                [], |r|r.get::<_,bool>(0)
+            ).ok()?;
+            let scope = if workspace { "AND s.workspace_id IS NULL" } else { "" };
+            db.query_row(&format!(
+                "SELECT json_extract(m.data,'$.model.providerID'),json_extract(m.data,'$.model.modelID')
+                 FROM session s JOIN message m ON m.session_id=s.id
+                 WHERE s.project_id=?1 AND s.directory=?2 AND s.parent_id IS NULL
+                 AND s.time_archived IS NULL AND s.revert IS NULL {scope}
+                 AND coalesce(s.slug,'') NOT LIKE 'turnraft-%'
+                 AND CASE WHEN json_valid(m.data) THEN json_extract(m.data,'$.role')='user' END
+                 ORDER BY m.time_created DESC,m.id DESC LIMIT 1"),params![project,cwd],
+                |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))
+            ).ok()
+        }).unwrap_or_else(||("turnraft".into(),"imported".into()));
         let mut parent = String::new();
         let mut last = 0i64;
         let mut iter = chat.messages.iter().peekable();

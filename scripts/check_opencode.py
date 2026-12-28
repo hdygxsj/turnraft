@@ -48,7 +48,9 @@ def check(home, cli):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            if len(requests) == 1 or (v2 and messages[-1]["role"] == "user" and "Trigger missing file" in str(messages[-1])):
+            if messages[-1]["role"] == "user" and (
+                "Read screen.png" in str(messages[-1]) or (v2 and "Trigger missing file" in str(messages[-1]))
+            ):
                 call = dict(index=0, id="call_read74", type="function",
                             function=dict(name="read", arguments=json.dumps({"path" if v2 else "filePath": str(image)})))
                 answer = dict(role="assistant", tool_calls=[call])
@@ -84,7 +86,8 @@ def check(home, cli):
         return result
 
     def turn(*args):
-        data = run("opencode", "run", "--model", "local/fixture", "--format", "json", *args)
+        # No --model override: the client must resolve the destination itself.
+        data = run("opencode", "run", "--format", "json", *args)
         events = [json.loads(line) for line in data.splitlines() if line.strip()]
         assert any(e["type"] == "text" and e["part"]["text"] == "Fixture response" for e in events)
         return events
@@ -121,6 +124,17 @@ def check(home, cli):
         try:
             source_id, path = sample(home / ".codex", project)
             original = path.read_bytes()
+            if not v2:
+                listing = run("opencode", "session", "list", "--format", "json")
+                assert not listing.strip() or json.loads(listing) == []
+                first = copy("codex:" + source_id, "opencode", images=2)
+                exported = json.loads(run("opencode", "export", first["id"]))
+                users = [m["info"] for m in exported["messages"] if m["info"]["role"] == "user"]
+                assert len(users) == 2 and all(
+                    u["model"] == {"providerID": "local", "modelID": "fixture"} for u in users
+                )
+                check_order(resume(first["id"], images=2))
+                print("First copy used the project default without a model override")
             extra = ["--file", str(image), "--"] if v2 else []
             events = turn("--title", "Local PNG", *extra, "Read screen.png")
             tool = next(e for e in events if e["type"] == "tool_use")

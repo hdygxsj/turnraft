@@ -62,8 +62,8 @@ const labels = {
     "This writes to the local database. Close the destination app and keep a backup first.",
   ],
   chooseModel: [
-    "如果 OpenCode 没有可用的历史模型，请在继续时选择模型。",
-    "Select a model in OpenCode if no previous model is available.",
+    "发送下一条消息前，请在 OpenCode 中核对服务商和模型。",
+    "Check the provider and model in OpenCode before sending your next message.",
   ],
   recent: ["最近更新", "Recent first"],
   diagnostics: ["环境诊断", "Diagnostics"],

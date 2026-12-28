@@ -1785,6 +1785,106 @@ fn upgraded(f: &Fixture) -> Connection {
 }
 
 #[test]
+fn opencode_v1_only_uses_local_active_history_without_a_default() {
+    let f = Fixture::new();
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    let copy = || {
+        let receipt = f.run(&["copy", "trae:demo", "--to", "opencode"]);
+        let mut query = db
+            .prepare("SELECT data FROM message WHERE session_id=?1 ORDER BY time_created")
+            .unwrap();
+        let rows = query
+            .query_map([receipt["id"].as_str().unwrap()], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|s| serde_json::from_str::<Value>(&s.unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["model"], rows[2]["model"]);
+        assert_eq!(rows[1]["providerID"], "turnraft");
+        assert_eq!(rows[3]["modelID"], "imported");
+        rows[0]["model"].clone()
+    };
+    let unknown = json!({"providerID":"turnraft","modelID":"imported"});
+    let file = f.project.join("opencode.jsonc");
+    fs::write(
+        &file,
+        r#"{/*local*/"model":"turnraft/vendor/chat","enabled_providers":["turnraft"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        copy(),
+        json!({"providerID":"turnraft","modelID":"vendor/chat"})
+    );
+    fs::remove_file(&file).unwrap();
+    // A prior copy must not become the default after removing a profile.
+    assert_eq!(copy(), unknown);
+    db.execute_batch("ALTER TABLE session ADD COLUMN workspace_id TEXT")
+        .unwrap();
+    db.execute("INSERT INTO session(id,project_id,directory,version,time_updated) VALUES('s','global',?1,'1.3.3',1)",
+        [f.project.to_str().unwrap()]).unwrap();
+    db.execute(
+        "INSERT INTO message(id,session_id,time_created,data) VALUES('m','s',5,?1)",
+        [json!({"role":"user","model":{"providerID":"local","modelID":"recent"}}).to_string()],
+    )
+    .unwrap();
+    let recent = json!({"providerID":"local","modelID":"recent"});
+    assert_eq!(copy(), recent);
+    for field in ["workspace_id", "parent_id", "time_archived", "revert"] {
+        db.execute(&format!("UPDATE session SET {field}=1 WHERE id='s'"), [])
+            .unwrap();
+        assert_eq!(copy(), unknown, "{field}");
+        db.execute(&format!("UPDATE session SET {field}=NULL WHERE id='s'"), [])
+            .unwrap();
+    }
+    fs::write(&file, r#"{"model":"next/new"}"#).unwrap();
+    assert_eq!(copy(), json!({"providerID":"next","modelID":"new"}));
+    let other = f.project.join("opencode.json");
+    fs::write(&other, r#"{"model":"next/another"}"#).unwrap();
+    assert_eq!(copy(), unknown);
+    fs::remove_file(&other).unwrap();
+    for config in [
+        r#"{"model":"local/{env:KEY}"}"#,
+        r#"{"model":"https://example.com"}"#,
+        r#"{"model":"local/sk-secret"}"#,
+        r#"{"model":null}"#,
+        r#"{"disabled_providers":["local"]}"#,
+        r#"{"enabled_providers":["another"]}"#,
+        r#"{"model":"local/chat","model":"local/other"}"#,
+        "{",
+    ] {
+        fs::write(&file, config).unwrap();
+        assert_eq!(copy(), unknown, "{config}");
+    }
+    fs::remove_file(file).unwrap();
+    db.execute(
+        "UPDATE session SET directory=directory||'/sibling' WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(copy(), unknown);
+}
+
+#[test]
+fn opencode_v2_does_not_pin_a_previous_provider_on_a_new_copy() {
+    let f = Fixture::new();
+    let db = upgraded(&f);
+    let dir = f.project.to_str().unwrap();
+    db.execute("INSERT INTO project(id,worktree) VALUES('p',?1)", [dir])
+        .unwrap();
+    db.execute("INSERT INTO session_v2(id,project_id,directory,model,time_updated) VALUES('old','p',?1,?2,20)",
+        [dir,r#"{"providerID":"old","id":"previous"}"#]).unwrap();
+    let receipt = f.run(&["copy", "trae:demo", "--to", "opencode"]);
+    let pinned: bool = db
+        .query_row(
+            "SELECT model IS NOT NULL FROM session_v2 WHERE id=?1",
+            [receipt["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!pinned);
+}
+
+#[test]
 fn opencode_v2_requires_a_unique_local_project_and_rolls_back_every_table() {
     let f = Fixture::new();
     let db = upgraded(&f);

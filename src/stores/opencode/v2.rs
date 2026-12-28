@@ -186,24 +186,13 @@ pub(super) fn insert(db: &Connection, chat: &Chat) -> Result<(String, String)> {
     let cwd = chat.project.to_str().context("Invalid project path")?;
     let now = time();
     let id = native_id("ses", now);
-    // Only borrow a native model reference from this project. Historical
-    // assistant messages carry no billable usage, credentials or control state.
-    let model = db
-        .query_row(
-            "SELECT json_extract(model,'$.providerID'),json_extract(model,'$.id')
-        FROM session_v2 WHERE project_id=?1 AND json_valid(model)
-        AND json_type(model,'$.providerID')='text' AND json_type(model,'$.id')='text'
-        AND json_extract(model,'$.providerID')!='turnraft' ORDER BY time_updated DESC LIMIT 1",
-            [&project],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?
-        .map(|(provider, model)| json!({"providerID":provider,"id":model}).to_string());
+    // Leave the optional session override unset. OpenCode chooses its current
+    // model on continuation, independent of other chats in this project.
     let version:String = db.query_row(
         "SELECT version FROM session_v2 WHERE typeof(version)='text' AND version LIKE '2.%' ORDER BY time_updated DESC LIMIT 1",
         [], |r|r.get(0)).optional()?.unwrap_or_else(||"2.6.7".to_owned());
     db.execute("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated,time_idle,idle_outcome,model)
-        VALUES(?1,?2,?3,?4,?5,?8,?6,?6,?6,'succeeded',?7)",params![id,project,format!("turnraft-{}",&id[16..]),cwd,title(chat),now,model,version])?;
+        VALUES(?1,?2,?3,?4,?5,?7,?6,?6,?6,'succeeded',NULL)",params![id,project,format!("turnraft-{}",&id[16..]),cwd,title(chat),now,version])?;
     let mut message=db.prepare("INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?1,?2,?3,?4,?5,?5,?6)")?;
     let mut part=db.prepare("INSERT INTO session_part(message_id,session_id,ordinal,type,call_id,time_created,time_updated,data) VALUES(?1,?2,?3,?4,?5,?6,?6,?7)")?;
     let mut iter = chat.messages.iter().peekable();

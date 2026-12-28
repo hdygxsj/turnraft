@@ -90,6 +90,122 @@ pub(crate) struct Review {
     origins: BTreeMap<String, Option<String>>,
 }
 
+// Only v1 needs an explicit model on every imported user message. Do not
+// expand settings or guess which of two conflicting layers wins.
+#[derive(Default)]
+struct CopyDefaults {
+    models: BTreeSet<String>,
+    enabled: Vec<BTreeSet<String>>,
+    disabled: BTreeSet<String>,
+}
+
+impl CopyDefaults {
+    fn collect(&mut self, doc: &Value) -> Option<()> {
+        doc.as_object()?;
+        if let Some(model) = doc.get("model") {
+            self.models.insert(model.as_str()?.to_owned());
+        }
+        for key in ["enabled_providers", "disabled_providers"] {
+            if let Some(value) = doc.get(key) {
+                let ids = value
+                    .as_array()?
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect::<Option<BTreeSet<_>>>()?;
+                if key == "enabled_providers" {
+                    self.enabled.push(ids);
+                } else {
+                    self.disabled.extend(ids);
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn resolve(
+        self,
+        recent: impl FnOnce() -> Option<(String, String)>,
+    ) -> Option<(String, String)> {
+        if self.models.len() > 1 {
+            return None;
+        }
+        let (provider, model) = if let Some(id) = self.models.first() {
+            let (p, m) = id.split_once('/')?;
+            (p.to_owned(), m.to_owned())
+        } else {
+            recent()?
+        };
+        let valid = |s: &str| {
+            model_id(s)
+                && s.as_bytes()[0].is_ascii_alphanumeric()
+                && !s.contains('@')
+                && !s.starts_with("sk-")
+        };
+        (valid(&provider)
+            && !provider.contains(['/', ':'])
+            && model.split('/').all(valid)
+            && model.len() <= 256
+            && !(provider == "turnraft" && model == "imported")
+            && !self.disabled.contains(&provider)
+            && self.enabled.iter().all(|ids| ids.contains(&provider)))
+        .then_some((provider, model))
+    }
+}
+
+pub(crate) fn copy_model(
+    workspace: &Path,
+    recent: impl FnOnce() -> Option<(String, String)>,
+) -> Option<(String, String)> {
+    if !workspace.is_absolute()
+        || !workspace.is_dir()
+        || std::env::var_os("OPENCODE_DISABLE_PROJECT_CONFIG").is_some()
+    {
+        return None;
+    }
+    // Match the physical cwd clients see (including macOS /var → /private/var).
+    let files = paths(&dirs::home_dir()?, &workspace.canonicalize().ok()?, false).ok()?;
+    let mut defaults = CopyDefaults::default();
+    read_layers(files, &inline_config().ok()?, |_, doc| {
+        defaults.collect(doc).context(INVALID)
+    })
+    .ok()?;
+    defaults.resolve(recent)
+}
+
+fn inline_config() -> Result<String> {
+    std::env::var("OPENCODE_CONFIG_CONTENT").or_else(|e| match e {
+        std::env::VarError::NotPresent => Ok(String::new()),
+        _ => Err(anyhow::anyhow!(INVALID)),
+    })
+}
+
+// Share the same layer discovery, limits and strict parser. Only a settings
+// review needs to inspect the environment referenced by substitutions.
+fn read_layers(
+    files: BTreeSet<PathBuf>,
+    inline: &str,
+    mut visit: impl FnMut(&str, &Value) -> Result<()>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let mut bytes = 0usize;
+    let mut layers = Vec::new();
+    let mut collect = |text: &str| -> Result<()> {
+        bytes += text.len();
+        ensure!(bytes <= 32 * 1024 * 1024, INVALID);
+        visit(text, &opencode_settings(text)?)
+    };
+    for path in files {
+        let text = read_native(&path)?;
+        if let Some(text) = &text {
+            collect(text)?;
+        }
+        layers.push((path, digest(text.as_deref())));
+    }
+    if !inline.trim().is_empty() {
+        collect(inline)?;
+    }
+    Ok(layers)
+}
+
 fn origin(value: &Value) -> Option<String> {
     let raw = value.as_str()?;
     if raw.contains(['{', '}', '$', '\\']) || raw.chars().any(char::is_control) {
@@ -104,17 +220,11 @@ impl Review {
     pub fn capture(workspace: &Path, v2: bool) -> Result<Self> {
         let home = dirs::home_dir().context(INVALID)?;
         let files = paths(&home, workspace, v2)?;
-        let inline = std::env::var("OPENCODE_CONFIG_CONTENT").or_else(|e| match e {
-            std::env::VarError::NotPresent => Ok(String::new()),
-            _ => Err(anyhow::anyhow!(INVALID)),
-        })?;
-        Self::read(files, &inline, v2)
+        Self::read(files, &inline_config()?, v2)
     }
 
     fn read(files: BTreeSet<PathBuf>, inline: &str, v2: bool) -> Result<Self> {
         let mut origins = BTreeMap::new();
-        let mut bytes = 0usize;
-        let mut layers = Vec::new();
         let mut vars = BTreeSet::from(
             [
                 "OPENCODE_CONFIG",
@@ -139,10 +249,7 @@ impl Review {
         } else {
             ("provider", "options")
         };
-        let mut collect = |text: &str| -> Result<()> {
-            bytes += text.len();
-            ensure!(bytes <= 32 * 1024 * 1024, INVALID);
-            let doc = opencode_settings(text)?;
+        let layers = read_layers(files, inline, |text, doc| {
             for token in text.split("{env:").skip(1) {
                 if let Some((name, _)) = token.split_once('}') {
                     if name.len() <= 256
@@ -164,17 +271,7 @@ impl Review {
                 }
             }
             Ok(())
-        };
-        for path in files {
-            let text = read_native(&path)?;
-            if let Some(text) = &text {
-                collect(text)?;
-            }
-            layers.push((path, digest(text.as_deref())));
-        }
-        if !inline.trim().is_empty() {
-            collect(inline)?;
-        }
+        })?;
         let env = vars
             .into_iter()
             .map(|name| {
