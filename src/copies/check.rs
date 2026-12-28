@@ -43,6 +43,17 @@ impl CopyCounts {
     }
 }
 
+/// Only normalized records following a verified copy. Image bytes remain local.
+#[derive(Serialize)]
+pub struct CopyAdditions {
+    pub version: String,
+    /// One-based position in the destination, including tool records.
+    pub first_record: usize,
+    /// Number of images before the first new record, for inspect_image.
+    pub image_offset: usize,
+    pub messages: Vec<Message>,
+}
+
 #[derive(Serialize)]
 pub struct CopyCheck {
     pub status: CopyStatus,
@@ -160,6 +171,18 @@ pub(super) fn snapshot(
     Ok((key, serde_json::to_vec(&snapshot)?))
 }
 
+fn destination_parts(key: &str) -> Result<(&str, &str)> {
+    let (app, id) = key.split_once(':').context("Invalid destination")?;
+    ensure!(
+        adapter(app).is_ok()
+            || STORES
+                .iter()
+                .any(|s| s.name() == app && s.writer().is_some()),
+        "Unsupported destination"
+    );
+    Ok((app, id))
+}
+
 impl Library {
     /// Read only destination chats. Preserve input order without reflecting
     /// supplied keys, paths, hashes, or any transcript content in the report.
@@ -179,16 +202,53 @@ impl Library {
             .collect())
     }
 
-    fn check_one(&self, key: &str, index: &Index, scan: &mut Scan<'_>) -> Result<CopyCheck> {
-        let (app, id) = key.split_once(':').context("Invalid destination")?;
+    /// Verify and slice the same immutable read. Never accept a client-provided
+    /// offset, or locate additions by totals alone after an edit.
+    pub fn copy_additions(&self, key: &str) -> Result<CopyAdditions> {
+        let (mut chat, version, saved) = self.verified_extension(key)?;
+        Ok(CopyAdditions {
+            version,
+            first_record: saved.records + 1,
+            image_offset: saved.images,
+            messages: chat.messages.split_off(saved.records),
+        })
+    }
+
+    pub(crate) fn verified_extension(&self, key: &str) -> Result<(Chat, String, CopyCounts)> {
+        let index = self
+            .journal
+            .open(false)
+            .map_err(|_| anyhow::anyhow!("Copy history unavailable"))?;
+        let dest = destination_parts(key)?;
+        let (chat, version) = Scan::new(self)
+            .source(key, true)
+            .map_err(|_| anyhow::anyhow!("Destination unavailable"))?;
+        let check = self
+            .check_destination(dest, &index, &chat)
+            .map_err(|_| anyhow::anyhow!("Copy verification failed"))?;
         ensure!(
-            adapter(app).is_ok()
-                || STORES
-                    .iter()
-                    .any(|s| s.name() == app && s.writer().is_some()),
-            "Unsupported destination"
+            check.status != CopyStatus::Match,
+            "No added records in this copy"
         );
+        ensure!(
+            check.status == CopyStatus::Extended,
+            "Cannot verify the original copied records"
+        );
+        Ok((chat, version, check.saved.context("Missing copy receipt")?))
+    }
+
+    fn check_one(&self, key: &str, index: &Index, scan: &mut Scan<'_>) -> Result<CopyCheck> {
+        let dest = destination_parts(key)?;
         let (chat, _) = scan.inspect(key, |_| {})?;
+        self.check_destination(dest, index, &chat)
+    }
+
+    fn check_destination(
+        &self,
+        (app, id): (&str, &str),
+        index: &Index,
+        chat: &Chat,
+    ) -> Result<CopyCheck> {
         let home = self
             .homes
             .get(app)

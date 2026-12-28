@@ -674,6 +674,22 @@ turnraft copy-check claude:UUID codex:UUID --json --require-intact
 
 `--json` 按参数顺序返回数组，即便只查一条也是数组。`saved` 和 `current` 是写入时和当前的数量，`added` 仅在完整保留且有新增记录时出现，`differences` 列出变化的类别。`legacy` 为真表示通过旧版关联记录核实。默认情况下可以混合查询各类结果。加上 `--require-intact` 后，任一条结果不属于 `match` 或 `extended`，命令就会在输出报告后返回非零退出码。
 
+#### 只看复制后的新增记录
+
+例如，把 Codex 会话复制到 Claude Code 后又聊了几轮，右键 Claude Code 里的副本，选择「核对副本」→「查看新增记录」。窗口右上角显示新增部分在目标会话中的记录编号。工具调用和结果各占一条。按 ⌘ F 或 Ctrl F 查找新增内容，Enter 和 Shift Enter 在匹配项间切换。点「查看图片」只会看到新增部分的图片。
+
+![只读查看续聊内容、工具调用和结果](copy-additions-zh.png)
+
+「导出新增记录」支持 Markdown、HTML 和 JSON。默认脱敏会检查整段对话，输出仅含新增部分，图片只保留描述。如果打开窗口后副本又有变化，请关闭窗口重新核对。原有记录已改动、缺失，或没有 0.71 及以后版本生成的核对记录时，无法确定分界，因而不能单独导出。
+
+```sh
+turnraft preview claude:UUID --added-only
+turnraft export claude:UUID --added-only --format html --dry-run --json
+turnraft export claude:UUID --added-only --format html --review TOKEN --output follow-up.html
+```
+
+`preview` 会打印未脱敏原文。仅想知道条数时用 `copy-check`。把 `TOKEN` 换成上一步的 `token`，导出范围、内容或选项变化后需要重新预演。`--format json` 的新增记录文件包含 `first_record`（从 1 开始的首条记录编号）和 `messages`。
+
 ### 复制前检查疑似凭据
 
 **[查看图片](inspect-image.png)** 可从会话底部、展开的工具结果或复制确认框打开。选定目标后，每张图都会标明是否保留、附在工具结果文字后或跳过。左右方向键翻页，`+` 和 `-` 缩放，`0` 适应窗口，`Esc` 返回。批量复制时可在查看器中「取消勾选此会话」，也可以在列表中重新勾选。切换目标会重新计算可选会话。

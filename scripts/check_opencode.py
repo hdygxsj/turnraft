@@ -84,6 +84,10 @@ def check(home, cli):
         check = json.loads(run(cli, "copy-check", "opencode:" + session, "--json", "--require-intact"))[0]
         assert check["status"] == "extended" and check["added"]["messages"] == 2, check
         assert check["saved"]["images"] == images
+        added = json.loads(run(cli, "preview", "opencode:" + session, "--added-only", "--json"))
+        assert added["image_offset"] == images
+        assert added["first_record"] == check["saved"]["records"] + 1
+        assert [m["text"].rstrip("\n") for m in added["messages"]] == ["Follow-up-74", "Fixture response"]
         assert "Follow-up-74" in str(messages[-1])
         assert json.dumps(messages).count(IMAGE_URL) == images
         return messages

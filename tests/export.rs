@@ -194,3 +194,181 @@ fn reviewed_export_checks_content_options_and_never_replaces_files() {
     assert!(!s.home.join("new.md").exists());
     assert_eq!(files(), count);
 }
+
+fn command(sample: &Sample, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+    cmd.env_clear()
+        .env("HOME", &sample.home)
+        .current_dir(&sample.home)
+        .args(args);
+    cmd
+}
+
+fn run_json(sample: &Sample, args: &[&str]) -> Value {
+    let out = command(sample, args).arg("--json").output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn continued(sample: &Sample) -> (String, PathBuf) {
+    fs::create_dir(sample.home.join(".claude")).unwrap();
+    let mut original = fs::read_to_string(&sample.source)
+        .unwrap()
+        .replace("visible <script>", "prefix-only-marker <script>");
+    original.push('\n');
+    original.push_str(&json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"-----BEGIN PRIVATE KEY-----"}}).to_string());
+    fs::write(&sample.source, original).unwrap();
+    let receipt = run_json(sample, &["copy", KEY, "--to", "claude"]);
+    let key = format!("claude:{}", receipt["id"].as_str().unwrap());
+    let path = PathBuf::from(receipt["path"].as_str().unwrap());
+    let out = command(sample, &["preview", &key, "--added-only", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    fs::remove_file(&sample.source).unwrap();
+    let mut contents = fs::read_to_string(&path).unwrap();
+    let last: Value = serde_json::from_str(contents.lines().last().unwrap()).unwrap();
+    let mut parent = last["uuid"].clone();
+    for (i,(role,content)) in [
+        ("assistant",json!([{"type":"text","text":"across-boundary"}])),
+        ("assistant",json!([{"type":"text","text":"-----END PRIVATE KEY-----"}])),
+        ("user",json!("Next request")),
+        ("user",json!([{"type":"tool_result","tool_use_id":"hidden-id","content":"linked-to-earlier-secret"}])),
+        ("assistant",json!([{"type":"tool_use","id":"new-id","name":"Read","input":{"path":"sample"}}])),
+        ("user",json!([{"type":"tool_result","tool_use_id":"new-id","content":[{"type":"text","text":"added-result"},{"type":"image","source":{"type":"base64","media_type":"image/gif","data":GIF}}]}])),
+        ("assistant",json!("All done")),
+    ].into_iter().enumerate() {
+        let id=json!(format!("new-{i}"));
+        contents.push_str(&json!({"type":role,"uuid":id,"parentUuid":parent,"message":{"role":role,"content":content},"cwd":sample.home.join("project")}).to_string());
+        contents.push('\n');
+        parent=id;
+    }
+    fs::write(&path, contents).unwrap();
+    (key, path)
+}
+
+#[test]
+fn additions_only_read_verified_records_and_mask_across_the_boundary() {
+    let sample = Sample::new();
+    let (key, path) = continued(&sample);
+    let journal = sample.home.join(".turnraft/copies.sqlite");
+    let before = fs::read(&journal).unwrap();
+    let dest = fs::read(&path).unwrap();
+    let added = run_json(&sample, &["preview", &key, "--added-only"]);
+    let first = added["first_record"].as_u64().unwrap();
+    assert_eq!(first, 11);
+    assert_eq!(added["image_offset"], 1);
+    assert_eq!(added["messages"].as_array().unwrap().len(), 7);
+    assert!(added.to_string().contains("across-boundary"));
+    for marker in [
+        "fixture-topic",
+        "prefix-only-marker",
+        "fake-body-marker",
+        GIF,
+        "project",
+        "password=example-marker",
+    ] {
+        assert!(!added.to_string().contains(marker), "{marker}");
+    }
+    for format in ["json", "html", "md"] {
+        let args = ["export", &key, "--added-only", "--format", format];
+        let out = command(&sample, &args).output().unwrap();
+        assert!(out.status.success());
+        let body = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            body.contains("Next request")
+                && body.contains("added-result")
+                && body.contains("All done")
+        );
+        assert!(body.contains("[REDACTED]"));
+        for secret in [
+            "across-boundary",
+            "linked-to-earlier-secret",
+            "hidden-id",
+            "fake-body-marker",
+            "prefix-only-marker",
+            GIF,
+        ] {
+            assert!(!body.contains(secret), "{format}: {secret}");
+        }
+        if format == "json" {
+            let doc: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(doc["first_record"], first);
+            assert_eq!(doc["messages"].as_array().unwrap().len(), 7);
+            assert!(doc.get("project").is_none());
+        }
+        let raw = command(&sample, &args).arg("--unmasked").output().unwrap();
+        assert!(raw.status.success());
+        let text = String::from_utf8(raw.stdout).unwrap();
+        assert!(text.contains("across-boundary") && text.contains("linked-to-earlier-secret"));
+        assert!(!text.contains("fake-body-marker") && !text.contains(GIF));
+        let review = run_json(
+            &sample,
+            &[
+                "export",
+                &key,
+                "--added-only",
+                "--format",
+                format,
+                "--dry-run",
+            ],
+        );
+        assert_eq!(review["records"], 7);
+        assert_eq!(review["hidden_records"], 3);
+        assert_eq!(review["images"], 1);
+        assert_eq!(review["bytes"], body.len());
+        assert_eq!(review["first_record"], first);
+        assert!(!review.to_string().contains("Next request"));
+    }
+    assert_eq!(fs::read(&journal).unwrap(), before);
+    assert_eq!(fs::read(path).unwrap(), dest);
+}
+
+#[test]
+fn additions_review_binds_range_and_refuses_edits_even_at_identical_counts() {
+    let sample = Sample::new();
+    let (key, path) = continued(&sample);
+    let review = run_json(&sample, &["export", &key, "--added-only", "--dry-run"]);
+    let full = run_json(&sample, &["export", &key, "--dry-run"]);
+    let output = sample.home.join("new.md");
+    let write = |scope: bool, token: &Value| {
+        let mut cmd = command(
+            &sample,
+            &[
+                "export",
+                &key,
+                "--review",
+                token["token"].as_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+            ],
+        );
+        if scope {
+            cmd.arg("--added-only");
+        }
+        cmd.output().unwrap().status.success()
+    };
+    assert!(!write(true, &full) && !write(false, &review) && !output.exists());
+    let previous = fs::read_to_string(&path).unwrap();
+    fs::write(&path, previous.replace("Next request", "Changed request")).unwrap();
+    assert!(!write(true, &review) && !output.exists());
+    fs::write(&path, previous.replace("fake-body-marker", "earlier-edit")).unwrap();
+    for args in [
+        vec!["preview", &key, "--added-only"],
+        vec!["export", &key, "--added-only", "--unmasked"],
+    ] {
+        let out = command(&sample, &args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert!(!write(true, &review) && !output.exists());
+    fs::write(&path, previous).unwrap();
+    assert!(write(true, &review));
+    let body = fs::read_to_string(&output).unwrap();
+    assert!(body.contains("Next request") && !body.contains("fake-body-marker"));
+    assert!(!write(true, &review));
+    assert_eq!(fs::read_to_string(output).unwrap(), body);
+}

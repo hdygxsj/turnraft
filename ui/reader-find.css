@@ -1,22 +1,22 @@
-.reader-title, #reader-find {
+.reader-title, :is(#reader-find, .added-find) {
   display: flex;
   align-items: center;
   gap: 3px;
 }
 .reader-title { margin-bottom: 6px; }
 .session-head .reader-title h1 { flex: 1; min-width: 0; margin: 0; }
-.reader-title .icon, #reader-find .icon {
+.reader-title .icon, :is(#reader-find, .added-find) .icon {
   flex: none;
   margin: 0;
   width: 28px;
   height: 28px;
 }
-#reader-first svg, #reader-prev svg { transform: rotate(180deg); }
+#reader-first svg, #reader-prev svg, .added-find button:first-of-type svg { transform: rotate(180deg); }
 #reader-find-toggle[aria-expanded="true"] {
   color: var(--green);
   background: var(--selected);
 }
-#reader-find {
+:is(#reader-find, .added-find) {
   flex: none;
   margin: 10px var(--gutter);
   border: 1px solid var(--field);
@@ -24,8 +24,8 @@
   padding: 3px 5px 3px 11px;
   background: var(--paper);
 }
-#reader-find:focus-within { border-color: var(--ring); }
-#reader-query {
+:is(#reader-find, .added-find):focus-within { border-color: var(--ring); }
+#reader-query, .added-find input {
   flex: 1;
   min-width: 0;
   height: 28px;
@@ -36,7 +36,7 @@
   color: var(--ink);
   background: transparent;
 }
-#reader-count {
+#reader-count, .added-find output {
   white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
@@ -44,20 +44,20 @@
   font-variant-numeric: tabular-nums;
 }
 #reader-find:not([hidden]) + #stream { padding-top: 15px; }
-#stream .hit:has(mark.reader-match) { outline: 0; }
-:is(#stream, .team-chat, .team-find) mark.reader-match {
+:is(#stream, .added-stream) .hit:has(mark.reader-match) { outline: 0; }
+:is(#stream, .added-stream, .team-chat, .team-find) mark.reader-match {
   color: #382601;
   background: #ffda7d;
   border-radius: 3px;
   box-shadow: 0 0 0 1px #ba7a12;
   scroll-margin: 12px;
 }
-#stream .activity-record summary :is(code,strong):has(mark.reader-match) {
+:is(#stream, .added-stream) .activity-record summary :is(code,strong):has(mark.reader-match) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 @media (forced-colors: active) {
-  :is(#stream, .team-chat, .team-find) mark.reader-match { color: HighlightText; background: Highlight; }
+  :is(#stream, .added-stream, .team-chat, .team-find) mark.reader-match { color: HighlightText; background: Highlight; }
 }
 
 #search-context {

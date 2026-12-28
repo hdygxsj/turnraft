@@ -278,7 +278,7 @@ function renderPages(container, entries, hit, render, records = false) {
   }
 }
 
-function historyRecord(m, selected) {
+function historyRecord(m, selected, plan) {
   const d = m.detail;
   const row = el("details", "activity-record");
   const title = el("summary");
@@ -300,7 +300,7 @@ function historyRecord(m, selected) {
     if (!row.open || row.childElementCount > 1) return;
     const body = el("div", "activity-content");
     body.append(el("pre", "", m.text));
-    if (recordImages(m) && state.plan) addImageReview(body, [state.plan], null, {record: m});
+    if (recordImages(m) && plan) addImageReview(body, [plan], null, {record: m});
     body.append(messageCopy(m.text, t("copy")));
     row.append(body);
   };
@@ -311,7 +311,7 @@ function historyRecord(m, selected) {
   return row;
 }
 
-function historyGroup(records, hit) {
+function historyGroup(records, hit, plan) {
   const group = el("details", "activity");
   const heading = el("summary");
   heading.append(icon("right"), historyCounts(records));
@@ -320,7 +320,7 @@ function historyGroup(records, hit) {
     if (!group.open || group.childElementCount > 1) return;
     const list = el("div", "activity-list");
     list.tabIndex = 0;
-    renderPages(list, records, hit, historyRecord, true);
+    renderPages(list, records, hit, (m, on) => historyRecord(m, on, plan), true);
     group.append(list);
   };
   if (hit >= 0) {
@@ -336,16 +336,15 @@ function renderStream(messages, agent, jump = -1) {
   renderStreamPage(messages, agent, jump);
 }
 
-function renderStreamPage(messages, agent, jump) {
+function renderStreamPage(messages, agent, jump, stream = $("stream"), plan = state.plan) {
   const groups = historyGroups(messages);
-  const stream = $("stream");
   stream.scrollTop = 0;
   const target = messages[jump];
   const hit = target ? groups.findIndex((item) =>
     Array.isArray(item) ? item.includes(target) : item === target) : -1;
   renderPages(stream, groups, hit, (item, selected) =>
     Array.isArray(item)
-      ? historyGroup(item, selected ? item.indexOf(target) : -1)
+      ? historyGroup(item, selected ? item.indexOf(target) : -1, plan)
       : messageArticle(item, agent),
   );
   if (hit >= 0) {

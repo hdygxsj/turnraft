@@ -29,7 +29,7 @@ function copyCheckInfo(status) {
   }[status];
 }
 
-function copyCheckDetail(check) {
+function copyCheckDetail(check, row) {
   const detail = el("div", "copy-comparison");
   const notes = {
     no_receipt: txt(
@@ -69,6 +69,12 @@ function copyCheckDetail(check) {
   if (check.added) counts(txt("后来新增", "Added"), check.added);
   else if (check.status !== "match") counts(txt("当前", "Current"), check.current);
   detail.append(table);
+  if (check.status === "extended" && check.added) {
+    const view = action(txt("查看新增记录", "View additions"), "view-additions", () => showCopyAdditions(row));
+    view.setAttribute("aria-haspopup", "dialog");
+    view.append(icon("right"));
+    detail.append(view);
+  }
   if (check.differences.length) {
     const list = check.differences.map((key) => fields[key]).join(txt("、", ", "));
     detail.append(
@@ -118,11 +124,11 @@ function renderCopyChecks(panel, rows, checks) {
     name.title = title;
     line.append(icon(row.app), name, el("span", "", label));
     block.append(line);
-    if (single) block.append(copyCheckDetail(check));
+    if (single) block.append(copyCheckDetail(check, row));
     else {
       line.append(icon("right"));
       block.ontoggle = () => {
-        if (block.open && block.childElementCount === 1) block.append(copyCheckDetail(check));
+        if (block.open && block.childElementCount === 1) block.append(copyCheckDetail(check, row));
       };
     }
     list.append(block);

@@ -116,6 +116,22 @@ fn describe(report: &Preservation) -> String {
     .join(". ")
 }
 
+fn print_messages(messages: &[turnraft::Message]) {
+    for m in messages {
+        let label = match &m.detail {
+            Some(Detail::Call { id, name }) => format!("Tool {name} [{id}]"),
+            Some(Detail::Result { id, error, .. }) => {
+                format!("Tool {} [{id}]", if *error { "error" } else { "result" })
+            }
+            Some(Detail::Image { .. }) => "Embedded image".into(),
+            Some(Detail::Attachment) => "Attachment reference".into(),
+            Some(Detail::Summary) => "Reasoning summary".into(),
+            None => format!("{:?}", m.role),
+        };
+        println!("{}  {}", label.escape_debug(), m.text.escape_debug());
+    }
+}
+
 fn print_copy_check(number: usize, check: &turnraft::CopyCheck) {
     use turnraft::CopyStatus::*;
     let label = match check.status {
@@ -216,6 +232,9 @@ enum Command {
         format: String,
         #[arg(long)]
         unmasked: bool,
+        /// Only records appended after an intact, verified copy
+        #[arg(long)]
+        added_only: bool,
         /// Review only counts, byte size and a confirmation token. No transcript.
         #[arg(long, conflicts_with_all=["output","review"])]
         dry_run: bool,
@@ -270,7 +289,12 @@ enum Command {
         agent: Option<String>,
     },
     /// Review the messages and available destinations
-    Preview { session: String },
+    Preview {
+        session: String,
+        /// Show only records added after copying. Includes unmasked text.
+        #[arg(long)]
+        added_only: bool,
+    },
     /// Inspect one embedded image by its position in the conversation
     InspectImage {
         session: String,
@@ -324,7 +348,7 @@ enum Command {
 fn main() -> Result<()> {
     let args = Args::parse();
     let lib = Library::local()?;
-    if let Command::Preview { session } | Command::Migrate { session, .. } = &args.command {
+    if let Command::Preview { session, .. } | Command::Migrate { session, .. } = &args.command {
         if session.starts_with("trae:") || session.starts_with("cursor:") {
             eprintln!("Local snapshot only. Some messages may be missing.");
         }
@@ -414,16 +438,26 @@ fn main() -> Result<()> {
             session,
             format,
             unmasked,
+            added_only,
             dry_run,
             output,
             review,
         } => {
             let mask = !unmasked;
+            use turnraft::desk::ExportScope;
+            let scope = if added_only {
+                ExportScope::Added { version: None }
+            } else {
+                ExportScope::Full
+            };
             if dry_run {
-                let report = lib.review_export(&session, &format, mask)?;
+                let report = lib.review_export_scope(&session, &format, mask, scope)?;
                 if args.json {
                     println!("{}", serde_json::to_string(&report)?);
                 } else {
+                    if let Some(first) = report.first_record {
+                        println!("Only added records, starting at #{first}");
+                    }
                     println!(
                         "{} records, {} withheld, {} images (metadata only), {} bytes",
                         report.records, report.hidden_records, report.images, report.bytes
@@ -439,18 +473,21 @@ fn main() -> Result<()> {
                     println!("Review token: {}", report.token);
                 }
             } else if let Some(path) = output {
-                let report = lib.save_export(
+                let report = lib.save_export_scope(
                     &session,
                     &format,
                     mask,
                     review.as_deref().unwrap_or_default(),
                     &path,
+                    scope,
                 )?;
                 if args.json {
                     println!("{}", serde_json::to_string(&report)?);
                 } else {
                     println!("Created export ({} bytes)", report.bytes);
                 }
+            } else if added_only {
+                println!("{}", lib.export_additions(&session, &format, mask)?);
             } else {
                 println!(
                     "{}",
@@ -536,7 +573,22 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Command::Preview { session } => {
+        Command::Preview {
+            session,
+            added_only: true,
+        } => {
+            let added = lib.copy_additions(&session)?;
+            if args.json {
+                println!("{}", serde_json::to_string(&added)?);
+            } else {
+                println!("Added records starting at #{}", added.first_record);
+                print_messages(&added.messages);
+            }
+        }
+        Command::Preview {
+            session,
+            added_only: false,
+        } => {
             let p = lib.preview(&session)?;
             if args.json {
                 println!("{}", serde_json::to_string(&p)?);
@@ -553,19 +605,7 @@ fn main() -> Result<()> {
                 if let Some(code) = p.blocked {
                     println!("Unavailable: {code}");
                 }
-                for m in &p.chat.messages {
-                    let label = match &m.detail {
-                        Some(Detail::Call { id, name }) => format!("Tool {name} [{id}]"),
-                        Some(Detail::Result { id, error, .. }) => {
-                            format!("Tool {} [{id}]", if *error { "error" } else { "result" })
-                        }
-                        Some(Detail::Image { .. }) => "Embedded image".into(),
-                        Some(Detail::Attachment) => "Attachment reference".into(),
-                        Some(Detail::Summary) => "Reasoning summary".into(),
-                        None => format!("{:?}", m.role),
-                    };
-                    println!("{}  {}", label.escape_debug(), m.text.escape_debug());
-                }
+                print_messages(&p.chat.messages);
                 for (target, report) in &p.preservation {
                     let details = describe(report);
                     if !details.is_empty() {

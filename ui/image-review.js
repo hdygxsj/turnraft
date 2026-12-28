@@ -17,7 +17,7 @@ function addImageReview(parent, plans, to = null, {record, batch, edits} = {}) {
       ? report.images + report.omitted_images + (report.excluded_images || 0)
       : plan.chat?.messages.reduce((n, m) => n + recordImages(m), 0);
     if (!count) continue;
-    sources.push({ key: plan.key, version: plan.version, offset: total, count, selection: batch?.get(plan.key) });
+    sources.push({ key: plan.key, version: plan.version, offset: total, imageOffset: plan.imageOffset || 0, count, selection: batch?.get(plan.key) });
     total += count;
   }
   if (!total) return;
@@ -178,7 +178,7 @@ function showImages(sources, total, start, to, edits) {
     const valid = () => modal.open && request === generation;
     try {
       const image = await invoke("inspect_image", {
-        key: source.key, version: source.version, number: index - source.offset + 1, to,
+        key: source.key, version: source.version, number: index - source.offset + 1 + source.imageOffset, to,
       });
       if (!valid()) return;
       if (!image?.preview?.startsWith("data:image/png;base64,")) throw "invalid_image";

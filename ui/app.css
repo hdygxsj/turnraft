@@ -507,12 +507,12 @@ h1 {
   line-height: 1.7;
   font-variant-numeric: normal;
 }
-#stream article {
+:is(#stream, .added-stream) article {
   position: relative;
   padding-bottom: 30px;
   overflow-wrap: anywhere;
 }
-#stream .reply:has(+ .reply) {
+:is(#stream, .added-stream) .reply:has(+ .reply) {
   padding-bottom: 26px;
 }
 .message-body {
@@ -546,7 +546,7 @@ h1 {
   flex-direction: row-reverse;
   inset: auto -4px 1px auto;
 }
-#stream article:is(:hover, :focus-within, :last-child) .message-tools,
+:is(#stream, .added-stream) article:is(:hover, :focus-within, :last-child) .message-tools,
 .message-tools:has(.copy-feedback:not(:empty)) {
   opacity: 1;
 }
@@ -1277,7 +1277,7 @@ code {
   font-size: 13px;
   color: var(--muted);
 }
-#stream article:has(+ .activity) {
+:is(#stream, .added-stream) article:has(+ .activity) {
   padding-bottom: 26px;
 }
 .activity > summary {

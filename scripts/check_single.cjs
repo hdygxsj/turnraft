@@ -65,6 +65,7 @@ async function check(browser, en) {
   let delay = false;
   await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return cli("list");
+    if (cmd === "copy_additions") return cli("preview", args.key, "--added-only");
     if (cmd === "check_copies") return cli("copy-check", ...args.keys);
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "copy_review") {
@@ -202,6 +203,11 @@ async function check(browser, en) {
   assert.doesNotMatch(await verify.innerText(),/continued in Claude Code/);
   if (process.env.VERIFY_SCREENSHOTS)
     await page.screenshot({path:resolve("target/check-extended-"+(en?"en":"zh")+".png"), animations:"disabled"});
+  await verify.locator(".view-additions").click();
+  await page.waitForSelector(".copy-additions .added-stream");
+  assert.equal(await page.innerText(".added-stream .message-body"), "continued in Claude Code");
+  await page.keyboard.press("Escape");
+  assert(await verify.isVisible());
   fs.writeFileSync(old.path, continued.replace("OK","private-edit"));
   await verify.locator(".desk-group button").first().click();
   await verify.locator('[data-status="changed"]').waitFor();

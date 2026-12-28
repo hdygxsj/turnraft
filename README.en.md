@@ -22,6 +22,8 @@ On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. 
 
 After copying, select **Verify copy** or right-click the destination session later. The [local check](docs/check-extended-en.png) distinguishes new turns from edits to the copied history, even if the source is gone. Select several destination sessions in a project to [check them together](docs/check-batch-en.png). The CLI equivalent is `turnraft copy-check claude:UUID codex:UUID --json --require-intact`. It returns an array in input order. With `--require-intact`, only `match` and `extended` pass. Older receipts can confirm an exact match only. This check covers the content actually saved, including tool images. It cannot verify excluded content or protect against changes to both the transcript and the local receipt.
 
+For a verified copy with new turns, select [View additions](docs/copy-additions-en.png) to search only the new records and inspect their images. **Export additions** saves just this part as Markdown, HTML or JSON. The CLI supports `preview claude:UUID --added-only` (unmasked text) and `export claude:UUID --added-only` (masked by default). This requires an intact history and a receipt from 0.71 or later. Exports omit embedded image data.
+
 Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations. Search by a tool call ID to find its request and response. Select [Back to results](docs/search-return-en.png) to return to the same row with your filters intact.
 
 ## Upgrading from 0.6.0

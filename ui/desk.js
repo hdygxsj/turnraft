@@ -341,8 +341,9 @@ function sheet(title) {
   d.showModal();
   return { d, body, actions, close, error, run, bar };
 }
-function exportDialog(r) {
-  const x = sheet(t("exportChat"));
+function exportDialog(r, added = null) {
+  const scope = added ? { addedVersion: added.version } : {};
+  const x = sheet(added ? txt("导出新增记录", "Export additions") : t("exportChat"));
   x.d.classList.add("export-review");
   const format = picker([
     ["md", "Markdown"],
@@ -381,10 +382,14 @@ function exportDialog(r) {
         format: review.format,
         mask: review.masked,
         token: review.token,
+        ...scope,
       });
       if (saved) x.close();
     } catch (error) {
-      if (/Export preview expired/i.test(String(error))) {
+      if (added && /Export preview expired|Added records changed|Cannot verify|No added records|Destination unavailable/i.test(String(error))) {
+        save = saveButton();
+        invalidate();
+      } else if (/Export preview expired/i.test(String(error))) {
         // Retire the button for the expired review before its busy state clears.
         save = saveButton();
         await refresh();
@@ -394,6 +399,12 @@ function exportDialog(r) {
         );
       } else throw error;
     }
+  }
+  function invalidate() {
+    review = null;
+    sync();
+    summary.replaceChildren();
+    x.error.textContent = txt("无法确认新增记录，请关闭窗口后重新核对副本。", "Close this window and verify the copy again.");
   }
   function sync() {
     save.disabled = !review || (!masked.checked && !confirmed.checked);
@@ -417,8 +428,12 @@ function exportDialog(r) {
     notice.classList.toggle("raw", !mask);
     summary.textContent = txt("正在核对…", "Checking…");
     try {
-      const result = await invoke("review_export", {key: r.key, format: format.value, mask});
+      const result = await invoke("review_export", {key: r.key, format: format.value, mask, ...scope});
       if (!x.d.open || current !== task) return;
+      if (added
+        ? result?.first_record !== added.first_record || result?.records !== added.messages.length
+        : result?.first_record != null)
+        return invalidate();
       if (!result?.token || result.format !== format.value || result.masked !== mask)
         throw new Error(txt("预览已过期", "Export review expired"));
       review = result;
@@ -432,6 +447,7 @@ function exportDialog(r) {
       if (!x.d.open || current !== task) return;
       review = null;
       sync();
+      if (added) return invalidate();
       summary.replaceChildren(button(txt("重新核对", "Retry"), refresh));
       x.error.textContent = String(error);
     }

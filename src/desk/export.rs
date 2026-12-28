@@ -4,6 +4,16 @@ use crate::history::OutputPart;
 use crate::privacy::possible_credential;
 use tempfile::NamedTempFile;
 
+#[derive(Clone, Copy)]
+pub enum ExportScope<'a> {
+    Full,
+    /// The desktop pins this to the open additions view. The CLI can review
+    /// the latest verified additions and pin the write using its review token.
+    Added {
+        version: Option<&'a str>,
+    },
+}
+
 #[derive(Serialize)]
 pub struct ExportReview {
     pub token: String,
@@ -13,6 +23,8 @@ pub struct ExportReview {
     pub bytes: usize,
     pub masked: bool,
     pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_record: Option<usize>,
 }
 
 fn additional_match(m: &Message) -> bool {
@@ -87,10 +99,14 @@ fn protected_message(
     })
 }
 
-fn document(chat: &Chat, format: &str, mask: bool) -> Result<(String, usize)> {
+fn document(chat: &Chat, format: &str, mask: bool, start: usize) -> Result<(String, usize)> {
+    let first_record = (start > 0).then_some(start + 1);
     ensure!(matches!(format, "json" | "md" | "html"), "Invalid format");
     if !mask {
-        return Ok((render(chat, format, &[])?, 0));
+        return Ok((
+            render(chat, &chat.messages[start..], format, &[], first_record)?,
+            0,
+        ));
     }
     let home = dirs::home_dir();
     let protect = |s: &str| match &home {
@@ -103,12 +119,16 @@ fn document(chat: &Chat, format: &str, mask: bool) -> Result<(String, usize)> {
     } else {
         PathBuf::from(protect(&path))
     };
+    // A key may start before the boundary or an earlier sensitive call
+    // may share its ID with a later result. Compute the full mask first.
     let flags = chat.sensitive_mask(additional_match);
+    let flags = &flags[start..];
     let count = flags.iter().filter(|f| **f).count();
     let labels = chat
         .messages
         .iter()
-        .zip(&flags)
+        .skip(start)
+        .zip(flags)
         .map(|(m, &hide)| hide.then(|| record_type(m)))
         .collect::<Vec<_>>();
     let safe = Chat {
@@ -117,15 +137,19 @@ fn document(chat: &Chat, format: &str, mask: bool) -> Result<(String, usize)> {
         messages: chat
             .messages
             .iter()
+            .skip(start)
             .zip(flags)
-            .map(|(m, hide)| protected_message(m, hide, &protect))
+            .map(|(m, &hide)| protected_message(m, hide, &protect))
             .collect::<Result<_>>()?,
     };
-    Ok((render(&safe, format, &labels)?, count))
+    Ok((
+        render(&safe, &safe.messages, format, &labels, first_record)?,
+        count,
+    ))
 }
 
 pub fn export(chat: &Chat, format: &str, mask: bool) -> Result<String> {
-    Ok(document(chat, format, mask)?.0)
+    Ok(document(chat, format, mask, 0)?.0)
 }
 
 impl Library {
@@ -134,19 +158,45 @@ impl Library {
         key: &str,
         format: &str,
         mask: bool,
+        scope: ExportScope<'_>,
     ) -> Result<(ExportReview, String)> {
-        let p = self.preview(key)?;
-        let (mut content, hidden_records) = document(&p.chat, format, mask)?;
+        let (chat, version, start) = match scope {
+            ExportScope::Full => {
+                let p = self.preview(key)?;
+                (p.chat, p.version, 0)
+            }
+            ExportScope::Added { version: expected } => {
+                let (chat, version, saved) = self.verified_extension(key)?;
+                ensure!(
+                    expected.is_none_or(|v| v == version),
+                    "Added records changed. Verify the copy again."
+                );
+                (chat, version, saved.records)
+            }
+        };
+        let (mut content, hidden_records) = document(&chat, format, mask, start)?;
         content.push('\n');
         let mut digest = Sha256::new();
-        serde_json::to_writer(&mut digest, &("export-v1", key, &p.version, format, mask))?;
+        let first_record = (start > 0).then_some(start + 1);
+        if let Some(first) = first_record {
+            serde_json::to_writer(
+                &mut digest,
+                &("export-added-v1", key, &version, first, format, mask),
+            )?;
+        } else {
+            serde_json::to_writer(&mut digest, &("export-v1", key, &version, format, mask))?;
+        }
         digest.update(content.as_bytes());
         Ok((
             ExportReview {
                 token: format!("{:x}", digest.finalize()),
-                records: p.chat.messages.len(),
+                first_record,
+                records: chat.messages.len() - start,
                 hidden_records,
-                images: p.chat.messages.iter().map(Message::image_count).sum(),
+                images: chat.messages[start..]
+                    .iter()
+                    .map(Message::image_count)
+                    .sum(),
                 bytes: content.len(),
                 masked: mask,
                 format: format.into(),
@@ -156,7 +206,22 @@ impl Library {
     }
 
     pub fn review_export(&self, key: &str, format: &str, mask: bool) -> Result<ExportReview> {
-        Ok(self.export_document(key, format, mask)?.0)
+        self.review_export_scope(key, format, mask, ExportScope::Full)
+    }
+
+    pub fn review_export_scope(
+        &self,
+        key: &str,
+        format: &str,
+        mask: bool,
+        scope: ExportScope<'_>,
+    ) -> Result<ExportReview> {
+        Ok(self.export_document(key, format, mask, scope)?.0)
+    }
+
+    pub fn export_additions(&self, key: &str, format: &str, mask: bool) -> Result<String> {
+        let (chat, _, saved) = self.verified_extension(key)?;
+        Ok(document(&chat, format, mask, saved.records)?.0)
     }
 
     pub fn save_export(
@@ -167,7 +232,19 @@ impl Library {
         token: &str,
         path: &Path,
     ) -> Result<ExportReview> {
-        let (review, content) = self.export_document(key, format, mask)?;
+        self.save_export_scope(key, format, mask, token, path, ExportScope::Full)
+    }
+
+    pub fn save_export_scope(
+        &self,
+        key: &str,
+        format: &str,
+        mask: bool,
+        token: &str,
+        path: &Path,
+        scope: ExportScope<'_>,
+    ) -> Result<ExportReview> {
+        let (review, content) = self.export_document(key, format, mask, scope)?;
         ensure!(
             token == review.token,
             "Export preview expired. Review the session and options again."
@@ -201,15 +278,32 @@ fn record_type(m: &Message) -> &'static str {
     }
 }
 
-fn render(chat: &Chat, format: &str, hidden: &[Option<&str>]) -> Result<String> {
+fn render(
+    chat: &Chat,
+    records: &[Message],
+    format: &str,
+    hidden: &[Option<&str>],
+    first_record: Option<usize>,
+) -> Result<String> {
     if format == "json" {
+        if let Some(first_record) = first_record {
+            #[derive(Serialize)]
+            struct Additions<'a> {
+                first_record: usize,
+                messages: &'a [Message],
+            }
+            return Ok(serde_json::to_string_pretty(&Additions {
+                first_record,
+                messages: records,
+            })?);
+        }
         return Ok(serde_json::to_string_pretty(chat)?);
     }
     let mut text = String::new();
     if format == "html" {
         text.push_str(include_str!("transcript.html"));
     }
-    for (index, m) in chat.messages.iter().enumerate() {
+    for (index, m) in records.iter().enumerate() {
         if let Some(Some(kind)) = hidden.get(index) {
             // Only fixed category names and a literal marker may reach this path.
             if format == "html" {

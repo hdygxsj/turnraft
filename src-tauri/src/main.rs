@@ -60,6 +60,22 @@ async fn inspect_image(
 }
 
 #[tauri::command]
+async fn copy_additions(
+    window: tauri::WebviewWindow,
+    key: String,
+) -> Result<turnraft::CopyAdditions, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    work(move || {
+        Library::local()
+            .and_then(|l| l.copy_additions(&key))
+            .map_err(|_| "unavailable".to_owned())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn check_copies(
     window: tauri::WebviewWindow,
     keys: Vec<String>,
@@ -323,6 +339,7 @@ fn main() {
             sessions,
             preview,
             inspect_image,
+            copy_additions,
             check_copies,
             copy_review,
             migrate,

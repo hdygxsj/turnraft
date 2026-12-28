@@ -8,19 +8,29 @@ use turnraft::{desk, Library};
 pub async fn desk_request(req: Value) -> Result<Value, String> {
     work(move || desk::run(req).map_err(|e| e.to_string())).await
 }
+fn export_scope(version: Option<&str>) -> desk::ExportScope<'_> {
+    match version {
+        None => desk::ExportScope::Full,
+        Some(v) => desk::ExportScope::Added { version: Some(v) },
+    }
+}
+
 #[tauri::command]
 pub async fn review_export(
     window: WebviewWindow,
     key: String,
     format: String,
     mask: bool,
+    added_version: Option<String>,
 ) -> Result<desk::ExportReview, String> {
     if window.label() != "main" {
         return Err("unavailable".into());
     }
     work(move || {
         Library::local()
-            .and_then(|l| l.review_export(&key, &format, mask))
+            .and_then(|l| {
+                l.review_export_scope(&key, &format, mask, export_scope(added_version.as_deref()))
+            })
             .map_err(|e| e.to_string())
     })
     .await
@@ -33,6 +43,7 @@ pub async fn export_session(
     format: String,
     mask: bool,
     token: String,
+    added_version: Option<String>,
 ) -> Result<Option<PathBuf>, String> {
     if window.label() != "main" || !matches!(format.as_str(), "md" | "html" | "json") {
         return Err("unavailable".into());
@@ -40,13 +51,26 @@ pub async fn export_session(
     work(move || {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Turnraft", &[&format])
-            .set_file_name(format!("Turnraft.{format}"))
+            .set_file_name(if added_version.is_some() {
+                format!("Turnraft-additions.{format}")
+            } else {
+                format!("Turnraft.{format}")
+            })
             .save_file()
         else {
             return Ok(None);
         };
         Library::local()
-            .and_then(|l| l.save_export(&key, &format, mask, &token, &path))
+            .and_then(|l| {
+                l.save_export_scope(
+                    &key,
+                    &format,
+                    mask,
+                    &token,
+                    &path,
+                    export_scope(added_version.as_deref()),
+                )
+            })
             .map_err(|e| e.to_string())?;
         Ok(Some(path))
     })

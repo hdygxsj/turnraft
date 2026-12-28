@@ -77,10 +77,75 @@ function markReaderHit(row, hit) {
   return () => root.replaceChildren(...saved);
 }
 
+function bindReaderSearch({query, count, prev, next, getMessages, renderHit, stream}) {
+  let pending, results, position, restore, activeRow, activeIndex;
+  function clearHit() {
+    restore?.();
+    restore = null;
+    if (activeRow) {
+      activeRow.classList.remove("hit");
+      activeRow.closest(".activity")?.classList.remove("hit");
+      activeRow = activeIndex = null;
+    }
+  }
+  function reset() {
+    clearTimeout(pending);
+    pending = results = null;
+    clearHit();
+    prev.disabled = next.disabled = true;
+    count.textContent = "";
+  }
+  function go(index) {
+    const hit = results.at(index);
+    restore?.();
+    if (activeIndex !== hit.index || !activeRow?.isConnected ||
+        activeRow.closest("details:not([open])")) {
+      activeRow = renderHit(hit.index);
+      activeIndex = hit.index;
+    }
+    restore = markReaderHit(activeRow, hit);
+    position = index;
+    count.textContent = (index + 1) + " / " + results.count;
+  }
+  function search(backward = false) {
+    reset();
+    const messages = getMessages();
+    if (!query.value || !messages) return;
+    results = readerMatches(messages, query.value);
+    if (!results.count) {
+      count.textContent = txt("无匹配", "No matches");
+      return;
+    }
+    prev.disabled = next.disabled = results.count === 1;
+    go(backward ? results.count - 1 : 0);
+  }
+  function move(by) {
+    if (pending) return search(by < 0);
+    if (results?.count) go((position + by + results.count) % results.count);
+  }
+  next.onclick = () => move(1);
+  prev.onclick = () => move(-1);
+  query.oninput = (event) => {
+    reset();
+    if (!event.isComposing && query.value) pending = setTimeout(search, 140);
+  };
+  function highlight(parts) {
+    activeRow = stream.querySelector(".activity-record.hit, article.hit");
+    if (!activeRow) return;
+    const undo = parts.map((part) => markReaderHit(activeRow, part));
+    restore = () => undo.forEach((reset) => reset());
+  }
+  return {reset, move, highlight};
+}
+
 function initReaderFind() {
   const bar = $("reader-find"), query = $("reader-query"), count = $("reader-count");
   const toggle = $("reader-find-toggle"), prev = $("reader-prev"), next = $("reader-next");
-  let pending, results, position, restore, activeRow, activeIndex;
+  const {reset, move, highlight} = bindReaderSearch({
+    query, count, prev, next, stream: $("stream"),
+    getMessages: () => !bar.hidden && !toolPage && state.plan?.chat.messages,
+    renderHit: (index) => renderStreamPage(state.plan.chat.messages, state.plan.key.split(":")[0], index),
+  });
   function localize() {
     const shortcut = /Mac/.test(navigator.platform) ? "⌘ F" : "Ctrl F";
     const hint = txt("在此会话中查找", "Find in conversation");
@@ -100,22 +165,6 @@ function initReaderFind() {
       button.setAttribute("aria-label", title);
     }
   }
-  function clearHit() {
-    restore?.();
-    restore = null;
-    if (activeRow) {
-      activeRow.classList.remove("hit");
-      activeRow.closest(".activity")?.classList.remove("hit");
-      activeRow = activeIndex = null;
-    }
-  }
-  function reset() {
-    clearTimeout(pending);
-    pending = results = null;
-    clearHit();
-    prev.disabled = next.disabled = true;
-    count.textContent = "";
-  }
   function close(focus = false) {
     reset();
     query.value = "";
@@ -128,34 +177,6 @@ function initReaderFind() {
     toggle.setAttribute("aria-expanded", "true");
     query.focus();
     query.select();
-  }
-  function go(index) {
-    const hit = results.at(index);
-    const { chat, key } = state.plan;
-    restore?.();
-    if (activeIndex !== hit.index || !activeRow?.isConnected ||
-        activeRow.closest("details:not([open])")) {
-      activeRow = renderStreamPage(chat.messages, key.split(":")[0], hit.index);
-      activeIndex = hit.index;
-    }
-    restore = markReaderHit(activeRow, hit);
-    position = index;
-    count.textContent = (index + 1) + " / " + results.count;
-  }
-  function search(backward = false) {
-    reset();
-    if (!query.value || !state.plan || bar.hidden || toolPage) return;
-    results = readerMatches(state.plan.chat.messages, query.value);
-    if (!results.count) {
-      count.textContent = txt("无匹配", "No matches");
-      return;
-    }
-    prev.disabled = next.disabled = results.count === 1;
-    go(backward ? results.count - 1 : 0);
-  }
-  function move(by) {
-    if (pending) return search(by < 0);
-    if (results?.count) go((position + by + results.count) % results.count);
   }
   function boundary(last) {
     close();
@@ -170,12 +191,6 @@ function initReaderFind() {
   $("reader-last").onclick = () => boundary(true);
   toggle.onclick = () => bar.hidden ? open() : close(true);
   $("reader-close").onclick = () => close(true);
-  next.onclick = () => move(1);
-  prev.onclick = () => move(-1);
-  query.oninput = (event) => {
-    reset();
-    if (!event.isComposing && query.value) pending = setTimeout(search, 140);
-  };
   document.addEventListener("keydown", (event) => {
     if (toolPage || $("reader").hidden || state.busy || !state.plan ||
         event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return;
@@ -191,13 +206,6 @@ function initReaderFind() {
       move(event.shiftKey ? -1 : 1);
     }
   });
-  function highlight(parts) {
-    const stream = $("stream");
-    activeRow = stream.querySelector(".activity-record.hit, article.hit");
-    if (!activeRow) return;
-    const undo = parts.map((part) => markReaderHit(activeRow, part));
-    restore = () => undo.forEach((reset) => reset());
-  }
   return { localize, close, highlight };
 }
 
