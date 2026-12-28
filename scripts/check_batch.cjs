@@ -22,7 +22,7 @@ async function check(browser, en) {
     join(home, ".qoder"),
   ])
     fs.mkdirSync(path, { recursive: true });
-  function make(title) {
+  function make(title, image = false, sensitive = false) {
     const id = randomUUID();
     const file = join(dir, "rollout-sample-" + id + ".jsonl");
     const records = [
@@ -30,6 +30,13 @@ async function check(browser, en) {
       { type: "event_msg", payload: { type: "user_message", message: title } },
       { type: "event_msg", payload: { type: "agent_message", message: "OK" } },
     ];
+    if (sensitive) records[2].payload.message = "API_KEY=private-marker-87";
+    if (image) records.splice(2, 0, {
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [
+        { type: "input_image", image_url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" },
+      ] },
+    });
     fs.writeFileSync(file, records.map((x) => JSON.stringify(x)).join("\n"));
     return "codex:" + id;
   }
@@ -54,7 +61,7 @@ async function check(browser, en) {
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(8000);
   let writes = 0;
-  let lastCopy, third;
+  let lastCopy, third, visual;
   const opened = [];
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return cli("list");
@@ -95,6 +102,13 @@ async function check(browser, en) {
       }
       assert.equal(args.to, "claude");
       assert.equal(args.project, project);
+      if (writes === 3) {
+        const check = cli("copy", visual, "--to", "claude", "--dry-run").review;
+        assert.deepEqual(args.items, [{ key: visual, version: "review:" + check.token }]);
+        assert.deepEqual(args.repeats, { [visual]: check.previous.id });
+        writes++;
+        return cli(...batch, "--only", visual, "--copy-again").results;
+      }
       const keys = args.items.map((x) => x.key);
       const expected = writes ? [second, third] : [second];
       assert.deepEqual(keys.sort(), expected.sort());
@@ -311,11 +325,46 @@ async function check(browser, en) {
   await page.locator("#report[open]").waitFor();
   assert.equal(writes, 3);
   assert.equal(cli("list", "--agent", "codex").sessions.length, 4);
+  visual = make(en ? "Review order screenshot" : "核对订单截图", true);
+  const flagged = make(en ? "Private screenshot" : "含隐私的截图", true, true);
+  for (const key of [visual, flagged]) {
+    const hop = cli("copy", key, "--to", "qoder-cli");
+    cli("copy", "qoder-cli:" + hop.id, "--to", "claude");
+  }
+  make(en ? "Another fresh chat" : "其他新会话");
+  await page.reload();
+  await page.locator("#stream article").first().waitFor();
+  await page.click("#back-project");
+  await page.click("#move-project");
+  await choose("claude");
+  await page.waitForSelector(".select-improved");
+  assert.equal(await page.locator(".copy-gain").count(), 2);
+  assert.equal(await page.locator(".sensitive-group .copy-gain").count(), 1);
+  assert(!(await page.innerText("#copy-records")).includes("private-marker-87"));
+  assert(await page.locator(".fresh-record input:checked").count() > 0);
+  assert.equal(await page.locator(".copy-record input:checked").count(), 0);
+  const privateRow = page.locator(".sensitive-group .copy-record input");
+  await privateRow.check();
+  await page.click(".select-improved");
+  assert(!(await privateRow.isChecked()));
+  assert.equal(await page.locator(".fresh-record input:checked").count(), 0);
+  assert.equal(await page.locator(".copy-record input:checked").count(), 1);
+  assert(await page.locator(".repeat-group:not(.sensitive-group) .copy-gain").evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    const pane = el.closest(".picker-body").getBoundingClientRect();
+    return bounds.top >= pane.top - 1 && bounds.bottom <= pane.bottom + 1;
+  }));
+  assert(await all.evaluate((box) => box.indeterminate));
+  if (process.env.BATCH_SCREENSHOTS)
+    await page.screenshot({path: join("target", en ? "gain-en.png" : "gain-zh.png")});
+  await button.click();
+  await page.locator("#report[open]").waitFor();
+  assert.equal(writes, 4);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
     en ? "en" : "zh",
-    "selective repeats, stale links, origin links, multi-hop deduplication, keyboard confirmation and archive navigation passed",
+    "selective repeats, stale links, origin links, multi-hop deduplication, keyboard confirmation, archive navigation and selective improvements passed",
   );
 }
 async function main() {

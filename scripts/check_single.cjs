@@ -247,6 +247,32 @@ with sqlite3.connect(sys.argv[1]) as connection:
   assert.equal(written.preservation.tool_attachments, 1);
   await page.click("#open");
   await selected("opencode:" + written.id);
+
+  // A previous hop through Qoder CLI dropped the image. The direct route
+  // can recover it from the source without changing the old destination.
+  const hop = cli("copy", visual, "--to", "qoder-cli");
+  const indirect = cli("copy", "qoder-cli:" + hop.id, "--to", "claude");
+  const before = fs.readFileSync(indirect.path);
+  await open("codex");
+  await page.click(".related-copy button");
+  await selected(visual);
+  await open("claude");
+  await page.waitForSelector(".copy-gain");
+  assert.match(await page.innerText(".copy-gain"), en ? /1 image/ : /1 张图片/);
+  assert(await write.isDisabled());
+  await screenshot("single-gain");
+  await choose("qoder-cli");
+  await page.waitForSelector(".repeat-single");
+  assert.equal(await page.locator(".copy-gain").count(), 0);
+  await choose("claude");
+  await page.waitForSelector(".copy-gain");
+  await repeat.check();
+  await write.click();
+  await page.waitForSelector("#done[open]");
+  assert.equal(written.preservation.images, 1);
+  assert.notEqual(written.id, indirect.id);
+  assert.deepEqual(fs.readFileSync(indirect.path), before);
+  assert(!cli("copy", visual, "--to", "claude", "--dry-run").review.gain);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

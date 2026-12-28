@@ -23,6 +23,9 @@ pub struct ProjectItem {
     /// separate from the source version used by image inspection.
     #[serde(skip)]
     pub filter_token: Option<String>,
+    /// Include the destination-bound review only for verified improvements.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub improvements: BTreeMap<&'static str, crate::CopyReview>,
     pub copies: BTreeMap<&'static str, String>,
     pub preservation: BTreeMap<&'static str, crate::Preservation>,
     pub key: String,
@@ -117,6 +120,7 @@ impl Library {
                 } else {
                     p
                 };
+                let mut improvements = BTreeMap::new();
                 let mut copies = BTreeMap::new();
                 let mut listed = BTreeMap::new();
                 let mut originals = BTreeMap::new();
@@ -127,7 +131,22 @@ impl Library {
                     for &to in &p.targets {
                         let route = self.route(&p, source, to)?;
                         if let Some(id) = index.previous(route)? {
-                            listed.insert(to, scan.listed(to, &id, project));
+                            if route.can_compare(&p, to) {
+                                let review =
+                                    route.review(&p, to, &index, &mut scan, Some(id.clone()))?;
+                                listed.insert(
+                                    to,
+                                    review
+                                        .previous
+                                        .as_ref()
+                                        .is_some_and(|r| r.status != "not_listed"),
+                                );
+                                if review.gain.is_some() {
+                                    improvements.insert(to, review);
+                                }
+                            } else {
+                                listed.insert(to, scan.listed(to, &id, project));
+                            }
                             copies.insert(to, id);
                         } else if let Some(digest) = route.original() {
                             let id = scan.original(to, digest, project);
@@ -143,6 +162,7 @@ impl Library {
                     filter_token,
                     listed,
                     copies,
+                    improvements,
                     key: key.clone(),
                     version: p.version,
                     targets: p.targets,
@@ -160,6 +180,7 @@ impl Library {
                 filter_token: None,
                 listed: Default::default(),
                 copies: Default::default(),
+                improvements: Default::default(),
                 key: key.clone(),
                 version: String::new(),
                 targets: vec![],
@@ -298,19 +319,28 @@ impl Library {
                         plan.chat.project == project,
                         "Session belongs to another project"
                     );
-                    if hidden.contains(&s.key) || excluded.contains_key(&s.key) {
+                    // An improvement depends on the old destination content as
+                    // well as the source. Recheck both before making a new copy.
+                    let compared = s.version.strip_prefix("review:");
+                    if hidden.contains(&s.key)
+                        || excluded.contains_key(&s.key)
+                        || compared.is_some()
+                    {
                         let plan = if hidden.contains(&s.key) {
                             ensure!(
                                 plan.privacy.records > 0,
                                 "Copy preview expired. Review the source again."
                             );
                             plan.hiding_sensitive()?
+                        } else if let Some(indices) = excluded.get(&s.key) {
+                            plan.excluding(indices)?
                         } else {
-                            plan.excluding(&excluded[&s.key])?
+                            plan
                         };
                         let review = self.review_copy(&plan, to)?;
                         ensure!(
-                            s.version == review.token,
+                            compared.unwrap_or(&s.version) == review.token
+                                && (compared.is_none() || review.gain.is_some()),
                             "Copy preview expired. Review the source and destination again."
                         );
                         let version = plan.version.clone();

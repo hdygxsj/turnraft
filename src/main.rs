@@ -29,6 +29,16 @@ fn counts(items: &[(usize, &str, &str)]) -> String {
         .join(", ")
 }
 
+fn describe_gain(review: &turnraft::CopyReview) {
+    if let Some(gain) = &review.gain {
+        let extra = counts(&[
+            (gain.native_pairs, "native tool pair", "native tool pairs"),
+            (gain.images, "image", "images"),
+        ]);
+        println!("  A new copy would also preserve {extra} compared with the previous copy.");
+    }
+}
+
 fn describe(report: &Preservation) -> String {
     let kept = counts(&[
         (report.native_pairs, "native tool pair", "native tool pairs"),
@@ -553,6 +563,8 @@ fn main() -> Result<()> {
                                 exclusions.insert(item.key.clone(), (1..=count).collect());
                             }
                             token.clone()
+                        } else if let Some(check) = item.improvements.get(to.as_str()) {
+                            format!("review:{}", check.token)
                         } else {
                             item.version.clone()
                         },
@@ -594,6 +606,9 @@ fn main() -> Result<()> {
                                 " (not listed in target project)"
                             }
                         );
+                        if let Some(check) = item.improvements.get(to.as_str()) {
+                            describe_gain(check);
+                        }
                         continue;
                     }
                     if item.privacy.records > 0 {
@@ -775,6 +790,7 @@ fn main() -> Result<()> {
                             );
                         }
                     }
+                    describe_gain(check);
                 }
                 if dry_run {
                     println!(

@@ -85,6 +85,21 @@ function verifyFilter(review, hidden, excluded) {
   }
 }
 
+function copyGainText(gain) {
+  const parts = [];
+  const { native_pairs: pairs, images } = gain;
+  if (pairs) parts.push(txt(
+    pairs + " 对原生工具调用与结果",
+    pairs + (pairs === 1 ? " native tool pair" : " native tool pairs"),
+  ));
+  if (images) parts.push(txt(
+    images + " 张图片",
+    images + (images === 1 ? " image" : " images"),
+  ));
+  return txt("另建副本可多保留 ", "Extra content in a new copy · ") +
+    parts.join(txt("、", " and "));
+}
+
 function singleCopyReview(row, plan, refresh) {
   const modal = $("confirm"),
     records = $("copy-records"),
@@ -183,6 +198,7 @@ function singleCopyReview(row, plan, refresh) {
     records.hidden = false;
     if (review.original) records.append(related(to, review.original, true));
     if (review.previous) records.append(related(to, review.previous, false));
+    if (review.gain) records.append(el("div", "copy-gain", copyGainText(review.gain)));
     if (sensitive) records.append(credentialLocations(row, plan), option());
     if (hiding) {
       records.append(el("small", "filter-note", txt(

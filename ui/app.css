@@ -1465,6 +1465,29 @@ code {
 .related-copy + .related-copy {
   margin-top: 6px;
 }
+.select-improved,
+.copy-gain {
+  color: var(--green);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 550;
+}
+.select-improved {
+  background: var(--paper);
+  border: 1px solid var(--field);
+  border-radius: 7px;
+  padding: 5px 10px;
+  margin-bottom: 8px;
+}
+.select-improved:hover {
+  border-color: var(--green);
+}
+.copy-gain {
+  margin: 3px 0 6px;
+}
+.copy-record + .copy-gain {
+  margin: 0 0 6px 24px;
+}
 .related-copy strong {
   font-weight: 550;
 }

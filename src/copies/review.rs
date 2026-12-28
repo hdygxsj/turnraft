@@ -7,6 +7,8 @@ pub struct CopyReview {
     pub token: String,
     pub count: usize,
     pub preservation: Preservation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain: Option<CopyGain>,
     pub previous: Option<Related>,
     pub original: Option<Related>,
 }
@@ -17,6 +19,40 @@ pub struct Related {
     pub status: &'static str,
     #[serde(skip)]
     revision: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CopyGain {
+    pub native_pairs: usize,
+    pub images: usize,
+}
+
+impl CopyGain {
+    fn compared_to(plan: &Preservation, previous: &Chat) -> Option<Self> {
+        // Count the actual blocks read back from the verified output. Text
+        // placeholders, even ones that resemble tool calls, do not count.
+        let mut calls = 0;
+        let mut results = 0;
+        let mut images = 0;
+        for message in &previous.messages {
+            images += message.image_count();
+            match message.detail {
+                Some(Detail::Call { .. }) => calls += 1,
+                Some(Detail::Result { .. }) => results += 1,
+                _ => {}
+            }
+        }
+        // Do not suggest an upgrade if either dimension would regress.
+        if calls != results {
+            return None;
+        }
+        let native_pairs = plan.native_pairs.checked_sub(calls)?;
+        let images = plan.images.checked_sub(images)?;
+        (native_pairs > 0 || images > 0).then_some(Self {
+            native_pairs,
+            images,
+        })
+    }
 }
 
 impl CopyReview {
@@ -66,20 +102,45 @@ impl Library {
     }
 
     pub fn review_copy(&self, plan: &Preview, to: &str) -> Result<CopyReview> {
-        self.inspect_route(plan, to, &self.journal.open(false)?)
-    }
-
-    fn inspect_route(&self, plan: &Preview, to: &str, index: &Index) -> Result<CopyReview> {
         let app = plan
             .targets
             .iter()
             .copied()
             .find(|&name| name == to)
             .context("Destination unavailable")?;
-        let family = self.family(index, plan)?;
-        let route = self.route(plan, family, to)?;
+        let index = self.journal.open(false)?;
+        let route = self.route(plan, self.family(&index, plan)?, to)?;
+        route.review(
+            plan,
+            app,
+            &index,
+            &mut Scan::new(self),
+            index.previous(route)?,
+        )
+    }
+}
+
+impl Route {
+    pub(crate) fn can_compare(self, plan: &Preview, to: &str) -> bool {
+        let report = &plan.preservation[to];
+        self.family.depth == 0
+            && plan.hidden_records == 0
+            && plan.excluded.is_empty()
+            && (report.native_pairs > 0 || report.images > 0)
+    }
+
+    pub(crate) fn review(
+        self,
+        plan: &Preview,
+        app: &'static str,
+        index: &Index,
+        scan: &mut Scan<'_>,
+        previous_id: Option<String>,
+    ) -> Result<CopyReview> {
+        let route = self;
+        let family = route.family;
         let project = &plan.chat.project;
-        let mut scan = Scan::new(self);
+        let mut gain = None;
         let origin_id = route
             .original()
             .map(|hash| scan.original(app, hash, project));
@@ -119,20 +180,22 @@ impl Library {
                     |r| r.get::<_, bool>(0),
                 )?
             };
+            if same && !original && route.can_compare(plan, app) {
+                gain = CopyGain::compared_to(&plan.preservation[app], &chat);
+            }
             row.status = if same { "unchanged" } else { "changed" };
             Ok(row)
         };
-        let previous = index
-            .previous(route)?
-            .map(|id| inspect(Some(id), false))
-            .transpose()?;
+        let previous = previous_id.map(|id| inspect(Some(id), false)).transpose()?;
         let original = origin_id.map(|id| inspect(id, true)).transpose()?;
         // Bind the acknowledgement to both ends, including content changes
         // that leave a previously changed target in the same visible state.
         let token = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
-                "single-v1",
+                "single-v2",
+                &plan.version,
+                &gain,
                 route.scope,
                 route.legacy,
                 &previous,
@@ -143,13 +206,16 @@ impl Library {
         );
         Ok(CopyReview {
             count: plan.chat.text_count(),
-            preservation: plan.preservation[to].clone(),
+            preservation: plan.preservation[app].clone(),
             token,
+            gain,
             previous,
             original,
         })
     }
+}
 
+impl Library {
     pub fn copy_reviewed(&self, key: &str, to: &str, token: &str) -> Result<Receipt> {
         self.copy_excluding(key, to, token, &[])
     }
@@ -186,5 +252,88 @@ impl Library {
             &self.journal.open(true)?,
             review.policy(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reviewed_improvement_expires_on_continuation_and_never_replaces_a_chat() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().canonicalize()?;
+        let lib = Library::new(project.join("claude"), project.join("codex"));
+        let (id, old) = (Uuid::new_v4(), Uuid::new_v4());
+        let key = format!("codex:{id}");
+        let source = project.join(format!(
+            "codex/sessions/2026/12/19/rollout-check-{id}.jsonl"
+        ));
+        let destination = project.join(format!("claude/projects/test/{old}.jsonl"));
+        for path in [&source, &destination] {
+            fs::create_dir_all(path.parent().unwrap())?;
+        }
+        let records = [
+            json!({"type":"session_meta","payload":{"id":id,"cwd":project}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":"review"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"read","call_id":"a","arguments":"{}"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"done"}}),
+        ];
+        fs::write(&source, records.map(|r| r.to_string()).join("\n"))?;
+        let row = |role: &str, text: &str| {
+            json!({"type":role,"sessionId":old,"cwd":project,
+            "uuid":Uuid::new_v4(),"message":{"role":role,"content":text}})
+        };
+        let text = format!(
+            "{}\n{}\n",
+            row("user", "review"),
+            row("assistant", "[Turnraft history · tool read] done")
+        );
+        fs::write(&destination, &text)?;
+
+        // Model a verified historical writer which flattened the pair to text.
+        let plan = lib.preview(&key)?;
+        let old_chat = lib.preview(&format!("claude:{old}"))?.chat;
+        let index = lib.journal.open(true)?;
+        let route = lib.route(&plan, lib.family(&index, &plan)?, "claude")?;
+        index.slot(route, Policy::First)?.publish(
+            &old.to_string(),
+            &old_chat.content_version()?,
+            || Ok(()),
+        )?;
+
+        let single = lib.review_copy(&plan, "claude")?;
+        let batch = || lib.preview_project(&project, std::slice::from_ref(&key));
+        let preview = batch()?;
+        let review = &preview[0].improvements["claude"];
+        assert_eq!(review.token, single.token);
+        assert_eq!(review.gain.as_ref().unwrap().native_pairs, 1);
+        let selected = [Selection {
+            key: key.clone(),
+            version: format!("review:{}", review.token),
+        }];
+        let repeats = HashMap::from([(key.clone(), old.to_string())]);
+        let write = || lib.copy_reviewed_project(&project, "claude", &selected, &repeats);
+        let continued = format!("{text}{}\n", row("user", "private continuation"));
+        fs::write(&destination, &continued)?;
+        let changed = batch()?;
+        assert!(changed[0].improvements.is_empty());
+        assert!(!serde_json::to_string(&changed)?.contains("private continuation"));
+        assert!(write()?[0].error.as_deref().unwrap().contains("expired"));
+        assert_eq!(fs::read_to_string(&destination)?, continued);
+        assert_eq!(lib.list().sessions.len(), 2);
+
+        fs::write(&destination, &text)?;
+        let result = write()?;
+        let receipt = result[0].receipt.as_ref().unwrap();
+        assert_eq!(receipt.preservation.native_pairs, 1);
+        assert_ne!(receipt.id, old.to_string());
+        assert_eq!(fs::read_to_string(&destination)?, text);
+        assert!(batch()?[0].improvements.is_empty());
+        assert!(lib.review_copy(&plan, "claude")?.gain.is_none());
+        assert!(write()?[0].receipt.is_none());
+        assert_eq!(lib.list().sessions.len(), 3);
+        Ok(())
     }
 }

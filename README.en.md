@@ -50,6 +50,8 @@ Remove `--dry-run` to create a separate session. The source is preserved. Calls 
 
 Project copies skip recorded versions by default, including sessions previously copied individually. The source ID, its version, the project and both storage locations determine a match. Records start with version 0.34. For a single session, the desktop lets you open the original or the previous copy before creating another one. A changed destination stays intact. Select the checkbox to create a new, independent chat.
 
+When a direct copy can preserve more native tool pairs or images than a verified, unchanged copy, the preview shows the difference. In a project, **Select only improved copies** clears other selections and leaves possible credential matches for individual review. Confirm to create separate chats. The CLI reports the extra counts in `review.gain` for a single session and `items[].improvements[agent].gain` for a project.
+
 ![Single-copy review with an original in Codex](docs/single-copy-en.png)
 
 A direct CLI `copy` creates an independent session by default. Add `--if-new` to skip a recorded copy or an unchanged return. With `--json`, this flag reports `created`. The `--dry-run --json` output includes a `review` object. Use `--review TOKEN` with the returned `review.token` to confirm the reviewed version and destination.

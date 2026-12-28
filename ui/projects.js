@@ -420,6 +420,7 @@ async function reviewProject() {
         revised.push({
           ...p,
           filterToken: review.token,
+          improvements: {},
           hideSensitive,
           count: review.count ?? p.count,
           preservation: { ...p.preservation, [to]: review.preservation },
@@ -471,6 +472,26 @@ async function reviewProject() {
     records.hidden = !previous.length && !original.length && !flagged.length && !hasImages;
     if (!records.hidden) {
       if (flagged.length) records.append(option());
+      const groups = [];
+      const better = previous.filter((p) => !p.privacy?.records && p.improvements?.[to]?.gain);
+      if (better.length) {
+        const only = action(
+          txt("仅选可多保留内容的 " + better.length + " 条", "Select only improved copies (" + better.length + ")"),
+          "select-improved",
+          () => {
+            selected.clear();
+            for (const p of better) selected.add(p.key);
+            for (const sync of groups) sync();
+            update(to);
+            const first = records.querySelector(".copy-record:has(input:checked) + .copy-gain");
+            if (first) {
+              first.closest("details").open = true;
+              first.scrollIntoView({ block: "nearest" });
+            }
+          },
+        );
+        records.append(only);
+      }
       // Keep flagged sessions outside every ordinary Select all control.
       for (const sensitive of [false, true]) {
         for (const [rows, repeat, returning] of [
@@ -484,6 +505,7 @@ async function reviewProject() {
           if (!items.length) continue;
           records.append(
             copySelectionGroup({
+              groups,
               items,
               repeat,
               returning,
@@ -571,7 +593,10 @@ async function reviewProject() {
   }
   destinationPicker(targets, choose, async (to) => {
     const ready = eligible(to);
-    const items = ready.map(({ key, version, filterToken }) => ({ key, version: filterToken || version }));
+    const items = ready.map(({ key, version, filterToken, improvements }) => {
+      const check = improvements?.[to];
+      return { key, version: filterToken || (check ? "review:" + check.token : version) };
+    });
     const excludedImages = Object.fromEntries(ready.filter((p) => p.filterToken && !p.hideSensitive)
       .map((p) => [p.key, edits.numbers(p.key)]));
     const selectedPlans = new Map(ready.map((p) => [p.key, p]));
@@ -675,6 +700,7 @@ async function reviewProject() {
 // Keep new and repeated copies independent. Only an explicit selection
 // authorizes replacing the last receipt for an existing version.
 function copySelectionGroup({
+  groups,
   items,
   repeat,
   returning,
@@ -703,6 +729,10 @@ function copySelectionGroup({
       : items.length === 1;
   detail.append(summary);
   const boxes = new Map();
+  groups.push(() => {
+    for (const [key, input] of boxes) input.checked = selected.has(key);
+    sync();
+  });
   const all = tick(
     repeat ? txt("全部再复制", "Copy all again") : txt("全选", "Select all"),
     !repeat,
@@ -745,6 +775,7 @@ function copySelectionGroup({
     const line = el("div", repeat ? "copy-record" : "fresh-record");
     const name = el("span", "", copyItemTitle(row, p));
     name.title = names[row.app] + " · " + name.textContent + " · " + row.key;
+    const gain = p.improvements?.[to]?.gain;
     const label = tick(name, selected.has(p.key), (on) => {
       toggle(p.key, on);
       sync();
@@ -755,7 +786,7 @@ function copySelectionGroup({
       "aria-label",
       (repeat ? txt("再复制", "Copy again") : t("include")) +
         " · " +
-        name.title,
+        name.title + (gain ? " · " + copyGainText(gain) : ""),
     );
     input.after(icon(row.app));
     boxes.set(p.key, input);
@@ -770,6 +801,10 @@ function copySelectionGroup({
       line.append(inspect);
     }
     detail.append(line);
+    if (gain) {
+      detail.open = true;
+      detail.append(el("div", "copy-gain", copyGainText(gain)));
+    }
     if (!repeat) continue;
     const id = returning ? p.originals[to] : p.copies[to];
     if (listed(p)) {

@@ -1759,3 +1759,32 @@ fn image_free_project_deduplicates_per_selection_and_keeps_plain_chats() {
     );
     assert_eq!(batch_result(batch_command(&s).arg("--dry-run"))["ready"], 1);
 }
+
+#[test]
+fn direct_copy_can_keep_images_lost_on_an_indirect_route() {
+    let s = Store::new();
+    let (key, _) = screenshots(&s);
+    fs::create_dir(s.root.path().join(".qoder")).unwrap();
+    let hop = batch_result(&mut single_cli(&s, &key, "qoder-cli"));
+    let via = format!("qoder-cli:{}", hop["id"].as_str().unwrap());
+    let old = batch_result(&mut single_cli(&s, &via, "claude"));
+    assert_eq!(old["preservation"]["images"], 0);
+    let check = batch_result(single_cli(&s, &key, "claude").arg("--dry-run"));
+    assert_eq!(
+        check["review"]["gain"],
+        json!({"native_pairs":0,"images":3})
+    );
+    let filtered =
+        batch_result(single_cli(&s, &key, "claude").args(["--dry-run", "--exclude-image", "1"]));
+    assert!(filtered["review"].get("gain").is_none());
+    let batch = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(batch["ready"], 0);
+    assert_eq!(batch["items"][0]["improvements"]["claude"], check["review"]);
+    assert!(!batch.to_string().contains(PRIVATE_PNG));
+    assert_eq!(batch_result(&mut batch_command(&s))["results"], json!([]));
+    let repeat = batch_result(batch_command(&s).arg("--copy-again"));
+    assert_eq!(repeat["results"][0]["receipt"]["preservation"]["images"], 3);
+    assert!(batch_result(batch_command(&s).arg("--dry-run"))["items"][0]
+        .get("improvements")
+        .is_none());
+}
