@@ -1149,13 +1149,20 @@ code {
   cursor: pointer;
 }
 #project-items {
+  overflow-anchor: none;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
 }
+#project-track {
+  --entry-height: 57px;
+  position: relative;
+}
 .session-entry {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--entry-height);
   gap: 12px;
-  min-height: 76px;
   border-bottom: 1px solid var(--rule);
   padding: 0 var(--project-gutter);
 }
@@ -1167,7 +1174,7 @@ code {
   flex: 1;
   gap: 16px;
   text-align: left;
-  min-height: 75px;
+  height: 100%;
 }
 .session-entry time,
 .session-entry svg {
@@ -1257,10 +1264,6 @@ code {
 @media (max-height: 620px) {
   .project-head {
     padding-block: 14px;
-  }
-  .session-entry,
-  .session-entry button {
-    min-height: 65px;
   }
   .project-actions {
     padding-block: 12px;

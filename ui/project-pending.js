@@ -260,15 +260,7 @@ async function showPendingCopies(project, rows) {
       targets.get(key).push(names[to]);
     }
   }
-  for (const row of $("project-items").children) {
-    row.querySelector(".pending-label")?.remove();
-    const agents = targets.get(row.querySelector("input").value);
-    if (!agents) continue;
-    const label = el("span", "pending-label", txt("待处理", "Pending"));
-    label.title = agents.join(" · ");
-    label.setAttribute("aria-label", label.textContent + " · " + label.title);
-    row.querySelector(".session-title").prepend(label);
-  }
+  batchList.setPending(targets);
   if (unavailable)
     panel.append(
       el(

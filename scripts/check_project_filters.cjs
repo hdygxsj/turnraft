@@ -73,8 +73,16 @@ async function check(browser, en) {
   const field = page.locator("#batch-search");
   const all = page.locator("#check-all");
   const visible = page.locator("#project-items input:visible");
-  const selected = () =>
-    page.locator("#project-items input:checked").evaluateAll((nodes) => nodes.map((n) => n.value));
+  // Read the complete selection through the review control. Rows outside the
+  // current filter no longer need to exist in the DOM.
+  const selected = async () => {
+    await page.click("#selection");
+    const keys = await page
+      .locator("#project-items input:checked")
+      .evaluateAll((nodes) => nodes.map((n) => n.value));
+    await page.click("#back-filters");
+    return keys;
+  };
   const layout = async () => {
     const overflow = await page.evaluate(() =>
       [
@@ -123,7 +131,9 @@ async function check(browser, en) {
   await page.keyboard.press("Escape");
   await page.click("#selection");
   assert.equal(await visible.count(), 5);
-  await visible.nth(1).uncheck();
+  // The removed row detaches immediately, so check its replacement by ID.
+  await visible.nth(1).click();
+  assert.equal(await page.evaluate(() => document.activeElement.value), "codex:2");
   assert.equal(await visible.count(), 4);
   await page.click("#back-filters");
   assert.equal(await field.inputValue(), order);

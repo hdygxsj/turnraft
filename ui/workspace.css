@@ -122,10 +122,6 @@ input::placeholder {
   flex: 1;
   font-weight: 510;
 }
-.session-entry,
-.session-entry button {
-  min-height: 56px;
-}
 .session-entry button {
   gap: 12px;
 }

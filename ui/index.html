@@ -12,6 +12,7 @@
     <script defer src="project-progress.js"></script>
     <script defer src="project-pending.js"></script>
     <script defer src="pending-list.js"></script>
+    <script defer src="batch-list.js"></script>
     <script defer src="batch-filters.js"></script>
     <script defer src="projects.js"></script>
     <script defer src="copy-review.js"></script>
@@ -208,7 +209,9 @@
         </div>
         <div id="pending-copies"></div>
         <div id="batch-empty" hidden></div>
-        <div id="project-items"></div>
+        <div id="project-items">
+          <div id="project-track" role="list" aria-labelledby="project-name"></div>
+        </div>
         <footer class="project-actions">
           <div>
             <button id="selection" aria-pressed="false"></button>

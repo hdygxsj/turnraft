@@ -70,7 +70,7 @@ Remove `--dry-run` to create a separate session. The source is preserved. Calls 
 | TRAE | `trae` | Cached messages | No |
 | Cursor | `cursor` | Local transcripts | No |
 
-In [Batch copy](docs/batch-filters-en.png), press `Cmd F` or `Ctrl F` to filter the current project. Choose **Select only matches** to start a selection. Change the query or source agent and use **Select matches** to add another group. Shift-click to select a range. Click the selected count to review all checked sessions, including those outside the current results. The sidebar search starts a new selection.
+In [Batch copy](docs/batch-filters-en.png), press `Cmd F` or `Ctrl F` to filter the current project. Choose **Select only matches** to start a selection. Change the query or source agent and use **Select matches** to add another group. Shift-click to select a range. With a checkbox focused, use the arrow keys, Page Up, Page Down, Home or End to move. Press Space to toggle one session or Shift+Space to extend the selection across screens. Click the selected count to review all checked sessions, including those outside the current results. The sidebar search starts a new selection.
 
 If [Source scan issues](docs/project-scan-en.png) appears before a project copy, review the affected sources. Counts include other projects because skipped entries may lack project information. You can still copy the selected sessions. To include recovered chats, cancel, rescan and select them. The `copy-project` JSON preview and results include `issues` and `unreadable` for all scanned sources, or only the agent specified with `--from`.
 

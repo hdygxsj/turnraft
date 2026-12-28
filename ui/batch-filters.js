@@ -5,6 +5,7 @@
 const batchFilters = (() => {
   let agent = "all",
     reviewing = false,
+    resultsPosition = null,
     anchor = null,
     visible = [];
   const query = () => $("batch-search");
@@ -18,9 +19,10 @@ const batchFilters = (() => {
     query().value = search;
     agent = "all";
     reviewing = false;
+    resultsPosition = null;
   }
 
-  function mount() {
+  function mount(keepScroll) {
     const field = query();
     field.placeholder = txt("筛选项目内会话", "Filter sessions");
     field.setAttribute("aria-label", field.placeholder);
@@ -50,22 +52,19 @@ const batchFilters = (() => {
         ),
       );
     }
-    render(true);
+    render(keepScroll ? batchList.position() : null);
   }
 
-  function render(keepScroll = false) {
-    if (!checkedKeys.size) reviewing = false;
+  function render(position = null) {
+    if (reviewing && !checkedKeys.size) {
+      reviewing = false;
+      position = resultsPosition;
+    }
     anchor = null;
     visible = reviewing
       ? projectRows.filter((row) => checkedKeys.has(row.key))
       : sessionFilters.scoped(projectRows, agent, query().value);
-    const keys = new Set(visible.map((row) => row.key));
-    const list = $("project-items");
-    for (const line of list.children) {
-      const hidden = !keys.has(line.querySelector("input").value);
-      if (hidden !== line.hidden) line.hidden = hidden;
-    }
-    if (!keepScroll) list.scrollTop = 0;
+    batchList.render(visible, position);
     $("batch-filters").hidden = reviewing;
     $("back-filters").hidden = !reviewing;
     $("only-matches").hidden = !visible.length || visible.length === projectRows.length;
@@ -110,15 +109,16 @@ const batchFilters = (() => {
     anchor = input.value;
     if (!reviewing) return syncSelection();
     const index = visible.findIndex((r) => r.key === input.value);
-    render(true);
-    const inputs = $("project-items").querySelectorAll(".session-entry:not([hidden]) input");
-    (reviewing ? inputs[Math.min(index, inputs.length - 1)] : query()).focus();
+    render(batchList.position());
+    if (reviewing) batchList.reveal(Math.min(index, visible.length - 1), "input");
+    else query().focus();
   }
 
   function reviewKeys(keys) {
     checkedKeys = new Set(keys);
     reset();
-    mount();
+    mount(false);
+    batchList.reveal(visible.findIndex(row => checkedKeys.has(row.key)));
   }
 
   function archive() {
@@ -156,8 +156,9 @@ const batchFilters = (() => {
       render();
     };
     $("selection").onclick = $("back-filters").onclick = () => {
+      if (!reviewing) resultsPosition = batchList.position();
       reviewing = !reviewing;
-      render();
+      render(reviewing ? null : resultsPosition);
       (reviewing ? $("back-filters") : query()).focus();
     };
     $("only-matches").onclick = () => {

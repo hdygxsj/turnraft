@@ -91,7 +91,6 @@ async function showPendingList() {
     batchMode = true;
     renderList(null);
     batchFilters.reviewKeys(keys);
-    $("project-items").querySelector("input:checked")?.scrollIntoView({ block: "nearest" });
     await reviewProject({ ...latest, to });
   }
   async function draw() {

@@ -101,6 +101,8 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 ## 长会话与性能检查
 
+安装下方的浏览器测试依赖后，运行 `node scripts/check_large_project.cjs target/release/turnraft`。脚本在临时目录生成 5,000 条 Codex 会话，测试滚动、键盘连选、筛选、打开原文、刷新和待处理标记，再通过 CLI 复制开头、中间和末尾的会话到 Claude Code，回读副本并逐个比对源文件。输出的打开、筛选、清空耗时只包含浏览器同步事件处理和布局，不含文件扫描、绘制和写入。CI 校验列表节点上限和操作结果，不使用受机器负载影响的耗时作为通过条件。
+
 运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。比较 0.73 及以后的版本时可加 `--pages`，核实高频词按用户消息筛选后的总数和末页内容，并测量带 `--snapshot` 的翻页耗时。
 
 检查已有副本的项目预览时，运行 `python3 scripts/bench_copies.py target/release/turnraft`。脚本会在临时主目录中创建 60 条各含 80 对工具调用的 Codex 会话，分别复制到 Claude Code 和 Qoder CLI。样例还包含一个未列出的副本和一条经中转丢失图片的会话。脚本核对预演结果、确认预演未改动复制记录，再报告多次运行的中位数。
@@ -145,6 +147,7 @@ node scripts/check_codex_list.cjs target/release/turnraft
 node scripts/check_codex_batch.cjs target/release/turnraft
 node scripts/check_batch.cjs target/release/turnraft
 node scripts/check_project_filters.cjs
+node scripts/check_large_project.cjs target/release/turnraft
 node scripts/check_project_stop.cjs target/release/turnraft
 node scripts/check_pending.cjs
 node scripts/check_profiles.cjs target/release/turnraft

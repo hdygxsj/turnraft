@@ -73,7 +73,8 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
     source:"archived", model:"archive-model", provider:"example", input:3, output:2, read:0, write:0,
     other:0, total:5, cost_usd:null, unpriced_tokens:5
   }],unreadable:0,pricing:{models:[]}};
-  if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
+  if (cmd === "sessions") return {sessions: [row, ...Array.from({length: 500}, (_, i) =>
+    ({...row, key:"codex:sample"+i, title:"Sample "+i}))], unreadable: 2, issues:{codex:{duplicate_id:2}}};
   if (cmd === "preview") return {key: row.key, version:"fixture", targets: [], chat: {
     project: row.project, messages, skipped: {}
   }};
@@ -96,6 +97,12 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   const nav = document.querySelector(".views");
   require(nav.scrollHeight <= nav.clientHeight + 1, "Navigation clipped");
   get("back-project").click();
+  const entry = () => document.querySelector("#project-track input");
+  require(entry() && get("project-track").childElementCount < 40, "Batch window size");
+  key(entry(), "End");
+  require(document.activeElement.value === "codex:sample499", "Last project row");
+  key(document.activeElement, "Home");
+  require(document.activeElement.value === "codex:example", "First project row");
   key(get("project-panel"), "f", true);
   const filter = get("batch-search");
   require(document.activeElement === filter, "Project filter shortcut");

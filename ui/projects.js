@@ -42,6 +42,7 @@ function initProjects() {
       currentMatches.find((r) => r.key === lastPreview) || currentMatches[0];
     if (row) openSession(row);
   };
+  batchList.init();
   batchFilters.init();
   $("move-project").onclick = () => reviewProject();
 }
@@ -138,52 +139,61 @@ function projectList(rows, preferred = state.key) {
     );
     const branch = el("div", "branch");
     branch.id = id;
-    let shown = 0;
-    function reveal(n) {
-      branch.querySelector(".show-more")?.remove();
-      const end = Math.min(items.length, shown + n);
-      for (; shown < end; shown++) {
-        const r = items[shown],
-          row = el("button", "row session-row");
-        row.dataset.key = r.key;
-        const logo = icon(r.app);
-        logo.alt = names[r.app];
-        row.title =
-          names[r.app] + " · " + (r.title || t("untitled")) + "\n" + path;
-        row.append(
-          logo,
-          el("span", "tree-title", r.title || t("untitled")),
-          el("time", "", fmt(r.updated, { month: "numeric", day: "numeric" })),
-        );
-        row.onclick = () => openSession(r);
-        row.onkeydown = (e) => {
-          if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            b.focus();
-          }
-        };
-        branch.append(itemActions(row, r));
-      }
-      if (shown < items.length) {
-        const more = el(
-          "button",
-          "show-more",
-          zh
-            ? "显示更多会话（剩余 " + (items.length - shown) + "）"
-            : "Show more (" + (items.length - shown) + " left)",
-        );
-        more.onclick = () => {
-          const n = shown;
-          reveal(40);
-          branch.children[n]?.querySelector(".session-row")?.focus();
-        };
-        branch.append(more);
-      }
+    // A preview or deep link can land thousands of rows into this folder.
+    // Keep the first page and the active row's neighbours available, with
+    // each intervening range reachable in keyboard-friendly chunks.
+    function sessionRow(r) {
+      const row = el("button", "row session-row");
+      row.dataset.key = r.key;
+      const logo = icon(r.app);
+      logo.alt = names[r.app];
+      row.title =
+        names[r.app] + " · " + (r.title || t("untitled")) + "\n" + path;
+      row.append(
+        logo,
+        el("span", "tree-title", r.title || t("untitled")),
+        el("time", "", fmt(r.updated, { month: "numeric", day: "numeric" })),
+      );
+      row.onclick = () => openSession(r);
+      row.onkeydown = (e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          b.focus();
+        }
+      };
+      return itemActions(row, r);
+    }
+    function gap(start, end) {
+      if (start >= end) return;
+      const more = el("button", "show-more");
+      const update = () => {
+        more.textContent = zh
+          ? "显示更多会话（剩余 " + (end - start) + "）"
+          : "Show more (" + (end - start) + " left)";
+      };
+      more.onclick = () => {
+        const chunk = items.slice(start, Math.min(start + 40, end)).map(sessionRow);
+        start += chunk.length;
+        more.before(...chunk);
+        if (start === end) more.remove();
+        else update();
+        chunk[0].querySelector(".session-row").focus();
+      };
+      update();
+      branch.append(more);
     }
     function toggle(open) {
       b.setAttribute("aria-expanded", String(open));
       branch.hidden = !open;
-      if (open && !shown) reveal(Math.max(8, items.indexOf(first) + 1));
+      if (!open || branch.childElementCount) return;
+      const current = items.indexOf(first);
+      const initial = current < 40 ? Math.max(8, current + 1) : 8;
+      branch.append(...items.slice(0, initial).map(sessionRow));
+      if (current >= initial) {
+        gap(initial, current - 4);
+        branch.append(...items.slice(current - 4, current + 4).map(sessionRow));
+        gap(current + 4, items.length);
+      } else gap(initial, items.length);
     }
     b.onclick = () => {
       const open = branch.hidden;
@@ -241,40 +251,40 @@ function showProject(path, rows, keep = false) {
   $("project-icon").replaceChildren(icon("folder"));
   $("project-name").textContent = basename(path);
   $("project-name").title = path || t("missing_project");
-  const list = $("project-items");
-  const scroll = keep ? list.scrollTop : 0;
-  list.replaceChildren();
-  for (const row of rows) {
-    const line = el("div", "session-entry");
-    const check = el("input");
-    check.type = "checkbox";
-    check.value = row.key;
-    check.setAttribute(
-      "aria-label",
-      t("include") + " · " + (row.title || t("untitled")),
-    );
-    check.onclick = (e) => batchFilters.change(check, e.shiftKey);
-    const open = el("button");
-    open.title = row.title;
-    const info = el("span", "session-info");
-    info.append(
-      el("span", "session-title", row.title || t("untitled")),
-      badge(row.app),
-    );
-    open.append(info, el("time", "", date(row.updated)), icon("right"));
-    open.onclick = () => {
-      if (!currentMatches.includes(row)) {
-        $("search").value = "";
-        batchMode = false;
-        renderList(row.key);
-      } else openSession(row);
-    };
-    line.append(check, open);
-    list.append(line);
-  }
-  batchFilters.mount();
-  list.scrollTop = scroll;
+  batchList.setPending(new Map());
+  batchFilters.mount(keep);
   showPendingCopies(path, rows);
+}
+function batchEntry(row) {
+  const line = el("div", "session-entry");
+  const check = el("input");
+  check.type = "checkbox";
+  check.value = row.key;
+  check.setAttribute(
+    "aria-label",
+    t("include") + " · " + (row.title || t("untitled")),
+  );
+  check.onclick = (e) => batchFilters.change(check, e.shiftKey);
+  const open = el("button");
+  open.title = row.title;
+  const info = el("span", "session-info");
+  info.append(
+    el("span", "session-title", row.title || t("untitled")),
+    badge(row.app),
+  );
+  open.append(info, el("time", "", date(row.updated)), icon("right"));
+  open.onclick = () => {
+    if (!currentMatches.includes(row)) $("search").value = "";
+    const item = $("list").querySelector(`.session-row[data-key="${CSS.escape(row.key)}"]`);
+    if (item) openSession(row);
+    else {
+      batchMode = false;
+      renderList(row.key);
+    }
+    $("list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  };
+  line.append(check, open);
+  return line;
 }
 function syncSelection() {
   const n = checkedKeys.size,
@@ -536,9 +546,7 @@ async function reviewProject(retry = null) {
   function update(to) {
     const ready = eligible(to);
     $("write").disabled = !ready.length;
-    const dropped = plans.filter(
-      (p) => !p.targets.includes(to) || p.duplicates[to],
-    );
+    const dropped = to ? plans.filter((p) => !p.targets.includes(to) || p.duplicates[to]) : [];
     const count = ready.reduce((sum, p) => sum + p.count, 0);
     $("write").textContent = !to
       ? t("write")
