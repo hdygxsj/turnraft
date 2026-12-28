@@ -44,7 +44,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 重试时加上 `--if-new`，可以跳过已有复制记录的版本和未修改的回传副本。加上 `--hide-sensitive` 可将疑似含凭据的记录和关联工具调用、结果替换为占位符，同时排除命中会话的全部内嵌图片。规则可能漏报。需要跳过整条会话时用 `--skip-sensitive`。桌面端能[定位到命中记录](docs/guide.md#复制前检查疑似凭据)，批量复制时默认不勾选这些会话。
 
-如果旧副本曾把工具调用转成文字，或中转时丢失了图片，用 `turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run --json` 查看能多保留内容的会话。核对 `selected` 后再写入。[筛选条件与重试](docs/guide.md#重复复制与重试)
+如果旧副本曾把工具调用转成文字，或中转时丢失了图片，用 `turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run --json` 查看能多保留内容的会话。核对 `selected` 后，将 `--dry-run` 换成 `--review TOKEN`，用本次的 `review.token` 确认。执行前若发现范围或选中内容已变，整批不会写入。[筛选条件与重试](docs/guide.md#重复复制与重试)
 
 **脚本兼容性**　从 0.40 起，`copy --dry-run --json` 默认省略 `chat`。依赖正文的脚本需显式加上 `--include-messages`。
 

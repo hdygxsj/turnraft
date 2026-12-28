@@ -89,6 +89,10 @@ def measure(binaries, seed, home, options):
                 "--from", "codex", "--to", "claude", "--dry-run",
             )
             elapsed = (time.perf_counter() - start) * 1000
+            # The confirmation token is intentionally scoped to a release.
+            review = result.pop("review", None)
+            if review is not None and len(review["token"]) != 64:
+                raise ValueError("Expected a review token")
             # Before 0.64 there was no explicit list of selected source keys.
             if result.pop("selected", []):
                 raise ValueError("Previously copied sessions must be unselected")

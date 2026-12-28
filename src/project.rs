@@ -8,6 +8,19 @@ use std::{
     path::Path,
 };
 
+#[derive(Clone, Copy)]
+pub enum ProjectFilter {
+    Full,
+    WithoutImages,
+    HideSensitive,
+}
+
+struct Destination<'a> {
+    to: &'a str,
+    filter: ProjectFilter,
+    include_repeats: bool,
+}
+
 #[derive(Serialize)]
 pub struct ProjectItem {
     /// Present in the target's current project list. False does not imply deletion.
@@ -23,6 +36,10 @@ pub struct ProjectItem {
     /// separate from the source version used by image inspection.
     #[serde(skip)]
     pub filter_token: Option<String>,
+    /// Single-copy confirmation for the requested target. The CLI only
+    /// exposes an aggregate token for the selected rows.
+    #[serde(skip)]
+    pub review_token: Option<String>,
     /// Include the destination-bound review only for verified improvements.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub improvements: BTreeMap<&'static str, crate::CopyReview>,
@@ -66,7 +83,7 @@ fn validate<'a>(project: &Path, keys: impl Iterator<Item = &'a str>) -> Result<(
 
 impl Library {
     pub fn preview_project(&self, project: &Path, keys: &[String]) -> Result<Vec<ProjectItem>> {
-        self.plan_project(project, keys, None, false)
+        self.plan_project(project, keys, None)
     }
 
     pub fn preview_project_without_images(
@@ -75,7 +92,7 @@ impl Library {
         keys: &[String],
         to: &str,
     ) -> Result<Vec<ProjectItem>> {
-        self.plan_project(project, keys, Some(to), false)
+        self.preview_project_for(project, keys, to, ProjectFilter::WithoutImages, false)
     }
 
     pub fn preview_project_hiding_sensitive(
@@ -84,15 +101,35 @@ impl Library {
         keys: &[String],
         to: &str,
     ) -> Result<Vec<ProjectItem>> {
-        self.plan_project(project, keys, Some(to), true)
+        self.preview_project_for(project, keys, to, ProjectFilter::HideSensitive, false)
+    }
+
+    /// Capture the same destination state as a single-copy review while
+    /// the source is in memory. Skipped previous copies keep the fast path.
+    pub fn preview_project_for(
+        &self,
+        project: &Path,
+        keys: &[String],
+        to: &str,
+        filter: ProjectFilter,
+        include_repeats: bool,
+    ) -> Result<Vec<ProjectItem>> {
+        self.plan_project(
+            project,
+            keys,
+            Some(Destination {
+                to,
+                filter,
+                include_repeats,
+            }),
+        )
     }
 
     fn plan_project(
         &self,
         project: &Path,
         keys: &[String],
-        exclude_for: Option<&str>,
-        hide_sensitive: bool,
+        destination: Option<Destination<'_>>,
     ) -> Result<Vec<ProjectItem>> {
         validate(project, keys.iter().map(String::as_str))?;
         let index = self.journal.open(false)?;
@@ -104,55 +141,59 @@ impl Library {
                     p.chat.project == project,
                     "Session belongs to another project"
                 );
-                let mut filter_token = None;
-                let p = if let Some(to) = exclude_for {
-                    let plan = if hide_sensitive {
-                        p.hiding_sensitive()?
-                    } else {
-                        p.excluding_all()?
-                    };
-                    if (!plan.excluded.is_empty() || plan.hidden_records > 0)
-                        && plan.targets.contains(&to)
-                    {
-                        filter_token = Some(self.review_copy(&plan, to)?.token);
-                    }
-                    plan
-                } else {
-                    p
+                let p = match destination.as_ref().map(|d| d.filter) {
+                    Some(ProjectFilter::HideSensitive) => p.hiding_sensitive()?,
+                    Some(ProjectFilter::WithoutImages) => p.excluding_all()?,
+                    _ => p,
                 };
+                let filtered = !p.excluded.is_empty() || p.hidden_records > 0;
+                let mut review_token = None;
                 let mut improvements = BTreeMap::new();
                 let mut copies = BTreeMap::new();
                 let mut listed = BTreeMap::new();
                 let mut originals = BTreeMap::new();
                 let mut family = None;
-                if index.available() && !p.targets.is_empty() {
+                if (index.available() || destination.is_some()) && !p.targets.is_empty() {
                     let source = self.family(&index, &p)?;
                     family = Some(source);
                     for &to in &p.targets {
+                        let requested = destination.as_ref().filter(|d| d.to == to);
+                        if !index.available() && requested.is_none() {
+                            continue;
+                        }
                         let route = self.route(&p, source, to)?;
-                        if let Some(id) = index.previous(route)? {
-                            if route.can_compare(&p, to)
-                                && !index.same_coverage(route, &id, &p.preservation[to])?
-                            {
-                                let review =
-                                    route.review(&p, to, &index, &mut scan, Some(id.clone()))?;
-                                listed.insert(
-                                    to,
-                                    review
-                                        .previous
-                                        .as_ref()
-                                        .is_some_and(|r| r.status != "not_listed"),
-                                );
-                                if review.gain.is_some() {
-                                    improvements.insert(to, review);
-                                }
-                            } else {
-                                listed.insert(to, scan.listed(to, &id, project));
+                        let previous = index.previous(route)?;
+                        let repeat = previous.is_some() || route.original().is_some();
+                        let confirm =
+                            requested.is_some_and(|d| filtered || !repeat || d.include_repeats);
+                        let compare = match &previous {
+                            Some(id) if !confirm && route.can_compare(&p, to) => {
+                                !index.same_coverage(route, id, &p.preservation[to])?
                             }
+                            _ => false,
+                        };
+                        if confirm || compare {
+                            let review =
+                                route.review(&p, to, &index, &mut scan, previous.clone())?;
+                            if let Some(row) = review.previous.as_ref().or(review.original.as_ref())
+                            {
+                                listed.insert(to, row.status != "not_listed");
+                            }
+                            if requested.is_some() {
+                                review_token = Some(review.token.clone());
+                            }
+                            if review.gain.is_some() {
+                                improvements.insert(to, review);
+                            }
+                        }
+                        if let Some(id) = previous {
+                            listed
+                                .entry(to)
+                                .or_insert_with(|| scan.listed(to, &id, project));
                             copies.insert(to, id);
                         } else if let Some(digest) = route.original() {
                             let id = scan.original(to, digest, project);
-                            listed.insert(to, id.is_some());
+                            listed.entry(to).or_insert(id.is_some());
                             originals.insert(to, id);
                         }
                     }
@@ -161,7 +202,8 @@ impl Library {
                     originals,
                     duplicates: BTreeMap::new(),
                     family,
-                    filter_token,
+                    filter_token: if filtered { review_token.clone() } else { None },
+                    review_token,
                     listed,
                     copies,
                     improvements,
@@ -180,6 +222,7 @@ impl Library {
                 duplicates: BTreeMap::new(),
                 family: None,
                 filter_token: None,
+                review_token: None,
                 listed: Default::default(),
                 copies: Default::default(),
                 improvements: Default::default(),
@@ -214,6 +257,34 @@ impl Library {
             }
         }
         Ok(items)
+    }
+
+    /// Resolve only the previous copies explicitly checked in the desktop
+    /// picker, without parsing all destinations during initial discovery.
+    pub fn review_project_repeats(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+    ) -> Result<BTreeMap<String, crate::CopyReview>> {
+        validate(project, items.iter().map(|s| s.key.as_str()))?;
+        let index = self.journal.open(false)?;
+        let mut scan = crate::Scan::new(self);
+        let mut reviews = BTreeMap::new();
+        for item in items {
+            let plan = scan.preview(&item.key)?;
+            ensure!(
+                plan.chat.project == project && plan.version == item.version,
+                "Copy preview expired. Check the project and source again."
+            );
+            let review = self.review_in(&plan, to, &index, &mut scan)?;
+            ensure!(
+                review.has_record(),
+                "Copy record changed. Review your selection again."
+            );
+            reviews.insert(item.key.clone(), review);
+        }
+        Ok(reviews)
     }
 
     pub fn migrate_project(
@@ -321,8 +392,8 @@ impl Library {
                         plan.chat.project == project,
                         "Session belongs to another project"
                     );
-                    // An improvement depends on the old destination content as
-                    // well as the source. Recheck both before making a new copy.
+                    // Explicit confirmations bind the source and destination.
+                    // The single-copy token also covers any reported gain.
                     let compared = s.version.strip_prefix("review:");
                     if hidden.contains(&s.key)
                         || excluded.contains_key(&s.key)
@@ -341,8 +412,7 @@ impl Library {
                         };
                         let review = self.review_copy(&plan, to)?;
                         ensure!(
-                            compared.unwrap_or(&s.version) == review.token
-                                && (compared.is_none() || review.gain.is_some()),
+                            compared.unwrap_or(&s.version) == review.token,
                             "Copy preview expired. Review the source and destination again."
                         );
                         let version = plan.version.clone();

@@ -66,11 +66,13 @@ Use `--only` once per source ID to limit a batch. Without that filter, `--copy-a
 ./target/release/turnraft copy-project "$PWD" --to claude --only codex:UUID --copy-again --dry-run
 ```
 
-For a project with older copies, use `--improved-only` to create new chats only where a direct copy preserves more native tool pairs or images. It skips fresh chats, changed or unverifiable copies and suspected credentials. Review images separately, as the credential check only scans text. The dry run lists source IDs in `selected`. A write recalculates the selection, so pass `--only` for each ID to limit its scope.
+For a project with older copies, use `--improved-only` to create new chats only where a direct copy preserves more native tool pairs or images. It skips fresh chats, changed or unverifiable copies and suspected credentials. Review images separately, as the credential check only scans text. The dry run lists source IDs in `selected`. To confirm that exact batch, replace `--dry-run` with `--review TOKEN` using the top-level `review.token`. Keep the same CLI version, project, agents and filter options. Without `--review`, a write recalculates the selection.
 
 ```sh
 turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run --json
 ```
+
+If a newly eligible chat enters the selection or a selected source or repeat destination changes before confirmation, the CLI rejects the batch before writing. Each chat is checked again at write time. A later failure leaves completed copies intact. Preview again before retrying.
 
 ### Leave images out of a copy
 

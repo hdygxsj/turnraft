@@ -63,7 +63,11 @@ async function check(browser, en) {
   let writes = 0;
   let lastCopy, third, visual;
   const opened = [];
-  await page.exposeFunction("bridge", (cmd, args) => {
+  let holdReview, signalReview;
+  const pendingReview = new Promise((resolve) => { signalReview = resolve; });
+  const release = new Promise((resolve) => { holdReview = resolve; });
+  let delay = true;
+  await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") {
       opened.push(args.key);
@@ -73,6 +77,21 @@ async function check(browser, en) {
       const plan = cli("copy", args.key, "--to", args.to, "--dry-run");
       assert.equal(args.version, plan.version);
       return plan.review;
+    }
+    if (cmd === "review_project_repeats") {
+      assert.equal(args.project, project);
+      const reviews = Object.fromEntries(args.items.map(({key, version}) => {
+        const plan = cli("copy", key, "--to", args.to, "--dry-run");
+        assert.equal(plan.version, version);
+        return [key, plan.review];
+      }));
+      if (delay) {
+        delay = false;
+        signalReview();
+        await release;
+        throw new Error("Copy record changed");
+      }
+      return reviews;
     }
     if (cmd === "preview_project")
       return cli(
@@ -89,6 +108,8 @@ async function check(browser, en) {
           [key],
         );
         assert.deepEqual(args.repeats, { [key]: "@origin" });
+        const check = cli("copy", key, "--to", "codex", "--dry-run").review;
+        assert.equal(args.items[0].version, "review:" + check.token);
         writes++;
         return cli(
           "copy-project",
@@ -113,8 +134,10 @@ async function check(browser, en) {
       const expected = writes ? [second, third] : [second];
       assert.deepEqual(keys.sort(), expected.sort());
       assert.deepEqual(args.repeats, writes ? { [second]: lastCopy.id } : {});
-      for (const item of args.items)
-        assert.equal(item.version, cli("preview", item.key).version);
+      for (const item of args.items) {
+        const check = cli("copy", item.key, "--to", args.to, "--dry-run");
+        assert.equal(item.version, args.repeats[item.key] ? "review:" + check.review.token : check.version);
+      }
       const results = args.items.flatMap(
         ({ key }) =>
           cli(
@@ -153,12 +176,21 @@ async function check(browser, en) {
   assert.equal(await again.isChecked(), false);
   assert((await button.textContent()).includes("1"));
   await again.check();
+  await Promise.race([
+    pendingReview,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error("Repeat review never started")), 8000,
+    ).unref()),
+  ]);
+  assert(await button.isDisabled());
   assert((await button.textContent()).includes("2"));
   await choose("qoder-cli");
+  holdReview();
   assert(await page.locator("#copy-records").isHidden());
   await choose("claude");
   assert.equal(await again.isChecked(), false);
   assert.equal(await page.locator(".copy-record button").count(), 1);
+  assert.equal(await page.locator(".repeat-notice").count(), 0);
   await button.click();
   await page.locator("#report[open]").waitFor();
   assert.equal(writes, 1);
@@ -175,9 +207,21 @@ async function check(browser, en) {
   assert(await button.isDisabled());
   assert.equal(await page.locator(".copy-record").count(), 2);
   const all = page.locator(".repeat-all input");
+  const raw = fs.readFileSync(old.path, "utf8");
+  fs.writeFileSync(old.path, raw.replace("OK", "private continuation"));
   await all.check();
+  await page.waitForSelector(".repeat-notice[role=status]");
+  assert(!(await page.innerText("#copy-records")).includes("private continuation"));
+  const notice = page.locator(".repeat-notice[role=status]");
+  await notice.scrollIntoViewIfNeeded();
+  assert(await notice.evaluate((n) => n.scrollWidth <= n.clientWidth + 1));
+  if (process.env.BATCH_SCREENSHOTS)
+    await page.screenshot({path: join("target", en ? "repeat-review-en.png" : "repeat-review-zh.png")});
+  assert(await button.isEnabled());
   assert.equal(await page.locator(".copy-record input:checked").count(), 2);
   await all.uncheck();
+  fs.writeFileSync(old.path, raw);
+  assert.equal(await page.locator(".repeat-notice").count(), 0);
   assert(await button.isDisabled());
   const archived = page
     .locator(".copy-record")
@@ -190,6 +234,12 @@ async function check(browser, en) {
   // Remove the destination while the dialog is open. Never preview another
   // session, even when the target agent still has a session in this project.
   fs.unlinkSync(lastCopy.path);
+  await all.check();
+  await page.waitForSelector(".repeat-notice[role=alert]");
+  assert(await button.isDisabled());
+  await all.uncheck();
+  assert.equal(await page.locator(".repeat-notice").count(), 0);
+  assert.equal(writes, 1);
   const before = opened.length;
   await page
     .locator(".copy-record")

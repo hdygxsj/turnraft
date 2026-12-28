@@ -87,21 +87,24 @@ impl Library {
     }
 
     pub fn review_copy(&self, plan: &Preview, to: &str) -> Result<CopyReview> {
+        self.review_in(plan, to, &self.journal.open(false)?, &mut Scan::new(self))
+    }
+
+    pub(crate) fn review_in(
+        &self,
+        plan: &Preview,
+        to: &str,
+        index: &Index,
+        scan: &mut Scan<'_>,
+    ) -> Result<CopyReview> {
         let app = plan
             .targets
             .iter()
             .copied()
             .find(|&name| name == to)
             .context("Destination unavailable")?;
-        let index = self.journal.open(false)?;
-        let route = self.route(plan, self.family(&index, plan)?, to)?;
-        route.review(
-            plan,
-            app,
-            &index,
-            &mut Scan::new(self),
-            index.previous(route)?,
-        )
+        let route = self.route(plan, self.family(index, plan)?, to)?;
+        route.review(plan, app, index, scan, index.previous(route)?)
     }
 }
 

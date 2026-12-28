@@ -556,6 +556,8 @@ claude plugin install review-kit@turnraft-review-kit
 
 如果看到「仅选可多保留内容的 N 条」，点击后会清空其他勾选，只选中从原会话再复制能多保留工具调用或图片的会话。疑似含凭据的会话仍需逐条勾选。核对后点击「创建」才会写入，原会话和旧副本都保留。若核对后旧副本已续聊，该条会停止写入，请重新预览。
 
+勾选「再复制」或返回原 Agent 的会话时，Turnraft 会核对选中的目标记录。若目标已有新消息或编辑，提示会显示在对应行下方。新副本只包含所选来源的历史，不会合并目标端的后续消息。若核对时副本从列表消失，取消勾选该条即可继续处理其他会话，也可关闭确认框并刷新。
+
 ![在隔离样例中勾选一条首次复制和一条再复制的会话](copy-again.png)
 
 - 「查看副本」定位到上次记录的会话。在 Turnraft 内归档的会话可以点「查看归档」。批量完成后，可以直接从每条成功结果打开对应副本。
@@ -566,7 +568,7 @@ claude plugin install review-kit@turnraft-review-kit
 
 从 0.64 起，写入后会根据回读结果，在复制记录中为含原生工具对或图片的副本保存一个摘要。摘要关联来源版本、目标、目标会话 ID 和这两项数量，不包含正文或图片。项目预览发现两项数量都相同时，仍会检查目标是否列出，但可省去读取整份副本的开销。旧记录缺少摘要时照常核对，预览不会改写记录。单条复制仍会打开副本核实内容变化。
 
-命令行用 `--only` 指定完整来源标识，可重复传入。若任一标识不属于选定项目和来源，整批取消。加上 `--copy-again` 可重做选中的版本，省略 `--only` 则会对项目筛选范围内所有符合条件的会话生效。确认无误后移除 `--dry-run` 写入。
+命令行用 `--only` 指定完整来源标识，可重复传入。若任一标识不属于选定项目和来源，整批取消。加上 `--copy-again` 可重做选中的版本，省略 `--only` 则会对项目筛选范围内所有符合条件的会话生效。预演不会创建副本。
 
 ```sh
 turnraft copy-project "$PWD" --from codex --to claude --dry-run --json
@@ -574,7 +576,20 @@ turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run 
 turnraft copy-project "$PWD" --to claude --only codex:UUID --copy-again --dry-run
 ```
 
-命令行的 `--improved-only` 对应桌面端的「仅选可多保留内容的 N 条」。它只为可核实且内容未变的旧副本另建会话，跳过首次复制、已续聊、未列出、无法验证和命中凭据检查的会话。该选项可与 `--only` 组合，不能与 `--copy-again`、`--exclude-all-images` 或 `--hide-sensitive` 同用。图片内容不参与凭据检查，请先核对截图。去掉 `--dry-run` 后会重新筛选，若只想处理刚才看到的几条，请用 `--only` 限定范围。
+命令行的 `--improved-only` 对应桌面端的「仅选可多保留内容的 N 条」。它只为可核实且内容未变的旧副本另建会话，跳过首次复制、已续聊、未列出、无法验证和命中凭据检查的会话。该选项可与 `--only` 组合，不能与 `--copy-again`、`--exclude-all-images` 或 `--hide-sensitive` 同用。图片内容不参与凭据检查，请先核对截图。直接去掉 `--dry-run` 会按执行时的状态重新筛选。
+
+#### 确认预演过的批次
+
+先看预演中的 `selected`、疑似凭据和图片统计。保留项目、Agent、`--only` 范围和筛选选项，把 `--dry-run` 换成 `--review TOKEN`。将 `TOKEN` 替换成该次预演 JSON 最外层的 `review.token`。普通文本预演也会在最后打印确认参数。
+
+```sh
+turnraft copy-project "$PWD" --from codex --to claude --skip-sensitive --dry-run --json
+turnraft copy-project "$PWD" --from codex --to claude --skip-sensitive --review TOKEN
+```
+
+确认值与当前 Turnraft 版本、参数和拟写入的会话相关。调整 `--only` 参数的顺序不影响确认。新增符合条件的会话、选中来源发生变化、再复制的目标有新消息或切换存储目录，都会让旧确认失效。执行前检查不通过时整批不写入。未选中且仍会跳过的会话发生变化，不影响其他条目。
+
+开始写入后仍会逐条复核。期间发生变化或写入失败的会话会单独报告，已创建的副本会保留。重试前重新预演并核对 `selected`，特别是使用 `--copy-again` 时。
 
 预演 JSON 的 `selected` 列出这次将复制的来源标识，`ready` 是对应条数。`items[].copies` 按目标列出上次记录的 ID，`items[].listed` 表示预演时能否在目标项目列表找到该 ID。`previous` 将被跳过的来源标识映射到上次记录的目标 ID，`skipped` 另列不可复制项。全部已有记录时重复执行默认成功返回，不创建副本。
 

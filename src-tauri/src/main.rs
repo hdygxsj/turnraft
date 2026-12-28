@@ -118,6 +118,20 @@ async fn preview_project(project: PathBuf, keys: Vec<String>) -> Result<Vec<Proj
 }
 
 #[tauri::command]
+async fn review_project_repeats(
+    project: PathBuf,
+    to: String,
+    items: Vec<Selection>,
+) -> Result<std::collections::BTreeMap<String, turnraft::CopyReview>, String> {
+    work(move || {
+        Library::local()
+            .and_then(|lib| lib.review_project_repeats(&project, &to, &items))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn migrate_project(
     project: PathBuf,
     to: String,
@@ -296,6 +310,7 @@ fn main() {
             copy_review,
             migrate,
             preview_project,
+            review_project_repeats,
             migrate_project,
             usage,
             profiles,

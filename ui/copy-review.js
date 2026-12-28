@@ -238,6 +238,84 @@ function singleCopyReview(row, plan, refresh) {
   return { choose, token: () => token, hiding: () => hiding };
 }
 
+// A project may have many destinations. Open previous transcripts only
+// for rows selected for a repeat. Keep reviews local to this picker choice.
+function projectRepeatReview(project, to, task, choices) {
+  const modal = $("confirm");
+  const records = $("copy-records");
+  const write = $("write");
+  const checks = new Map();
+  const repeat = (p) => p.copies[to] || Object.hasOwn(p.originals, to);
+  const reviewed = (p) => p.filterReview || p.improvements?.[to] || checks.get(p.key);
+  let generation = 0;
+  function version(p) {
+    if (p.filterToken) return p.filterToken;
+    if (!repeat(p)) return p.version;
+    const token = reviewed(p)?.token;
+    return token && "review:" + token;
+  }
+  async function check(ready) {
+    const request = ++generation;
+    const current = () => modal.open && modal.copyRequest === task && request === generation;
+    const rows = ready.filter(repeat);
+    const selected = new Set(rows.map((p) => p.key));
+    for (const key of checks.keys()) if (!selected.has(key)) checks.delete(key);
+    records.querySelectorAll(".repeat-notice").forEach((note) => note.remove());
+    if (!rows.length) return;
+    const pending = rows.filter((p) => !reviewed(p));
+    const label = write.textContent;
+    if (pending.length) {
+      write.disabled = true;
+      write.textContent = txt("正在核对 " + ready.length + " 条…", "Checking " + ready.length + "…");
+      try {
+        const response = await invoke("review_project_repeats", {
+          project,
+          to,
+          items: pending.map(({ key, version }) => ({ key, version })),
+        });
+        if (!current()) return;
+        for (const p of pending) {
+          const review = response?.[p.key];
+          const previous = !!p.copies[to];
+          const row = previous ? review?.previous : review?.original;
+          const id = previous ? p.copies[to] : p.originals[to];
+          if (!review?.token || !row || row.id !== id ||
+              (!previous && review.previous) ||
+              (row.status !== "not_listed") !== p.listed[to]) {
+            throw new Error("Copy record changed");
+          }
+          checks.set(p.key, review);
+        }
+      } catch (error) {
+        if (!current()) return;
+        write.textContent = label;
+        const note = el("div", "repeat-notice problem", copyReviewError(error));
+        note.setAttribute("role", "alert");
+        records.prepend(note);
+        note.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      write.textContent = label;
+      write.disabled = false;
+    }
+    for (const p of rows) {
+      const review = reviewed(p);
+      const related = review.previous || review.original;
+      const warning = {
+        changed: txt("目标会话有更新。新副本只包含来源内容。", "The destination changed. Only the source history will be copied."),
+        unverified: txt("无法核实目标版本，请先查看已有会话。", "Version unverified. Check the existing chat first."),
+      }[related?.status];
+      if (!warning) continue;
+      const note = el("div", "repeat-notice", warning);
+      note.setAttribute("role", "status");
+      const line = choices.get(p.key).input.closest(".copy-record");
+      line.after(note);
+      line.closest("details").open = true;
+    }
+  }
+  return { check, version };
+}
+
 function copyReviewError(error) {
   const raw = String(error);
   if (

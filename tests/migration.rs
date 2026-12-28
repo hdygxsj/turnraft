@@ -1848,7 +1848,7 @@ fn improved_only_selects_verified_gains_once_without_copying_fresh_or_flagged_ch
         assert_eq!(conflict.status.code(), Some(2));
     }
 
-    let written = run(&[]);
+    let written = run(&["--review", preview["review"]["token"].as_str().unwrap()]);
     let rows = written["results"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["key"], eligible);
@@ -1862,4 +1862,187 @@ fn improved_only_selects_verified_gains_once_without_copying_fresh_or_flagged_ch
         batch_result(batch_command(&s).arg("--dry-run"))["selected"],
         json!([fresh])
     );
+}
+
+fn project_token(s: &Store, flags: &[&str]) -> String {
+    let plan = batch_result(batch_command(s).args(flags).arg("--dry-run"));
+    plan["review"]["token"].as_str().unwrap().to_string()
+}
+
+fn reject_project(s: &Store, flags: &[&str], token: &str) {
+    let result = batch_command(s)
+        .args(flags)
+        .args(["--review", token])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Project preview expired"));
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn project_review_binds_membership_scope_options_and_versions_before_any_writes() {
+    let s = Store::new();
+    let (a, path) = s.sample();
+    let one = project_token(&s, &[]);
+    let (b, _) = s.sample();
+    reject_project(&s, &[], &one);
+    let two = project_token(&s, &[]);
+    for option in [
+        "--hide-sensitive",
+        "--exclude-all-images",
+        "--skip-sensitive",
+        "--copy-again",
+        "--improved-only",
+    ] {
+        reject_project(&s, &[option], &two);
+    }
+    let scoped = ["--only", &a, "--only", &b];
+    reject_project(&s, &scoped, &two);
+    let token = project_token(&s, &scoped);
+    assert_eq!(token, project_token(&s, &["--only", &b, "--only", &a]));
+    let before = fs::read(&path).unwrap();
+    fs::write(&path, [before.clone(), b"\n".to_vec()].concat()).unwrap();
+    reject_project(&s, &scoped, &token);
+    fs::write(&path, before).unwrap();
+    let other = s.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let redirected = batch_command(&s)
+        .env("CLAUDE_CONFIG_DIR", &other)
+        .args(["--review", &two])
+        .output()
+        .unwrap();
+    assert!(!redirected.status.success());
+    assert!(!other.join("projects").exists());
+    assert!(!s.root.path().join(".turnraft").exists());
+    assert!(!s.claude.join("projects").exists());
+    let (c, _) = s.sample();
+    let result = batch_result(batch_command(&s).args(scoped).args(["--review", &token]));
+    assert_eq!(result["results"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        batch_result(batch_command(&s).arg("--dry-run"))["selected"],
+        json!([c])
+    );
+    reject_project(&s, &scoped, &token);
+    assert_eq!(s.lib.list_for(Some("claude")).sessions.len(), 2);
+}
+
+#[test]
+fn reviewed_repeats_track_destination_edits_before_and_after_selection() {
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let old = batch_result(&mut batch_command(&s));
+    let file = PathBuf::from(old["results"][0]["receipt"]["path"].as_str().unwrap());
+    let original = fs::read_to_string(&file).unwrap();
+    let (fresh, _) = s.sample();
+    let flags = ["--copy-again"];
+    let token = project_token(&s, &flags);
+    let first = original.replace("second", "first edit");
+    assert_ne!(first, original);
+    fs::write(&file, &first).unwrap();
+    reject_project(&s, &flags, &token);
+    let changed = project_token(&s, &flags);
+    let later = first.replace("first edit", "later edit");
+    fs::write(&file, &later).unwrap();
+    reject_project(&s, &flags, &changed);
+    assert_eq!(
+        batch_result(batch_command(&s).arg("--dry-run"))["selected"],
+        json!([fresh])
+    );
+    let reviewed = project_token(&s, &flags);
+    let written = batch_result(batch_command(&s).args(flags).args(["--review", &reviewed]));
+    assert_eq!(written["results"].as_array().unwrap().len(), 2);
+    assert!(written["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["key"] == key));
+    assert_eq!(fs::read_to_string(file).unwrap(), later);
+}
+
+#[test]
+fn desktop_repeat_review_rechecks_the_exact_older_copy() {
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let plan = s.lib.preview(&key).unwrap();
+    let old = s.lib.migrate(&key, "claude", &plan.version).unwrap();
+    let mut items = [turnraft::Selection {
+        key: key.clone(),
+        version: plan.version,
+    }];
+    let project = s.root.path();
+    let reviews = s
+        .lib
+        .review_project_repeats(project, "claude", &items)
+        .unwrap();
+    assert_eq!(reviews[&key].previous.as_ref().unwrap().status, "unchanged");
+    let repeats = std::collections::HashMap::from([(key.clone(), old.id)]);
+    let text = fs::read_to_string(&old.path)
+        .unwrap()
+        .replace("second", "new private reply");
+    fs::write(&old.path, &text).unwrap();
+    let updated = s
+        .lib
+        .review_project_repeats(project, "claude", &items)
+        .unwrap();
+    assert_eq!(updated[&key].previous.as_ref().unwrap().status, "changed");
+    assert!(!serde_json::to_string(&updated)
+        .unwrap()
+        .contains("new private reply"));
+    items[0].version = format!("review:{}", reviews[&key].token);
+    let stale = s
+        .lib
+        .copy_reviewed_project(project, "claude", &items, &repeats)
+        .unwrap();
+    assert!(stale[0].error.as_deref().unwrap().contains("expired"));
+    items[0].version = format!("review:{}", updated[&key].token);
+    let result = s
+        .lib
+        .copy_reviewed_project(project, "claude", &items, &repeats)
+        .unwrap();
+    assert!(result[0].receipt.is_some());
+    assert_eq!(fs::read_to_string(old.path).unwrap(), text);
+}
+
+#[test]
+fn project_review_preserves_filters_and_ignores_changes_outside_the_write_set() {
+    for flag in [
+        "--hide-sensitive",
+        "--skip-sensitive",
+        "--exclude-all-images",
+    ] {
+        let s = Store::new();
+        screenshots(&s);
+        let (risky, path) = s.add(
+            "codex",
+            vec![
+                s.meta(),
+                item("user", "API_KEY=private-marker-87"),
+                item("assistant", "public reply"),
+            ],
+        );
+        let token = project_token(&s, &[flag]);
+        reject_project(&s, &[], &token);
+        if flag == "--skip-sensitive" {
+            let updated = fs::read_to_string(&path)
+                .unwrap()
+                .replace("public reply", "another reply");
+            fs::write(path, updated).unwrap();
+        }
+        let written = batch_result(batch_command(&s).args([flag, "--review", &token]));
+        let rows = written["results"].as_array().unwrap();
+        assert_eq!(rows.len(), if flag == "--skip-sensitive" { 1 } else { 2 });
+        for row in rows {
+            let receipt = &row["receipt"];
+            let text = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+            if flag == "--exclude-all-images" {
+                assert!(!text.contains("base64"));
+            } else {
+                assert!(!text.contains("private-marker-87"));
+            }
+            if row["key"] == risky && flag == "--hide-sensitive" {
+                assert_eq!(receipt["preservation"]["hidden_records"], 1);
+            }
+        }
+    }
 }

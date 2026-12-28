@@ -1,0 +1,388 @@
+//! Project copies can run immediately or confirm a previously reviewed write set.
+use super::{describe, describe_gain, messages, skipped_records};
+use anyhow::{ensure, Context, Result};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use turnraft::{Library, ProjectFilter, ProjectItem, Selection};
+
+#[derive(clap::Args, serde::Serialize)]
+pub struct ProjectArgs {
+    project: std::path::PathBuf,
+    /// Source agent. Omit to consider all agents in this project.
+    #[arg(long)]
+    from: Option<String>,
+    /// Restrict to an exact source session key. Repeat for multiple sessions.
+    #[arg(long)]
+    only: Vec<String>,
+    /// Create new copies even for versions with existing local copy records
+    #[arg(long)]
+    copy_again: bool,
+    /// Only recopy unchanged copies that can retain more tools or images. Skip possible credentials.
+    #[arg(long, conflicts_with_all = ["copy_again", "exclude_all_images", "hide_sensitive"])]
+    improved_only: bool,
+    /// Leave every embedded user and tool image out of every copy
+    #[arg(long)]
+    exclude_all_images: bool,
+    /// Skip entire sessions containing possible credentials
+    #[arg(long)]
+    skip_sensitive: bool,
+    /// Withhold matching records, linked tools and all images in flagged chats
+    #[arg(long, conflicts_with_all=["skip_sensitive","exclude_all_images"])]
+    hide_sensitive: bool,
+    #[arg(long)]
+    to: String,
+    #[arg(long)]
+    #[serde(skip)]
+    dry_run: bool,
+    /// Confirm the exact selection and options from --dry-run --json
+    #[arg(long, conflicts_with = "dry_run")]
+    #[serde(skip)]
+    review: Option<String>,
+}
+
+#[derive(Default)]
+struct Batch<'a> {
+    ready: Vec<Selection>,
+    hidden: HashSet<String>,
+    exclusions: HashMap<String, Vec<usize>>,
+    repeats: HashMap<String, String>,
+    skipped: Vec<&'a String>,
+    sensitive: Vec<&'a String>,
+    previous: BTreeMap<String, String>,
+    originals: BTreeMap<&'a String, &'a Option<String>>,
+    duplicates: BTreeMap<&'a String, &'a String>,
+}
+
+impl ProjectArgs {
+    // Bind options even if a filter happens to select the same rows today.
+    // The UI ordering and directory mtimes are not part of the approval.
+    fn token(&self, selected: &[Selection]) -> Result<String> {
+        let rows: BTreeMap<_, _> = selected.iter().map(|s| (&s.key, &s.version)).collect();
+        let input = ("project-v1", env!("CARGO_PKG_VERSION"), self, rows);
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
+    }
+
+    fn plan(&self, lib: &Library) -> Result<Vec<ProjectItem>> {
+        let Self {
+            project,
+            from,
+            only,
+            to,
+            ..
+        } = self;
+        let subset: HashSet<_> = only.iter().collect();
+        ensure!(subset.len() == only.len(), "Duplicate session in --only");
+        let keys = lib
+            .list_for(from.as_deref())
+            .sessions
+            .into_iter()
+            .filter(|r| r.project == *project)
+            .map(|r| r.key)
+            .filter(|k| subset.is_empty() || subset.contains(k))
+            .collect::<Vec<_>>();
+        ensure!(
+            subset.is_empty() || keys.len() == subset.len(),
+            "One or more --only sessions are outside the selected project or source agent"
+        );
+        let filter = if self.hide_sensitive {
+            ProjectFilter::HideSensitive
+        } else if self.exclude_all_images {
+            ProjectFilter::WithoutImages
+        } else {
+            ProjectFilter::Full
+        };
+
+        lib.preview_project_for(
+            project,
+            &keys,
+            to,
+            filter,
+            self.copy_again && (self.dry_run || self.review.is_some()),
+        )
+    }
+
+    fn select<'a>(&self, plan: &'a [ProjectItem]) -> Result<Batch<'a>> {
+        let Self {
+            ref to,
+            copy_again,
+            improved_only,
+            hide_sensitive,
+            ..
+        } = *self;
+        let confirming = self.dry_run || self.review.is_some();
+        let skip_sensitive = self.skip_sensitive || improved_only;
+        let mut batch = Batch::default();
+        let Batch {
+            ready,
+            hidden,
+            exclusions,
+            repeats,
+            skipped,
+            sensitive,
+            previous,
+            originals,
+            duplicates,
+        } = &mut batch;
+        for item in plan {
+            let include_repeat =
+                copy_again || (improved_only && item.improvements.contains_key(to.as_str()));
+            if let Some(winner) = item.duplicates.get(to.as_str()) {
+                duplicates.insert(&item.key, winner);
+            } else if let Some(id) = item.originals.get(to.as_str()).filter(|_| !copy_again) {
+                originals.insert(&item.key, id);
+            } else if let Some(id) = item.copies.get(to.as_str()).filter(|_| !include_repeat) {
+                previous.insert(item.key.clone(), id.clone());
+            } else if improved_only && !include_repeat {
+                skipped.push(&item.key);
+            } else if item.targets.contains(&to.as_str())
+                && skip_sensitive
+                && item.privacy.records > 0
+            {
+                sensitive.push(&item.key);
+            } else if item.targets.contains(&to.as_str()) {
+                if let Some(id) = item.copies.get(to.as_str()) {
+                    repeats.insert(item.key.clone(), id.clone());
+                } else if item.originals.contains_key(to.as_str()) {
+                    repeats.insert(item.key.clone(), "@origin".into());
+                }
+                ready.push(Selection {
+                    key: item.key.clone(),
+                    version: if let Some(token) = &item.filter_token {
+                        if hide_sensitive {
+                            hidden.insert(item.key.clone());
+                        } else {
+                            let count = item.preservation[to.as_str()].excluded_images;
+                            exclusions.insert(item.key.clone(), (1..=count).collect());
+                        }
+                        token.clone()
+                    } else if confirming {
+                        let token = item
+                            .review_token
+                            .as_ref()
+                            .context("Missing destination review")?;
+                        format!("review:{token}")
+                    } else if let Some(check) = item.improvements.get(to.as_str()) {
+                        format!("review:{}", check.token)
+                    } else {
+                        item.version.clone()
+                    },
+                });
+            } else {
+                skipped.push(&item.key);
+            }
+        }
+        Ok(batch)
+    }
+
+    fn print_plan(&self, plan: &[ProjectItem], batch: &Batch<'_>) {
+        let Batch {
+            ready,
+            duplicates,
+            originals,
+            previous,
+            ..
+        } = batch;
+        let to = &self.to;
+        let improved_only = self.improved_only;
+        let skip_sensitive = self.skip_sensitive || improved_only;
+        for item in plan {
+            if let Some(winner) = duplicates.get(&item.key) {
+                println!(
+                    "{}  same source version as {}",
+                    item.key.escape_debug(),
+                    winner.escape_debug()
+                );
+                continue;
+            }
+            if let Some(id) = originals.get(&item.key) {
+                println!(
+                    "{}  unchanged copy from {}  {}",
+                    item.key.escape_debug(),
+                    to.escape_debug(),
+                    id.as_deref()
+                        .unwrap_or("(original not listed)")
+                        .escape_debug()
+                );
+                continue;
+            }
+            if let Some(id) = previous.get(&item.key) {
+                println!(
+                    "{}  previous copy record  {}:{}{}",
+                    item.key.escape_debug(),
+                    to.escape_debug(),
+                    id.escape_debug(),
+                    if item.listed.get(to.as_str()) == Some(&true) {
+                        ""
+                    } else {
+                        " (not listed in target project)"
+                    }
+                );
+                if let Some(check) = item.improvements.get(to.as_str()) {
+                    describe_gain(check);
+                }
+                continue;
+            }
+            if item.privacy.records > 0 {
+                println!(
+                    "  Possible credentials in {} records.",
+                    item.privacy.records
+                );
+            }
+            let status = if improved_only
+                && item.targets.contains(&to.as_str())
+                && !item.improvements.contains_key(to.as_str())
+            {
+                "skipped (no verified improvement)"
+            } else if skip_sensitive
+                && item.privacy.records > 0
+                && item.targets.contains(&to.as_str())
+            {
+                "skipped (possible credentials)"
+            } else if item.targets.contains(&to.as_str()) {
+                "ready"
+            } else {
+                item.issue.as_deref().unwrap_or("skipped")
+            };
+            println!(
+                "{}  {}  {}",
+                item.key.escape_debug(),
+                messages(item.count),
+                status.escape_debug(),
+            );
+            if improved_only {
+                if let Some(check) = item.improvements.get(to.as_str()) {
+                    describe_gain(check);
+                }
+            }
+            if let Some(note) = skipped_records(&item.skipped) {
+                println!("  {note}");
+            }
+            if let Some(report) = item.preservation.get(to.as_str()) {
+                let details = describe(report);
+                if !details.is_empty() {
+                    println!("  {details}");
+                }
+            }
+        }
+        println!(
+            "{} eligible, {} skipped",
+            ready.len(),
+            plan.len() - ready.len()
+        );
+        if !improved_only && (!previous.is_empty() || !originals.is_empty()) {
+            println!(
+                "{} with previous copies or originals. Use --copy-again to include them.",
+                previous.len() + originals.len()
+            );
+        }
+    }
+
+    pub fn run(mut self, lib: &Library, json: bool) -> Result<()> {
+        self.only.sort();
+        let plan = self.plan(lib)?;
+        let batch = self.select(&plan)?;
+        let token = if self.dry_run || self.review.is_some() {
+            let current = self.token(&batch.ready)?;
+            ensure!(
+                self.review.as_ref().is_none_or(|expected| expected == &current),
+                "Project preview expired. Check the selection, options and destinations with --dry-run again. No copies were created."
+            );
+            Some(current)
+        } else {
+            None
+        };
+        if !json {
+            self.print_plan(&plan, &batch);
+        }
+        let Self {
+            ref project,
+            ref to,
+            dry_run,
+            improved_only,
+            ..
+        } = self;
+        let Batch {
+            ready,
+            hidden,
+            exclusions,
+            repeats,
+            skipped,
+            sensitive,
+            mut previous,
+            originals,
+            duplicates,
+        } = batch;
+        if dry_run {
+            let token = token.context("Missing project review")?;
+            if json {
+                let selected: Vec<_> = ready.iter().map(|s| &s.key).collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "project":project, "to":to, "items":plan, "ready":ready.len(),
+                        "selected":selected, "skipped":skipped, "sensitive":sensitive,
+                        "previous":previous, "originals":originals, "duplicates":duplicates,
+                        "review":{"token":token}
+                    })
+                );
+            } else {
+                println!("Confirm this selection with --review {token}");
+            }
+            return Ok(());
+        }
+        ensure!(
+            !ready.is_empty()
+                || !previous.is_empty()
+                || !originals.is_empty()
+                || !sensitive.is_empty()
+                || (improved_only && plan.iter().any(|item| item.targets.contains(&to.as_str()))),
+            "No eligible sessions for this project and destination"
+        );
+        let mut results = if ready.is_empty() {
+            vec![]
+        } else {
+            lib.copy_project_filtered(project, to, &ready, &repeats, &exclusions, &hidden)?
+        };
+        results.retain(|r| {
+            if let Some(id) = &r.previous {
+                if !json {
+                    println!(
+                        "{}  previous copy record  {}:{}",
+                        r.key.escape_debug(),
+                        to.escape_debug(),
+                        id.escape_debug()
+                    );
+                }
+                previous.insert(r.key.clone(), id.clone());
+                return false;
+            }
+            true
+        });
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"results":results,"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates})
+            );
+        } else {
+            for r in &results {
+                if let Some(receipt) = &r.receipt {
+                    println!(
+                        "{} -> {}:{} ({})",
+                        r.key.escape_debug(),
+                        receipt.app,
+                        receipt.id,
+                        messages(receipt.count)
+                    );
+                }
+                if let Some(error) = &r.error {
+                    eprintln!("Failed {}  {}", r.key.escape_debug(), error.escape_debug());
+                }
+            }
+        }
+        ensure!(
+            results.iter().all(|r| r.error.is_none()),
+            "Some sessions failed. Check results before retrying."
+        );
+        Ok(())
+    }
+}

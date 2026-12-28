@@ -1485,6 +1485,13 @@ code {
 .copy-gain {
   margin: 3px 0 6px;
 }
+.repeat-notice {
+  color: var(--hint);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 6px;
+}
+.copy-record + .repeat-notice,
 .copy-record + .copy-gain {
   margin: 0 0 6px 24px;
 }

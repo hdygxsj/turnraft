@@ -17,7 +17,7 @@ mod scan;
 use scan::Scan;
 mod stores;
 pub mod teams;
-pub use project::{Outcome, ProjectItem, Selection};
+pub use project::{Outcome, ProjectFilter, ProjectItem, Selection};
 use stores::STORES;
 
 use adapters::{adapter, Adapter, ADAPTERS};

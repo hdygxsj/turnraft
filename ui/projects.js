@@ -382,6 +382,7 @@ async function reviewProject() {
   const eligible = (to) =>
     plans.filter((p) => p.targets.includes(to) && selected.has(p.key));
   const initial = plans;
+  let repeatsReview;
   let hiding = false;
   const edits = imageEdits((to) => choose(to, true));
   async function choose(to, editing = false) {
@@ -420,6 +421,7 @@ async function reviewProject() {
         revised.push({
           ...p,
           filterToken: review.token,
+          filterReview: review,
           improvements: {},
           hideSensitive,
           count: review.count ?? p.count,
@@ -442,6 +444,7 @@ async function reviewProject() {
       }
     }
     plans = revised;
+    repeatsReview = projectRepeatReview(project, to, task, imageChoices);
     selected.clear();
     imageChoices.clear();
     const options = plans.filter(
@@ -589,14 +592,19 @@ async function reviewProject() {
           .filter(Boolean)
           .join("\n")
       : t("copies");
-    if (to) addImageReview($("losses"), ready.filter((p) => !p.hideSensitive), to, {batch: imageChoices, edits});
+    if (to) {
+      addImageReview($("losses"), ready.filter((p) => !p.hideSensitive), to, {batch: imageChoices, edits});
+      repeatsReview.check(ready);
+    }
   }
   destinationPicker(targets, choose, async (to) => {
     const ready = eligible(to);
-    const items = ready.map(({ key, version, filterToken, improvements }) => {
-      const check = improvements?.[to];
-      return { key, version: filterToken || (check ? "review:" + check.token : version) };
-    });
+    const items = ready.map((p) => ({
+      key: p.key,
+      version: repeatsReview.version(p),
+    }));
+    if (items.some((item) => !item.version))
+      return projectError(copyReviewError("Copy preview expired"));
     const excludedImages = Object.fromEntries(ready.filter((p) => p.filterToken && !p.hideSensitive)
       .map((p) => [p.key, edits.numbers(p.key)]));
     const selectedPlans = new Map(ready.map((p) => [p.key, p]));
@@ -647,7 +655,7 @@ async function reviewProject() {
           line.append(
             el("strong", "", copyItemTitle(row, selectedPlans.get(r.key))),
             r.error
-              ? el("code", "", r.error)
+              ? el("code", "", copyReviewError(r.error))
               : el(
                   "span",
                   "",
