@@ -12,6 +12,7 @@
     <script defer src="project-progress.js"></script>
     <script defer src="project-pending.js"></script>
     <script defer src="pending-list.js"></script>
+    <script defer src="batch-filters.js"></script>
     <script defer src="projects.js"></script>
     <script defer src="copy-review.js"></script>
     <script defer src="copy-check.js"></script>
@@ -181,24 +182,37 @@
               <h1 id="project-name"></h1>
             </div>
           </div>
-          <div id="distribution"></div>
           <button id="exit-batch" class="secondary" data-t="exitBatch"></button>
         </header>
+        <div id="batch-filters">
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="7" />
+              <path d="m16 16 5 5" />
+            </svg>
+            <input id="batch-search" type="search" autocomplete="off" />
+          </label>
+          <div id="distribution"></div>
+          <button id="only-matches" hidden></button>
+        </div>
+        <button id="back-filters" hidden></button>
         <div class="project-tools">
           <label
             ><input type="checkbox" id="check-all" /><span
               data-t="selectAll"
             ></span
           ></label>
-          <span id="project-total"></span>
+          <span id="project-total" aria-live="polite"></span>
           <button type="button" id="verify-project" class="verify-copies" aria-haspopup="dialog" hidden></button>
           <button type="button" id="check-project" class="check-codex" aria-haspopup="dialog" hidden></button>
         </div>
         <div id="pending-copies"></div>
+        <div id="batch-empty" hidden></div>
         <div id="project-items"></div>
         <footer class="project-actions">
           <div>
-            <strong id="selection"></strong>
+            <button id="selection" aria-pressed="false"></button>
+            <small id="outside-selection" aria-live="polite" hidden></small>
           </div>
           <button id="archive-selection" class="secondary"></button>
           <button

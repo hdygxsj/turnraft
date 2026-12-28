@@ -70,6 +70,8 @@ Remove `--dry-run` to create a separate session. The source is preserved. Calls 
 | TRAE | `trae` | Cached messages | No |
 | Cursor | `cursor` | Local transcripts | No |
 
+In [Batch copy](docs/batch-filters-en.png), press `Cmd F` or `Ctrl F` to filter the current project. Choose **Select only matches** to start a selection. Change the query or source agent and use **Select matches** to add another group. Shift-click to select a range. Click the selected count to review all checked sessions, including those outside the current results. The sidebar search starts a new selection.
+
 If [Source scan issues](docs/project-scan-en.png) appears before a project copy, review the affected sources. Counts include other projects because skipped entries may lack project information. You can still copy the selected sessions. To include recovered chats, cancel, rescan and select them. The `copy-project` JSON preview and results include `issues` and `unreadable` for all scanned sources, or only the agent specified with `--from`.
 
 Project copies skip recorded versions by default, including sessions previously copied individually. The source ID, its version, the project and both storage locations determine a match. Records start with version 0.34. For a single session, the desktop lets you open the original or the previous copy before creating another one. A changed destination stays intact. Select the checkbox to create a new, independent chat.

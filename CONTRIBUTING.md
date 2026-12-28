@@ -144,6 +144,7 @@ node scripts/check_export.cjs target/release/turnraft
 node scripts/check_codex_list.cjs target/release/turnraft
 node scripts/check_codex_batch.cjs target/release/turnraft
 node scripts/check_batch.cjs target/release/turnraft
+node scripts/check_project_filters.cjs
 node scripts/check_project_stop.cjs target/release/turnraft
 node scripts/check_pending.cjs
 node scripts/check_profiles.cjs target/release/turnraft

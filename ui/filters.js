@@ -47,6 +47,23 @@ const sessionFilters = (() => {
   }
   const pinnedFirst = (a, b) => Number(!!b.pinned) - Number(!!a.pinned);
 
+  // Range endpoints are session keys in the current visible order. A missing
+  // anchor after a filter change must never extend a click to another row.
+  function checkRange(keys, rows, checked, end, anchor) {
+    let start = 0, stop = rows.length - 1;
+    if (end !== undefined) {
+      const index = rows.findIndex((row) => row.key === end);
+      if (index < 0) return;
+      const from = rows.findIndex((row) => row.key === anchor);
+      start = from < 0 ? index : Math.min(index, from);
+      stop = Math.max(index, from);
+    }
+    for (let i = start; i <= stop; i++) {
+      if (checked) keys.add(rows[i].key);
+      else keys.delete(rows[i].key);
+    }
+  }
+
   function update(metadata, keys, field, value) {
     const next = new Map(metadata);
     for (const key of keys) {
@@ -58,6 +75,6 @@ const sessionFilters = (() => {
     }
     return next;
   }
-  return { scoped, matches, projects, library, pinnedFirst, update };
+  return { scoped, matches, projects, library, pinnedFirst, update, checkRange };
 })();
 if (typeof module !== "undefined") module.exports = sessionFilters;

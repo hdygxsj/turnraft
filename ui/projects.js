@@ -42,19 +42,8 @@ function initProjects() {
       currentMatches.find((r) => r.key === lastPreview) || currentMatches[0];
     if (row) openSession(row);
   };
-  $("check-all").onchange = () => {
-    checkedKeys = new Set(
-      $("check-all").checked ? projectRows.map((r) => r.key) : [],
-    );
-    syncSelection();
-  };
+  batchFilters.init();
   $("move-project").onclick = () => reviewProject();
-  $("archive-selection").onclick = () => {
-    const keys = projectRows
-      .filter((r) => checkedKeys.has(r.key))
-      .map((r) => r.key);
-    if (keys.length) manageItems(keys, "archived", !state.archived);
-  };
 }
 let lastPreview = null;
 function openSession(row, verified = null) {
@@ -82,8 +71,10 @@ function openBatch(path) {
     (scope === selectionScope ? all.filter((r) => checkedKeys.has(r.key)) : currentMatches)
       .map((r) => r.key),
   );
+  const keep = scope === selectionScope;
+  if (!keep) batchFilters.reset($("search").value);
   selectionScope = scope;
-  showProject(path, all, path === activeProject);
+  showProject(path, all, keep);
 }
 function sessionCount(n) {
   return !zh && n === 1 ? "1 session" : n + t("total");
@@ -250,17 +241,6 @@ function showProject(path, rows, keep = false) {
   $("project-icon").replaceChildren(icon("folder"));
   $("project-name").textContent = basename(path);
   $("project-name").title = path || t("missing_project");
-  $("project-total").textContent = sessionCount(rows.length);
-  const distribution = $("distribution");
-  distribution.replaceChildren();
-  const counts = new Map();
-  for (const row of rows) counts.set(row.app, (counts.get(row.app) || 0) + 1);
-  for (const [app, count] of counts) {
-    const b = badge(app);
-    b.append(el("small", "", count));
-    distribution.append(b);
-  }
-
   const list = $("project-items");
   const scroll = keep ? list.scrollTop : 0;
   list.replaceChildren();
@@ -273,11 +253,7 @@ function showProject(path, rows, keep = false) {
       "aria-label",
       t("include") + " · " + (row.title || t("untitled")),
     );
-    check.onchange = () => {
-      if (check.checked) checkedKeys.add(row.key);
-      else checkedKeys.delete(row.key);
-      syncSelection();
-    };
+    check.onclick = (e) => batchFilters.change(check, e.shiftKey);
     const open = el("button");
     open.title = row.title;
     const info = el("span", "session-info");
@@ -296,20 +272,16 @@ function showProject(path, rows, keep = false) {
     line.append(check, open);
     list.append(line);
   }
+  batchFilters.mount();
   list.scrollTop = scroll;
   showPendingCopies(path, rows);
-  syncSelection();
 }
 function syncSelection() {
   const n = checkedKeys.size,
     total = projectRows.length;
-  $("check-all").checked = n === total;
-  $("check-all").indeterminate = n > 0 && n < total;
+  batchFilters.sync();
   for (const input of $("project-items").querySelectorAll("input"))
     input.checked = checkedKeys.has(input.value);
-  $("selection").textContent = zh
-    ? `已选 ${n} / ${total} 条会话`
-    : `${n} of ${sessionCount(total)} selected`;
   bindCopyChecks($("verify-project"), projectRows.filter((r) => checkedKeys.has(r.key)));
   const selectedCodex = projectRows.filter(
     (r) => r.app === "codex" && checkedKeys.has(r.key),
@@ -383,7 +355,8 @@ async function reviewProject(retry = null) {
   }
   $("confirm-title").textContent = t("confirm");
   $("description").textContent =
-    basename(project) + " · " + sessionCount(rows.length);
+    basename(project) + " · " + sessionCount(rows.length) +
+    (batchFilters.outside() ? " · " + $("outside-selection").textContent : "");
   $("description").title = project;
   projectScanIssues(state.filter);
   const excluded = $("excluded");
@@ -672,7 +645,7 @@ async function reviewProject(retry = null) {
       const saved = await pendingCopies.record(project, to, results, images).catch(() => false);
       refreshPendingList();
       const dropped = plans.length - successful.length - retryKeys.size;
-      checkedKeys = new Set(retryKeys);
+      batchFilters.reviewKeys(retryKeys);
       $("report-title").textContent = pending.length
         ? txt("复制已停止", "Copying stopped") : t("projectResult");
       $("report-info").textContent = [
@@ -757,8 +730,7 @@ async function reviewProject(retry = null) {
           const nextScan = state.scan + 1;
           await scan();
           if (state.scan !== nextScan || !batchMode || activeProject !== project) return;
-          checkedKeys = new Set(projectRows.filter((r) => retryKeys.has(r.key)).map((r) => r.key));
-          syncSelection();
+          batchFilters.reviewKeys(projectRows.filter((r) => retryKeys.has(r.key)).map((r) => r.key));
           if (!retrying || state.busy || toolPage || document.querySelector("dialog[open]")) return;
           if (checkedKeys.size !== retryKeys.size)
             return feedback(txt("部分会话已不在列表中，请检查选择。", "Some sessions are no longer listed. Check your selection."));

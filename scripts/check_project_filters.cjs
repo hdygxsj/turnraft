@@ -1,0 +1,188 @@
+// Drive project selection against a synthetic catalog without touching user sessions.
+"use strict";
+const assert = require("node:assert/strict");
+const { resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+
+async function check(browser, en) {
+  const page = await browser.newPage({
+    locale: en ? "en-US" : "zh-CN",
+    colorScheme: en ? "dark" : "light",
+    viewport: en ? { width: 820, height: 540 } : { width: 1136, height: 744 },
+    timezoneId: "Asia/Shanghai",
+  });
+  page.setDefaultTimeout(4000);
+  const errors = [],
+    requests = [],
+    writes = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const project = "/work/bookstore";
+  const rows = [
+    ["codex", "核对订单金额", "Check order totals"],
+    ["claude", "加快书单搜索", "Speed up book search"],
+    ["codex", "订单取消后返还优惠券", "Refund coupons on order cancellation"],
+    ["opencode", "更新封面缓存", "Refresh the cover cache"],
+    ["claude", "添加订单筛选", "Filter orders by date"],
+    ["cursor", "修复搜索栏焦点", "Fix search focus"],
+    ["codex", "导出订单明细", "Export order details"],
+    ["codex", "搜索排序", "Sort search results"],
+  ].map(([app, zh, english], n) => ({
+    project: n === 7 ? "/other/bookstore" : project,
+    key: app + ":" + n,
+    app,
+    title: en ? english : zh,
+    updated: 1781571000000 - 86400000 * n,
+  }));
+  await page.exposeFunction("bridge", (cmd, args) => {
+    if (cmd === "sessions") return { sessions: rows, unreadable: 0 };
+    if (cmd === "preview") {
+      const row = rows.find((r) => r.key === args.key);
+      return {
+        ...row,
+        targets: [],
+        chat: {
+          project: row.project,
+          skipped: {},
+          messages: [{ role: "user", text: row.title }],
+        },
+      };
+    }
+    if (cmd === "preview_project") {
+      requests.push(args);
+      return args.keys.map((key) => ({
+        key,
+        version: "a".repeat(64),
+        targets: ["opencode"],
+        count: 1,
+        skipped: {},
+        preservation: {},
+        copies: {},
+        originals: {},
+        duplicates: {},
+        listed: {},
+      }));
+    }
+    if (cmd.startsWith("migrate")) writes.push(args);
+    return {};
+  });
+  await page.addInitScript(() => {
+    window.__TAURI__ = { core: { invoke: window.bridge } };
+  });
+  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  const field = page.locator("#batch-search");
+  const all = page.locator("#check-all");
+  const visible = page.locator("#project-items input:visible");
+  const selected = () =>
+    page.locator("#project-items input:checked").evaluateAll((nodes) => nodes.map((n) => n.value));
+  const layout = async () => {
+    const overflow = await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          "#project-panel, #batch-filters, .project-tools, .project-actions, #project-items",
+        ),
+      ]
+        .filter((n) => n.scrollWidth > n.clientWidth + 1)
+        .map((n) => n.id || n.className),
+    );
+    assert.deepEqual(overflow, []);
+    assert.ok(
+      await page
+        .locator("#move-project")
+        .evaluate((n) => n.getBoundingClientRect().bottom <= innerHeight),
+    );
+  };
+  const order = en ? "order" : "订单",
+    search = en ? "search" : "搜索";
+  await page.click("#back-project");
+  await all.uncheck();
+  await page.keyboard.press("Control+f");
+  assert.ok(await field.evaluate((n) => document.activeElement === n));
+  await field.fill(search);
+  assert.equal(await visible.count(), 2);
+  await all.check();
+  await field.fill(order);
+  await visible.first().click();
+  await visible.nth(2).click({ modifiers: ["Shift"] });
+  const keys = ["codex:0", "claude:1", "codex:2", "claude:4", "cursor:5"];
+  assert.deepEqual(await selected(), keys);
+  assert.equal(await all.evaluate((n) => n.indeterminate), true);
+  assert.match(await page.innerText("#outside-selection"), /2/);
+  await layout();
+  await page.screenshot({
+    path: "target/batch-filters-" + (en ? "en" : "zh") + ".png",
+    animations: "disabled",
+  });
+  await page.click("#move-project");
+  await page.waitForSelector("#confirm[open]");
+  assert.deepEqual(requests.at(-1), { project, keys });
+  assert.match(await page.innerText("#description"), en ? /2 outside/ : /2 条不在/);
+  await page.keyboard.press("Escape");
+  await page.click("#archive-selection");
+  await page.waitForSelector(".desk-sheet[open]");
+  await page.keyboard.press("Escape");
+  await page.click("#selection");
+  assert.equal(await visible.count(), 5);
+  await visible.nth(1).uncheck();
+  assert.equal(await visible.count(), 4);
+  await page.click("#back-filters");
+  assert.equal(await field.inputValue(), order);
+  await page.click("#batch-agent");
+  await page.locator("#picker-list [role=option]").filter({ hasText: "Codex" }).click();
+  assert.equal(await visible.count(), 3);
+  await all.check();
+  await all.uncheck();
+  assert.deepEqual(await selected(), ["claude:4", "cursor:5"]);
+  await page.click("#only-matches");
+  const codex = ["codex:0", "codex:2", "codex:6"];
+  assert.deepEqual(await selected(), codex);
+  await page.locator(".session-entry:visible button").first().click();
+  await page.click("#back-project");
+  assert.equal(await field.inputValue(), order);
+  assert.equal(await visible.count(), 3);
+  rows.unshift({ ...rows[0], key: "codex:8" });
+  await page.click("#reload");
+  await page.waitForSelector("#reload:enabled");
+  assert.equal(await visible.count(), 4);
+  assert.deepEqual(await selected(), codex);
+  await field.fill("zzz");
+  assert.equal(await all.isDisabled(), true);
+  assert.equal(await page.isVisible("#batch-empty"), true);
+  await field.press("Escape");
+  assert.equal(await visible.count(), 4);
+  await page.click("#exit-batch");
+  await page.fill("#search", search);
+  await page.click("#back-project");
+  assert.equal(await field.inputValue(), search);
+  assert.deepEqual(await selected(), ["claude:1", "cursor:5"]);
+  await field.fill(order);
+  await visible.first().check();
+  await page.click("#archive-selection");
+  await page.click(".desk-sheet[open] .primary");
+  await page.waitForSelector("#project-panel", { state: "hidden" });
+  const archived = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("turnraft.library.v1")),
+  );
+  assert.deepEqual(
+    archived.filter(([, r]) => r.archived).map(([k]) => k),
+    ["codex:8", "claude:1", "cursor:5"],
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(writes, []);
+  await page.close();
+  console.log(en ? "en" : "zh", "filtered ranges, review, preview, refresh and archive passed");
+}
+(async () => {
+  const browser = await chromium.launch({
+    executablePath:
+      process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  });
+  try {
+    for (const en of [false, true]) await check(browser, en);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

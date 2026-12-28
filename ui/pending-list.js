@@ -90,8 +90,7 @@ async function showPendingList() {
     activeProject = project;
     batchMode = true;
     renderList(null);
-    checkedKeys = new Set(keys);
-    syncSelection();
+    batchFilters.reviewKeys(keys);
     $("project-items").querySelector("input:checked")?.scrollIntoView({ block: "nearest" });
     await reviewProject({ ...latest, to });
   }

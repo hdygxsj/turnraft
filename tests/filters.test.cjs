@@ -72,3 +72,17 @@ test("bulk archive isolates normal copy candidates and unarchive retains pins", 
   assert.deepEqual(library(catalog, saved, true).rows.map((r) => r.key), keys);
   assert.deepEqual(update(saved, keys, "archived", false), pinned);
 });
+
+test("range selection follows filtered order without changing hidden keys", () => {
+  const { checkRange } = require("../ui/filters.js");
+  const keys = new Set(["hidden"]);
+  const visible = ["e", "b", "d", "a"].map(key => ({ key }));
+  checkRange(keys, visible, true, "b", "a");
+  assert.deepEqual([...keys], ["hidden", "b", "d", "a"]);
+  checkRange(keys, visible, false, "d", "hidden");
+  assert.deepEqual([...keys], ["hidden", "b", "a"]);
+  checkRange(keys, visible, true, "missing", "a");
+  assert.deepEqual([...keys], ["hidden", "b", "a"]);
+  checkRange(keys, visible, false);
+  assert.deepEqual([...keys], ["hidden"]);
+});

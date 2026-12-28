@@ -287,8 +287,7 @@ async function showPendingCopies(project, rows) {
     const summary = el("span", "", label);
     const review = action(txt("重新核对", "Review"), "review-pending", () => {
       if (!current() || state.busy || !n) return;
-      checkedKeys = new Set(group.images.keys());
-      syncSelection();
+      batchFilters.reviewKeys(group.images.keys());
       reviewProject({ ...group, to });
     });
     review.disabled = !n;
