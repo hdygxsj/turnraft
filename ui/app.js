@@ -238,6 +238,7 @@ function localize() {
   $("shortcut").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 }
 function notice(title, detail = "") {
+  searchResults.clear();
   readerFind.close();
   $("project-panel").hidden = true;
   $("reader").hidden = true;
@@ -467,7 +468,7 @@ function transferSummary(plans, to) {
   return lines.join("\n");
 }
 
-function renderReader(row, p) {
+function renderReader(row, p, jump = -1) {
   $("project-panel").hidden = true;
   $("empty").hidden = true;
   $("reader").hidden = false;
@@ -479,7 +480,7 @@ function renderReader(row, p) {
   $("cwd").textContent = basename(p.chat.project);
   const msgs = p.chat.messages;
   $("amount").textContent = msgs.filter((m) => !m.detail).length + t("text");
-  renderStream(msgs, row.app);
+  renderStream(msgs, row.app, jump);
   $("scope").textContent = p.blocked ? t(p.blocked) : "";
   const detail = skips(p);
   $("skips").textContent = [historyCounts(msgs), detail === t("source") ? "" : detail]
@@ -704,6 +705,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 const readerFind = initReaderFind();
+const searchResults = initSearchResults();
 initWorkspace();
 initProjects();
 initManagement();

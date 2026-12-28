@@ -83,7 +83,7 @@ python3 scripts/package_macos.py
 
 已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用本地回环模型，验证两个 Claude 实例的指派、文件读取、原生续聊、记录校验和主对话隔离。还会模拟 API 失败、重派后取消和中止追问，检查两个原始 ID、历史隔离与中止标记。界面测试中的 macOS 终端调用由桩函数接收。
 
-在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动和 Markdown 高亮。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
+在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮和跨消息跳转后的焦点恢复。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
 
 其余界面测试使用 Chrome 和锁定版本的 Playwright Core。协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。
 

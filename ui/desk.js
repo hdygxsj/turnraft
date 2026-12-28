@@ -558,7 +558,7 @@ function drawInbox() {
     events,
   );
 }
-async function jumpTo(key, index, matched) {
+async function jumpTo(key, index) {
   state.archived = !!metadata.get(key)?.archived;
   state.filter = "all";
   state.folder = null;
@@ -571,7 +571,7 @@ async function jumpTo(key, index, matched) {
   if (index != null) {
     const messages = state.plan.chat.messages;
     const message = messages[index];
-    if (!message || (matched && !((message.detail?.name || "") + " " + message.text).includes(matched)))
+    if (!message)
       return feedback(txt("命中位置已变化，请重新搜索", "Match changed. Search again."));
     renderStream(messages, key.split(":")[0], index);
   }
@@ -601,6 +601,7 @@ function showMatches(list, { items, unreadable, truncated }) {
   const status = el("p", "desk-meta", summary);
   status.setAttribute("role", "status");
   list.append(status);
+  const entries = [];
   for (const hits of grouped.values()) {
     const r = hits[0].row;
     const section = el("section", "search-thread");
@@ -613,20 +614,22 @@ function showMatches(list, { items, unreadable, truncated }) {
     heading.append(badge(r.app), name, info);
     section.append(heading);
     for (const hit of hits) {
-      const b = action("", "desk-hit match-line", () => jumpTo(r.key, hit.index, hit.matched));
+      const b = el("button", "desk-hit match-line");
+      entries.push({ button: b, hit });
       const excerpt = el("span", "search-excerpt");
       const at = hit.matched ? hit.snippet.indexOf(hit.matched) : -1;
       if (at < 0) excerpt.textContent = hit.snippet;
       else excerpt.append(
-        hit.snippet.slice(0, at),
+        (hit.offset_utf16 > at ? "…" : "") + hit.snippet.slice(0, at),
         el("mark", "", hit.matched),
-        hit.snippet.slice(at + hit.matched.length),
+        hit.snippet.slice(at + hit.matched.length) + (hit.has_more ? "…" : ""),
       );
       b.append(el("small", "", kinds[hit.kind] || ""), excerpt, icon("right"));
       section.append(b);
     }
     list.append(section);
   }
+  searchResults.bind(entries, findText);
 }
 
 async function browse(request, storage) {
@@ -746,6 +749,7 @@ async function browse(request, storage) {
       size(data.items.reduce((s, x) => s + x.bytes, 0));
   if (data.unreadable) summary += " · " + data.unreadable + t("unreadable");
   list.append(el("p", "desk-meta", summary));
+  const entries = [];
   for (const hit of data.items) {
     const r = hit.row;
     const detail = [names[r.app], basename(r.project), date(r.updated)];
@@ -754,7 +758,9 @@ async function browse(request, storage) {
       if (hit.physical) detail.push(txt("文件 ", "File ") + size(hit.physical));
       if (hit.duplicate) detail.push(txt("疑似重复", "Possible duplicate"));
     }
-    const b = action("", "desk-hit", () => jumpTo(r.key, hit.index));
+    const b = el("button", "desk-hit");
+    if (storage) b.onclick = () => jumpTo(r.key, hit.index);
+    else entries.push({ button: b, hit });
     b.append(
       el("strong", "", metadata.get(r.key)?.title || r.title || t("untitled")),
       el("small", "", detail.join(" · ")),
@@ -772,6 +778,7 @@ async function browse(request, storage) {
     }
     list.append(line);
   }
+  if (!storage) searchResults.bind(entries, "");
 }
 async function renderDesk(request) {
   area().scrollTop = 0;

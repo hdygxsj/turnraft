@@ -114,7 +114,8 @@ async function main() {
         state: "done",
         chat: true,
       }));
-      await page.exposeFunction("bridge", (cmd, args) => {
+      let searches = 0, previews = 0, lists = 0, changed = "", release;
+      await page.exposeFunction("bridge", async (cmd, args) => {
         if (cmd === "desk_request" && args.req.op === "codex_check") {
           assert.equal(args.req.key, "codex:" + threadId);
           assert.equal(args.req.refresh, false);
@@ -177,9 +178,22 @@ async function main() {
             };
           throw new Error("Unexpected team request");
         }
-        if (cmd === "sessions") return cli("list");
-        if (cmd === "preview") return cli("preview", args.key);
+        if (cmd === "sessions") {
+          lists++;
+          return cli("list");
+        }
+        if (cmd === "preview") {
+          previews++;
+          const mode = changed;
+          if (mode === "missing") throw new Error("Fixture removed");
+          if (mode === "delay") await new Promise((resolve) => { release = resolve; });
+          const plan = cli("preview", args.key);
+          if (mode === "moved") plan.chat.project += "-other";
+          if (mode === "edited") plan.chat.messages[0].text += " updated";
+          return plan;
+        }
         if (cmd === "desk_request" && args.req.op === "search") {
+          searches++;
           const { query, agent, project } = args.req;
           return cli(
             "search",
@@ -203,6 +217,26 @@ async function main() {
       await page.goto(pathToFileURL(resolve("ui/index.html")).href);
       await page.locator("#stream article").first().waitFor();
       await page.click("#view-find");
+      // Cross-chat navigation must follow the grouped result order and re-read
+      // the destination once. The recent view also has a stable return path.
+      await page.locator(".desk-hit").first().click();
+      await page.locator("#results-back").waitFor();
+      await page.click("#results-back");
+      await page.fill("#chat-search", "核对购物车");
+      await page.press("#chat-search", "Enter");
+      await page.locator(".desk-hit mark").first().waitFor();
+      const folders = await page.locator(".search-thread h2 > span:last-child").allTextContents();
+      assert.equal(folders.length, 2);
+      await page.locator(".desk-hit").first().click();
+      await page.locator("#results-back").waitFor();
+      assert.equal(await page.textContent("#cwd"), folders[0].split(" · ")[0]);
+      const readCount = previews;
+      await page.click("#results-next");
+      await page.waitForFunction(() => document.getElementById("results-count").textContent === "2 / 2");
+      assert.equal(await page.textContent("#cwd"), folders[1].split(" · ")[0]);
+      assert.equal(previews, readCount + 1);
+      await page.click("#results-back");
+      await page.fill("#chat-search", "");
       const choose = async (id, value) => {
         await page.click("#" + id);
         await page.getByRole("option", { name: value, exact: true }).click();
@@ -222,6 +256,49 @@ async function main() {
       await page.press("#chat-search", "Enter");
       await page.locator("#workspace [role=status]").waitFor();
       assert.equal(await page.locator(".desk-hit").count(), 0);
+      // Stale results stay in the original list. Never fall back to a
+      // different chat, even when the old query still occurs in the text.
+      await search("核对购物车");
+      for (changed of ["missing", "edited", "moved"]) {
+        await page.locator(".desk-hit").first().click();
+        await page.waitForFunction(() => document.activeElement.matches(".desk-hit") &&
+          !document.querySelector(".desk-hit[aria-busy]") && document.querySelector(".stale-search [role=alert]"));
+        assert.ok(await page.isVisible("#chat-search"));
+        assert.equal(await page.inputValue("#chat-search"), "核对购物车");
+      }
+      changed = "";
+      await page.click(".stale-search button");
+      await page.locator(".desk-hit mark").first().waitFor();
+      assert.equal(await page.locator(".stale-search").count(), 0);
+      assert.equal(await page.inputValue("#chat-search"), "核对购物车");
+      await search("示例消息");
+      const deep = page.locator(".desk-hit").nth(247);
+      await deep.evaluate((b) => b.scrollIntoView({block: "center"}));
+      const scroll = () => page.locator("#workspace").evaluate((el) => el.scrollTop);
+      const offset = await scroll();
+      assert.ok(offset > 5000);
+      const before = [searches, previews, lists];
+      await deep.click();
+      await page.locator("#search-context").waitFor();
+      assert.equal(await page.textContent("#results-count"), "248 / 500");
+      await page.click("#results-next");
+      assert.equal(await page.textContent("#results-count"), "249 / 500");
+      await page.click("#results-prev");
+      await page.keyboard.press(en ? "Alt+ArrowLeft" : "Meta+[");
+      await deep.waitFor();
+      assert.ok(await deep.evaluate((b) => document.activeElement === b));
+      assert.ok(Math.abs(await scroll() - offset) <= 1);
+      assert.deepEqual([searches, previews, lists], [before[0], before[1] + 1, before[2]]);
+      await search("call-2321");
+      assert.equal(await page.locator(".desk-hit").count(), 2);
+      await page.locator(".desk-hit").first().click();
+      await page.locator(".activity-record.hit summary code mark").waitFor();
+      assert.match(await page.textContent(".activity-record.hit summary"), /check_price/);
+      await page.click("#results-next");
+      assert.equal(await page.textContent(".activity-record.hit summary code mark"), "call-2321");
+      assert.match(await page.textContent(".activity-record.hit pre"), /180/);
+      await page.click("#results-back");
+      assert.ok(await page.locator(".desk-hit").nth(1).evaluate((b) => document.activeElement === b));
       await search("HTML 示例");
       assert.equal(await page.locator(".search-excerpt em").count(), 0);
       await search("优惠券");
@@ -256,11 +333,22 @@ async function main() {
           return box.top > 0 && box.bottom < innerHeight;
         }),
       );
+      assert.equal(await record.locator("pre mark").textContent(), "优惠券");
+      if (process.env.READER_SCREENSHOTS)
+        await page.screenshot({path: join("target", "search-return-" + (en ? "en" : "zh") + ".png")});
       const list = page.locator(".activity-list");
       await list.locator(".previous").click();
       assert.equal(await list.locator(".activity-record").count(), 160);
       await page.click("#view-find");
+      assert.ok(await page.locator(".desk-hit").nth(1).evaluate((b) => document.activeElement === b));
+      assert.equal(await page.inputValue("#chat-search"), "优惠券");
+      // A delayed response from a replaced query must never steal navigation.
+      changed = "delay";
+      await page.locator(".desk-hit").first().click();
+      await page.locator(".desk-hit[aria-busy]").waitFor();
+      changed = "";
       await search("第 7001 条");
+      release();
       await page.locator(".desk-hit").first().click();
       const selected = page.locator("#stream article.hit");
       await selected.waitFor();

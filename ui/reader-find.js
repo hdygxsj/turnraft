@@ -191,7 +191,14 @@ function initReaderFind() {
       move(event.shiftKey ? -1 : 1);
     }
   });
-  return { localize, close };
+  function highlight(parts) {
+    const stream = $("stream");
+    activeRow = stream.querySelector(".activity-record.hit, article.hit");
+    if (!activeRow) return;
+    const undo = parts.map((part) => markReaderHit(activeRow, part));
+    restore = () => undo.forEach((reset) => reset());
+  }
+  return { localize, close, highlight };
 }
 
 if (typeof module !== "undefined") module.exports = { readerMatches };

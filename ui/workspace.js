@@ -112,6 +112,7 @@ function initWorkspace() {
   for (const name of ["usage", "api", "skills",...deskViews.map(v=>v[0])])
     $("view-" + name).onclick = () => {
       if (!state.busy && toolPage !== name) {
+        if (name === "find" && searchResults.back()) return;
         setTool(name);
         refreshPage();
       }
@@ -127,7 +128,10 @@ function initWorkspace() {
   $("editor").onclose = () => $("profile-form").reset();
 }
 function setTool(name) {
-  if (name) readerFind.close();
+  if (name) {
+    readerFind.close();
+    searchResults.clear();
+  }
   dismissItemMenu();
   closeMenu();
   toolPage = name;

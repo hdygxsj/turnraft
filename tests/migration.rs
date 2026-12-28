@@ -508,6 +508,9 @@ fn scoped_search_matches_literal_text_and_preserves_unicode_offsets() {
     let hit = &scoped["items"][0];
     assert_eq!(hit["row"]["key"], key);
     assert_eq!(hit["matched"], "[a.*B]");
+    assert_eq!(hit["offset_utf16"], 257);
+    assert_eq!(hit["has_more"], true);
+    assert_eq!(hit["in_id"], false);
     assert!(hit["snippet"].as_str().unwrap().contains("🌱 列表 [a.*B]"));
     assert!(store
         .lib
@@ -579,6 +582,21 @@ fn search_caps_matching_messages_after_filtering_and_keeps_tool_metadata() {
     assert_eq!(matches["items"][0]["kind"], "call");
     assert_eq!(matches["items"][0]["matched"], "Example");
     assert_eq!(matches["items"][1]["kind"], "result");
+
+    let linked = s
+        .lib
+        .search("TOOL-id", Some("codex"), Some(&s.codex))
+        .unwrap();
+    assert_eq!(linked["items"].as_array().unwrap().len(), 2);
+    for (i, kind) in ["call", "result"].iter().enumerate() {
+        let hit = &linked["items"][i];
+        assert_eq!(hit["kind"], *kind);
+        assert_eq!(hit["in_id"], true);
+        assert_eq!(hit["has_more"], false);
+        assert_eq!(hit["offset_utf16"], 0);
+        assert_eq!(hit["snippet"], "tool-id");
+        assert_eq!(hit["matched"], "tool-id");
+    }
 }
 
 #[test]

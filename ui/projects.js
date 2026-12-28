@@ -235,6 +235,7 @@ function projectList(rows, preferred = state.key) {
   return openSession(first);
 }
 function showProject(path, rows, keep = false) {
+  searchResults.clear();
   readerFind.close();
   ++state.epoch;
   state.key = null;

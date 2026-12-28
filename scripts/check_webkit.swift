@@ -18,7 +18,13 @@ for (let i = 0; i < 500; i++)
   messages.push({role: "assistant", detail: {kind: "result", id: "job-" + i},
     text: i === 475 ? "A **receipt**" : "Output " + i});
 messages.push({role: "assistant", text: "Last **receipt**"});
-window.__TAURI__ = {core: {invoke: async (cmd) => {
+window.__TAURI__ = {core: {invoke: async (cmd, args) => {
+  if (cmd === "desk_request" && args.req.op === "search")
+    return {items: [1375, 1400].map(index => ({
+      row, index, kind: index === 1375 ? "result" : "assistant",
+      snippet: messages[index].text, matched: "receipt", has_more: false,
+      in_id: false, offset_utf16: messages[index].text.indexOf("receipt")
+    }))};
   if (cmd === "sessions") return {sessions: [row], unreadable: 0};
   if (cmd === "preview") return {key: row.key, targets: [], chat: {
     project: row.project, messages, skipped: {}
@@ -63,6 +69,21 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(document.querySelector("article strong mark"), "Markdown match");
   key(input, "Escape");
   require(get("reader-find").hidden && !get("stream").querySelector("mark"), "Close find");
+  get("view-find").click();
+  await wait();
+  const search = get("chat-search");
+  search.value = "receipt";
+  key(search, "Enter");
+  await wait();
+  const hits = document.querySelectorAll(".desk-hit");
+  require(hits.length === 2, "Global result list");
+  hits[0].click();
+  await wait();
+  require(document.querySelector(".activity-record[open] pre mark"), "Global tool result");
+  get("results-next").click();
+  require(document.querySelector("#stream article strong mark"), "Next global result");
+  key(get("stream"), "[", true);
+  require(!get("workspace").hidden && document.activeElement === hits[1], "Return to result");
   report("OK");
 })().catch(e => report(String(e)));
 })();

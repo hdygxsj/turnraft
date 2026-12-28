@@ -105,7 +105,18 @@ impl Library {
                     } else {
                         m.text.as_str()
                     };
-                    if let Some(found) = pattern.find(text) {
+                    // Keep one hit per record. Prefer the visible body or tool
+                    // name, then look up a call and its result by their shared ID.
+                    let hit = pattern.find(text).map(|m| (text, m, false)).or_else(|| {
+                        let id = match &m.detail {
+                            Some(Detail::Call { id, .. } | Detail::Result { id, .. }) => {
+                                id.as_str()
+                            }
+                            _ => return None,
+                        };
+                        pattern.find(id).map(|m| (id, m, true))
+                    });
+                    if let Some((text, found, in_id)) = hit {
                         if hits.len() >= 500 {
                             truncated = true;
                             break;
@@ -129,7 +140,9 @@ impl Library {
                         };
                         hits.push(json!({
                             "row":row,"index":index,"kind":kind,"snippet":&text[start..end],
-                            "matched":found.as_str(),"tool":m.detail.is_some()
+                            "matched":found.as_str(),"tool":m.detail.is_some(),
+                            "in_id":in_id, "offset_utf16":text[..found.start()].encode_utf16().count(),
+                            "has_more":end < text.len()
                         }));
                     }
                 }

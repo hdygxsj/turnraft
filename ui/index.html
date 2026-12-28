@@ -21,6 +21,7 @@
     <script defer src="image-review.js"></script>
     <script defer src="reader.js"></script>
     <script defer src="reader-find.js"></script>
+    <script defer src="search-results.js"></script>
     <link rel="stylesheet" href="reader-find.css" />
     <link rel="stylesheet" href="desk.css" />
     <script defer src="picker.js"></script>
@@ -69,6 +70,13 @@
         <button id="view-inbox"></button>
       </nav>
       <span id="desk-caption"></span>
+      <div id="search-context" hidden>
+        <button id="results-back"></button>
+        <span id="results-term" dir="auto"></span>
+        <button class="icon" id="results-prev"></button>
+        <output id="results-count" aria-live="polite"></output>
+        <button class="icon" id="results-next"></button>
+      </div>
       <div class="utilities">
         <button
           class="icon"

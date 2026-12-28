@@ -87,3 +87,32 @@ test("find can seek in either direction through dense output and adjacent messag
   assert.equal(hits.at(25000).offset, 0);
   assert.equal(hits.at(25000).index, 1);
 });
+
+const { searchHitParts } = require("../ui/search-results.js");
+
+test("global results preserve UTF-16 positions, clipped excerpts and record kinds", () => {
+  const text = "🌱".repeat(50) + "Example note " + "字".repeat(130);
+  const hit = {kind: "assistant", matched: "Example", snippet: text.slice(20, 227),
+    offset_utf16: 100, in_id: false, has_more: true};
+  assert.deepEqual(searchHitParts({role: "assistant", text}, hit),
+    [{field: "text", value: text, offset: 100, match: "Example"}]);
+  assert.equal(searchHitParts({role: "user", text}, hit), null);
+  assert.equal(searchHitParts({role: "assistant", text: "!" + text}, hit), null);
+  assert.equal(searchHitParts({role: "assistant", text: text.replace("note", "edit")}, hit), null);
+  assert.equal(searchHitParts({role: "assistant", text: text.slice(0, 227)}, hit), null);
+});
+
+test("a match across a tool name and its arguments selects both visible fragments", () => {
+  const message = {detail: {kind: "call", id: "job-1", name: "read_file"}, text: "example.txt"};
+  const hit = {kind: "call", matched: "file example", snippet: "read_file example.txt",
+    offset_utf16: 5, in_id: false, has_more: false};
+  assert.deepEqual(searchHitParts(message, hit), [
+    {field: "name", value: "read_file", offset: 5, match: "file"},
+    {field: "text", value: "example.txt", offset: 0, match: "example"},
+  ]);
+  const byId = {...hit, in_id: true, matched: "job", offset_utf16: 0, snippet: "job-1"};
+  assert.deepEqual(searchHitParts(message, byId),
+    [{field: "id", value: "job-1", offset: 0, match: "job"}]);
+  assert.equal(searchHitParts({...message, text: "example.txt.bak"}, hit), null);
+  assert.equal(searchHitParts(undefined, hit), null);
+});

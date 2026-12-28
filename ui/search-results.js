@@ -1,0 +1,178 @@
+"use strict";
+
+// Rust searches a call as "tool-name arguments". Map the exact match back to
+// the two displayed fields, checking the excerpt before highlighting anything.
+function searchHitParts(message, hit) {
+  if (!message || !hit.matched || !hit.snippet) return null;
+  const detail = message.detail;
+  const kind = detail?.kind === "image" ? "attachment" : detail?.kind || message.role;
+  if (kind !== hit.kind) return null;
+  const fields = hit.in_id ? [["id", detail?.id]]
+    : kind === "call" ? [["name", detail.name], ["text", message.text]]
+    : [["text", message.text]];
+  if (fields.some(([, value]) => typeof value !== "string")) return null;
+  const source = fields.map(([, value]) => value).join(" ");
+  const start = hit.offset_utf16;
+  const at = hit.snippet.indexOf(hit.matched);
+  if (!Number.isInteger(start) || at < 0 || start < at ||
+      !source.startsWith(hit.snippet, start - at) ||
+      hit.has_more !== (start - at + hit.snippet.length < source.length)) return null;
+  const end = start + hit.matched.length;
+  const parts = [];
+  let base = 0;
+  for (const [field, value] of fields) {
+    const offset = Math.max(0, start - base);
+    const limit = Math.min(value.length, end - base);
+    if (offset < limit)
+      parts.push({ field, value, offset, match: value.slice(offset, limit) });
+    base += value.length + 1;
+  }
+  return parts.length ? parts : null;
+}
+
+// The search view stays mounted while the project reader is open. Keep only
+// the active result list in memory and restore its actual button on return.
+function initSearchResults() {
+  const bar = $("search-context"), backButton = $("results-back");
+  const prev = $("results-prev"), next = $("results-next");
+  let current, generation = 0;
+
+  function clear() {
+    generation++;
+    current = null;
+    bar.hidden = true;
+    $("desk-caption").hidden = false;
+    $("results-term").textContent = "";
+    $("results-term").title = "";
+  }
+
+  function restore(context) {
+    const { button } = context.entries[context.index];
+    setTool("find");
+    const workspace = area();
+    workspace.scrollTop = context.scroll;
+    button.focus({ preventScroll: true });
+    const box = button.getBoundingClientRect();
+    const bounds = workspace.getBoundingClientRect();
+    if (box.top < bounds.top || box.bottom > bounds.bottom)
+      button.scrollIntoView({ block: "center" });
+  }
+
+  function back() {
+    if (!current || state.busy || document.querySelector("dialog[open]")) return false;
+    restore(current);
+    return true;
+  }
+
+  function display(context) {
+    current = context;
+    const { entries, index, term } = context;
+    const label = txt("返回搜索结果", "Back to results");
+    backButton.replaceChildren(icon("back"), label);
+    backButton.title = label + (/Mac/.test(navigator.platform) ? " (⌘ [)" : " (Alt ←)");
+    $("results-term").title = $("results-term").textContent = term || txt("最近会话", "Recent chats");
+    $("results-count").hidden = entries.length < 2;
+    $("results-count").textContent = (index + 1) + " / " + entries.length;
+    for (const [button, symbol, title] of [
+      [prev, "back", txt("上一条结果", "Previous result")],
+      [next, "right", txt("下一条结果", "Next result")],
+    ]) {
+      button.replaceChildren(icon(symbol));
+      button.hidden = entries.length < 2;
+      button.setAttribute("aria-label", title);
+      button.title = title;
+    }
+    $("desk-caption").hidden = true;
+    bar.hidden = false;
+  }
+
+  async function open(context) {
+    if (state.busy || document.querySelector("dialog[open]")) return;
+    const { button, hit } = context.entries[context.index];
+    const { key, project, app } = hit.row;
+    const id = ++generation, request = toolRequest, epoch = state.epoch;
+    const valid = () => id === generation && request === toolRequest && epoch === state.epoch &&
+      button.isConnected && !state.busy && !document.querySelector("dialog[open]");
+    const matches = (row) => row.key === key && row.project === project && row.app === app;
+    // A jump within the current preview needs no disk I/O. On entry or
+    // crossing chats, read a fresh preview before replacing the previous view.
+    const same = current && state.plan?.key === key && !$("reader").hidden;
+    const source = same ? state.plan : null;
+    let plan, catalog;
+    area().querySelector(".stale-search")?.remove();
+    button.setAttribute("aria-busy", "true");
+    try {
+      plan = source || await invoke("preview", { key });
+      if (!valid()) return;
+      if (!state.catalog.some(matches)) catalog = await invoke("sessions");
+    } catch {
+      plan = null;
+    } finally {
+      button.removeAttribute("aria-busy");
+    }
+    if (!valid()) return;
+    const parts = hit.index == null ? [] : searchHitParts(plan?.chat.messages[hit.index], hit);
+    if (!parts || plan?.key !== key || plan.chat.project !== project ||
+        !(catalog?.sessions || state.catalog).some(matches)) {
+      restore(context);
+      const warning = el("div", "stale-search");
+      const text = el("span", "", txt("原文已变化或无法读取。", "The source changed or is unavailable."));
+      text.setAttribute("role", "alert");
+      warning.append(text, action(txt("重新搜索", "Search again"), "", () => refreshPage()));
+      (button.closest(".hit-row") || button).after(warning);
+      warning.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (!same) {
+      if (toolPage) setTool(null);
+      // A late background scan must not replace the validated result.
+      ++state.scan;
+      ++state.epoch;
+      $("reload").disabled = false;
+      if (catalog) {
+        state.catalog = catalog.sessions;
+        state.unreadable = catalog.unreadable;
+      }
+      state.archived = !!metadata.get(key)?.archived;
+      state.filter = "all";
+      state.folder = null;
+      batchMode = false;
+      $("search").value = "";
+      refreshLibrary();
+      state.key = key;
+      state.plan = plan;
+      renderReader(state.rows.find(matches), plan, hit.index);
+      renderList(key);
+      $("list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+    } else {
+      renderStream(plan.chat.messages, app, hit.index);
+    }
+    display(context);
+    if (parts.length) readerFind.highlight(parts);
+    if (!bar.contains(document.activeElement)) $("stream").focus({ preventScroll: true });
+  }
+
+  function move(by) {
+    if (!current) return;
+    const count = current.entries.length;
+    open({ ...current, index: (current.index + by + count) % count });
+  }
+  function bind(entries, term) {
+    entries.forEach(({ button }, index) => {
+      button.onclick = () => open({ entries, index, term, scroll: area().scrollTop });
+    });
+  }
+
+  prev.onclick = () => move(-1);
+  next.onclick = () => move(1);
+  backButton.onclick = back;
+  document.addEventListener("keydown", (event) => {
+    if (!current || event.defaultPrevented || event.isComposing || event.shiftKey ||
+        event.target.closest?.("input,textarea,[contenteditable]")) return;
+    if (((event.metaKey && event.key === "[") ||
+         (event.altKey && event.key === "ArrowLeft")) && back()) event.preventDefault();
+  });
+  return { back, bind, clear };
+}
+
+if (typeof module !== "undefined") module.exports = { searchHitParts };
