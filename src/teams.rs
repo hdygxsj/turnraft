@@ -621,6 +621,16 @@ pub fn run(req: &Value) -> Result<Value> {
             job.verify_codex_link(key, call)?;
             crate::Library::local()?.open_codex_at(key, &job.team.workspace)
         }
+        "member-say" | "member-cancel" => {
+            let call = usize::try_from(
+                req["call"]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .context("Invalid call")?,
+            )?;
+            let task = (req["action"] == "member-say").then(message).transpose()?;
+            read_job(param("id")?)?.send_member(call, version, task.as_deref())
+        }
         "member-history" => {
             let number = |v: &Value| -> Result<usize> {
                 Ok(usize::try_from(

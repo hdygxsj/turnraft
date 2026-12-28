@@ -92,6 +92,8 @@ In conversation mode, Codex members use a separate native thread for each approv
 
 Use the returned IDs and latest version. Read the assignment before approving it. The CLI checks `opencode --version` before each task. Each instance gets its own temporary role, and OpenCode 2 runs with `--standalone`. The lead gets the team conversation on follow-up. OpenCode enforces the requested permissions and can treat the containing Git worktree as part of the project. Run only in trusted workspaces. Check for partial changes before retrying.
 
+To continue with a specific OpenCode member, run `./turnraft teams member-history RUN_ID --call 1`. Check the member, workspace, write access and OpenCode provider. When `member_version` is present, `./turnraft teams member-say RUN_ID --call 1 "Your message" --version MEMBER_VERSION` sends directly in the recorded member session. Use the returned `member_version` for the next question. The lead chat stays unchanged. The client may send prior messages to its configured provider. Check for partial changes before retrying a stopped request.
+
 ## OpenCode sessions
 
 The 2.6.7 CLI uses a separate session table. With both layouts present, Turnraft reads unique sessions from both and writes new copies to v2. An archived v2 ID stays hidden even if it exists in v1. A preview with `opencode_project_required` means the folder has no unique local project match. Run `opencode session list` in the exact folder, verify the project in OpenCode, then exit the client and back up its data. Repeat the preview before copying. Use `opencode session list` and `opencode --session ID` to check the copy. The session list, export, history in follow-up requests and usage after a fork were tested with a loopback provider on Linux arm64.

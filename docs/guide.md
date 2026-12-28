@@ -93,7 +93,7 @@ turnraft teams codex-check RUN_ID --only codex:UUID --refresh
 
 查看和引用不会启动 Agent、更新原报告或发送模型请求。成员的后续消息可能含敏感内容。会话被归档、工作区变化、历史回滚或存在重复 ID 时，请在原客户端核对记录。
 
-终端可用 `turnraft teams show RUN_ID` 查看 `chat.codex_threads` 或 `chat.claude_threads`。Claude Code 条目包含会话 `id` 与当时的写权限 `write`。按指派的 `call` 编号找到对应 ID，例如 `"2"` 代表第 2 次指派。仅 Codex 支持用 `turnraft codex-check codex:UUID --json` 核对列表。
+终端可用 `turnraft teams show RUN_ID` 查看 `chat.codex_threads`、`chat.claude_threads` 或 `chat.opencode_threads`。Claude Code 和 OpenCode 条目包含会话 `id` 与当时的写权限 `write`。按指派的 `call` 编号找到对应 ID，例如 `"2"` 代表第 2 次指派。仅 Codex 支持用 `turnraft codex-check codex:UUID --json` 核对列表。
 
 ```sh
 turnraft teams member-history RUN_ID --call 2
@@ -257,13 +257,31 @@ turnraft codex-check --project "$PWD" --refresh --json
 
 传入多个 ID 或使用 `--project` 时，JSON 按 `codex:UUID` 列出各条的状态和标志。空项目返回 `{}`。只传一个 ID 时保留原有返回格式。每次检查复用一个 Codex 进程，每批最多查询 100 条，遇到更多会话会自动分批。自动化脚本应逐条核对 `status`，尤其留意 `unavailable`。
 
+### 单独追问 OpenCode 成员
+
+![在原生 OpenCode 成员会话中追问并选择是否引用，使用合成会话](opencode-member-zh.png)
+
+展开已完成的指派，点「与成员对话」。首次打开时会显示原指派和报告。输入问题，点「发送给成员」，核对工作区、读写权限和消息，再确认发送。
+
+- **单独续聊**。消息和回答写入该成员原来的 OpenCode 会话。主 Agent 不会自动收到它们，原报告保持不变。要分享回答，选中相关文字，点「引用到草稿」。主 Agent 仍可读取共享目录中的文件改动。
+- **当前配置**。OpenCode 可能将原会话上下文和消息发给当前模型服务商并产生费用。请先核对服务地址和模型。停止或中断后检查会话与文件，再决定是否重试。
+- **原生关联**。仅支持新版协作对话中能核实的 OpenCode 成员报告。Turnraft 核对 CLI 返回的会话 ID、工作区、首轮指派和最终回复。不会按标题匹配旧会话。若在 OpenCode 2 直接打开时提示找不到临时角色，请从协作组继续。Turnraft 会在原会话上重新指定受限角色。
+- **只读历史**。已移出组的成员、被撤销原写权限的成员和自定义数据库副本仅可查看记录。归档、回退、跨版本转换或原始记录被改动时，可能无法验证会话。运行中的对话请等完成后刷新。
+
+```sh
+turnraft teams member-history RUN_ID --call 1
+turnraft teams member-say RUN_ID --call 1 "折扣是怎样计算的？" --version MEMBER_VERSION
+```
+
+第二条命令会直接发送。使用第一条返回的 `member_version`，每次追问后重新获取。没有该字段时不要发送。命令行参数可能被终端保存，涉及隐私时建议用桌面版。
+
 ### 用两个 OpenCode 实例协作
 
 在「协作」里选 OpenCode 做主 Agent，点行尾的 ＋ 加入 OpenCode 2，只给第二个实例勾选「可写」。这里的数字代表组内实例。两者使用同一台机器上的同一个 CLI。
 
 1. 向主 Agent 发送「请指派 OpenCode 2 创建 member.txt，写入今天的任务名。你再读取文件核对内容」。
 2. 查看指派，核对目标和任务后再批准。成员写入共享目录，主 Agent 根据报告和读取结果回答。
-3. 在 Turnraft 继续追问。Turnraft 将当前协作组对话里的相关历史发给主 Agent。每次调用是独立的原生运行，不会续到同一个 OpenCode 会话。
+3. 在 Turnraft 继续追问。Turnraft 将当前协作组对话里的相关历史发给主 Agent。主 Agent 每次调用使用独立的原生会话。要续到某次指派的成员会话，使用[单独追问](#单独追问-opencode-成员)。
 
 ```sh
 turnraft teams create example --workspace "$PWD" --lead opencode --members opencode:2 --write opencode:2

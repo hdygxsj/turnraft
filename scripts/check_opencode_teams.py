@@ -31,6 +31,8 @@ def check(home, cli):
         if index == 0:
             return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                    task="Write a one-line fixture to member.txt."))
+        if index in (7, 8):
+            return f"Private answer {index}"
         if index in (1, 2, 4):
             tool = "read" if index == 4 else "write"
             keys = tools[tool]["parameters"]["properties"]
@@ -127,6 +129,44 @@ def check(home, cli):
             assert report["text"] in str(requests[4][1])
             assert "fixture-928" in str(requests[5][1][-1])
             assert "Checked fixture-928" in str(requests[6][1])
+            link = job["chat"]["opencode_threads"]["1"]
+            assert link["write"] and link["id"].startswith("ses_")
+            history = ["member-history", job["id"], "--call", "1"]
+            page = run(*history)
+            assert page["thread_id"] == link["id"] and not page["busy"] and not page["turns"]
+            first = page["member_version"]
+            for index in (7, 8):
+                message = f"Private question {index}"
+                page = run("member-say", job["id"], "--call", "1", message, "--version", page["member_version"])
+                assert page["thread_id"] == link["id"] and page["total"] == index - 6
+                assert page["turns"][-1]["messages"] == [
+                    dict(type="user", text=message), dict(type="reply", text=f"Private answer {index}")]
+                assert report["text"] in str(requests[index][1])
+                assert "write" in requests[index][0] and not requests[index][0] & {"shell", "bash", "execute"}
+            assert "Private answer 7" in str(requests[8][1])
+            stale = subprocess.run([cli, "teams", "member-say", job["id"], "--call", "1",
+                                    "Do not send", "--version", first], env=env, cwd=project,
+                                   text=True, timeout=10, capture_output=True)
+            assert stale.returncode and len(requests) == 9 and "Refresh first" in stale.stderr
+            assert run(*history, "--before", "2")["turns"] == page["turns"][:1]
+            latest = run("show", job["id"])
+            assert "Private" not in str(latest) and latest["version"] == followup["version"]
+            run("say", job["id"], "What did we check?", "--version", latest["version"])
+            assert len(requests) == 10 and "Private" not in str(requests[9][1])
+            # The original assignment remains readable even after the current
+            # roster no longer permits the write scope that was granted then.
+            roster = home / ".turnraft" / "teams" / (team["id"] + ".team")
+            stored = json.loads(roster.read_text())
+            stored["writers"] = []
+            roster.write_text(json.dumps(stored))
+            restricted = run(*history)
+            assert "member_version" not in restricted and restricted["turns"] == page["turns"]
+            revoked = subprocess.run([cli, "teams", "member-say", job["id"], "--call", "1",
+                                      "Do not send", "--version", page["member_version"]],
+                                     env=env, cwd=project, text=True, timeout=10, capture_output=True)
+            assert revoked.returncode and len(requests) == 10 and "Refresh first" in revoked.stderr
+            print(version, "revoked member permission blocked follow-up, history preserved")
+            print(version, "member resumed twice in original session, stale command blocked, no private text in lead")
             assert native.read_text() == original
             print(version, "review → member write → lead read → reply → follow-up, isolated role permissions OK")
         finally:

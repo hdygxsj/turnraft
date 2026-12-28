@@ -8,7 +8,9 @@ use std::{
 };
 
 mod claude;
+mod opencode;
 pub(super) use claude::bind_claude;
+pub(super) use opencode::bind_opencode;
 
 const PAGE: usize = 10;
 const MAX_TEXT: usize = 128 * 1024;
@@ -37,6 +39,34 @@ impl Job {
             })
             .context("No assignment for this call")?;
         let origin = chat.member_turns.get(&call).map(String::as_str);
+        if let Some(link) = chat.opencode_threads.get(&call) {
+            ensure!(
+                member.split(':').next() == Some("opencode")
+                    && !chat.codex_threads.contains_key(&call)
+                    && !chat.claude_threads.contains_key(&call)
+                    && chat
+                        .opencode_threads
+                        .values()
+                        .filter(|item| item.id == link.id)
+                        .count()
+                        == 1
+                    && chat
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e,Event::Delegate{call:n,..} if *n==call))
+                        .count()
+                        == 1,
+                "Ambiguous OpenCode member thread"
+            );
+            return opencode::history(
+                self,
+                call,
+                member,
+                link,
+                origin.context("Missing assignment fingerprint")?,
+                before,
+            );
+        }
         let (id, page) = match (
             member.split(':').next(),
             chat.codex_threads.get(&call),

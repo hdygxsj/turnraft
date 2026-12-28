@@ -36,6 +36,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 「MCP」支持在 Codex、Claude Code、Cursor 和 OpenCode 之间复制服务。OpenCode 支持[切换用户和项目配置文件](docs/mcp-files-zh.png)，检查、复制与备份均按文件操作。[第一次写入怎样选择格式](docs/guide.md#opencode-的-mcp-格式)
 
+展开协作组中的 OpenCode 指派，点[「与成员对话」](docs/guide.md#单独追问-opencode-成员)可在原会话单独追问。选中回复后可以引用到主对话草稿。
+
 在「API 配置」里[切换 OpenCode 供应商](docs/guide.md#切换-opencode-供应商)。Turnraft 会识别已有配置的格式。首次设置时，先选版本，再核对文件和将写入的字段。
 
 ## 从 0.6.0 升级

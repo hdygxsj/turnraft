@@ -279,9 +279,100 @@ function appendTeamCheck(meta, job, rows) {
   meta.append(check);
 }
 
+// Only the follow-up panel holds the member draft. This path never calls the
+// lead composer or interprets a member response as a delegation.
+function openCodeComposer(x, job, call, member, status, reload) {
+  const target = instanceName(member);
+  const key = [job.id, call, job.chat.opencode_threads[call].id].join("/");
+  const box = el("textarea", "desk-editor team-input member-input");
+  box.placeholder = txt("单独追问 ", "Ask ") + target + "…";
+  box.setAttribute("aria-label", box.placeholder);
+  box.value = teamPage.drafts.get(key) || "";
+  const panel = el("div", "team-compose member-compose");
+  const permissions = el("span", "desk-meta");
+  const send = action(txt("发送给成员", "Send to member"), "primary", review);
+  const toolbar = group(permissions, send);
+  toolbar.classList.add("team-buttons");
+  panel.append(box, toolbar);
+  x.body.append(panel);
+  panel.hidden = true;
+  let page;
+  const enable = () => {
+    send.disabled = !page?.member_version || !box.value.trim();
+  };
+  box.oninput = () => {
+    if (box.value) teamPage.drafts.set(key, box.value);
+    else teamPage.drafts.delete(key);
+    enable();
+  };
+  function review() {
+    if (send.disabled) return;
+    const task = box.value.trim();
+    if (new TextEncoder().encode(task).length > 32768) {
+      x.error.textContent = txt("消息不能超过 32 KiB。", "Keep the message under 32 KiB.");
+      return;
+    }
+    const args = { id: job.id, call, version: page.member_version };
+    const confirm = sheet(txt("单独发送给 ", "Message ") + target);
+    confirm.d.classList.add("member-confirm");
+    confirm.body.append(
+      row(permissions.textContent, job.team.workspace),
+      el("p", "team-text", task),
+      el("p", "team-note", txt(
+        "将通过 OpenCode 当前配置发送消息和原会话上下文，可能产生费用。主 Agent 不会收到这条消息，但能看到共享目录里的文件改动。",
+        "OpenCode may send this message and the original history to its configured provider and incur charges. The lead can see shared file changes, but won't receive this message.",
+      )),
+    );
+    confirm.actions(txt("确认发送", "Confirm & send"), async () => {
+      confirm.close();
+      x.d.dataset.busy = "1";
+      x.body.inert = true;
+      x.error.textContent = "";
+      status.textContent = txt("成员正在回复…", "Waiting for member…");
+      let cancelling = false;
+      const cancel = button(txt("停止", "Stop"), async () => {
+        if (cancelling) return;
+        cancelling = true;
+        status.textContent = txt("正在停止…", "Stopping…");
+        try {
+          await teamRequest("member-cancel", args);
+        } catch {
+          cancelling = false;
+          status.textContent = txt("正在核对执行状态…", "Checking progress…");
+        }
+      });
+      x.bar.replaceChildren(cancel);
+      try {
+        await teamRequest("member-say", { ...args, task });
+        box.value = "";
+        teamPage.drafts.delete(key);
+        await reload();
+      } catch (err) {
+        await reload();
+        x.error.textContent = /Refresh first|Another team|version and session/.test(String(err))
+          ? txt("会话、权限或客户端版本已变化，或工作区正忙。本次未发送，请核对后再试。", "Session, permissions or client changed, or the workspace is busy. Nothing sent. Check before retrying.")
+          : txt("未能确认回复。请先核对会话和文件改动，避免重复发送。", "Reply unconfirmed. Check history and file changes before retrying.");
+      } finally {
+        delete x.d.dataset.busy;
+        x.body.inert = false;
+        x.actions();
+        if (!panel.hidden) box.focus();
+      }
+    });
+  }
+  return (data) => {
+    page = data;
+    panel.hidden = !data?.member_version || data.busy;
+    permissions.textContent = target + " · " + (data?.write
+      ? txt("可编辑文件", "Can edit files") : txt("只读", "Read only"));
+    enable();
+  };
+}
+
 function viewMemberHistory(job, call, id, member) {
   const app = names[teamClient(member)];
-  const x = sheet(txt("成员后续对话", "Member follow-ups"));
+  const direct = teamClient(member) === "opencode";
+  const x = sheet(direct ? txt("与成员对话", "Chat with member") : txt("成员后续对话", "Member follow-ups"));
   x.d.classList.add("member-history");
   const meta = group(instanceBadge(member),
     el("span", "desk-meta", txt("指派 #", "Assignment #") + call),
@@ -297,11 +388,18 @@ function viewMemberHistory(job, call, id, member) {
   earlier.hidden = true;
   const nav = group(status, earlier, newer);
   nav.classList.add("member-nav");
-  const note = el("p", "team-note", txt(
+  const note = el("p", "team-note", direct ? "" : txt(
     "仅在本机查看。引用会追加到主对话草稿，不会自动发送。",
     "Viewed locally. Quotes go to the lead draft and stay unsent.",
   ));
-  x.body.append(meta, nav, list, note);
+  if (direct) {
+    x.d.classList.add("opencode-member");
+    nav.prepend(meta);
+    x.body.append(nav, list, note);
+  } else {
+    x.body.append(meta, nav, list, note);
+  }
+  const update = direct ? openCodeComposer(x, job, call, member, status, () => load()) : null;
   let cursor, task;
   function render(turn) {
     const item = el("article", "member-turn");
@@ -335,7 +433,31 @@ function viewMemberHistory(job, call, id, member) {
       if (!x.d.open || request !== task) return;
       if (data?.thread_id !== id || data.call !== call || data.member !== member)
         throw new Error("Member changed");
+      if (direct && data.write !== job.chat.opencode_threads[call].write)
+        throw new Error("Permissions changed");
+      if (!before) {
+        update?.(data);
+        if (direct && !data.member_version && !data.busy)
+          note.textContent = txt("仅可查看。请检查当前组成员、写权限和本机 OpenCode 数据目录。", "Viewing only. Check the current roster, write access and local OpenCode data directory.");
+        else if (direct)
+          note.textContent = txt("仅手动引用的内容会加入主对话草稿。", "Only replies you quote are added to the lead draft.");
+      }
       const rows = data.turns.map(render);
+      if (direct && !before && !data.total) {
+        const index = job.chat.events.findIndex(e => e.type === "delegate" && e.call === call);
+        const assignment = job.chat.events[index];
+        const report = job.chat.events[index + 1];
+        if (assignment && report?.type === "report" && report.call === call) {
+          const original = el("article", "member-turn original-report");
+          original.append(
+            el("small", "desk-meta", txt("原指派", "Original assignment")),
+            el("p", "team-text", assignment.task),
+            el("small", "desk-meta", txt("成员报告", "Member report")),
+            el("p", "team-text", report.text),
+          );
+          rows.push(original);
+        }
+      }
       const height = list.scrollHeight;
       const top = list.scrollTop;
       if (!before) list.replaceChildren();
@@ -347,9 +469,10 @@ function viewMemberHistory(job, call, id, member) {
         ? txt(data.total + " 轮后续对话", data.total + (data.total === 1 ? " follow-up" : " follow-ups"))
         : txt("暂无后续对话", "No follow-ups yet")) +
         (data.busy ? txt(" · 正在回复", " · In progress") : "");
-      list.scrollTop = before ? top + list.scrollHeight - height : list.scrollHeight;
+      list.scrollTop = before ? top + list.scrollHeight - height : data.total ? list.scrollHeight : 0;
     } catch (error) {
       if (!x.d.open || request !== task) return;
+      update?.(null);
       list.replaceChildren();
       list.hidden = earlier.hidden = true;
       status.textContent = txt("无法读取后续对话", "Follow-ups unavailable");
@@ -392,13 +515,14 @@ function resumeClaudeMember(job, call, member) {
 function memberThreadLinks(job, call, id, member, canOpen) {
   const meta = el("div", "team-meta team-member-links");
   const codex = teamClient(member) === "codex";
+  const opencode = teamClient(member) === "opencode";
   appendThreadLinks(meta, id, txt("成员会话", "Member thread"));
   if (codex) appendTeamCheck(meta, job, [{ key: "codex:" + id, call }]);
   if (canOpen) meta.append(action(
-    txt("查看后续对话", "View follow-ups"), "team-path member-followups",
+    opencode ? txt("与成员对话", "Chat with member") : txt("查看后续对话", "View follow-ups"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
-  if (canOpen && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
+  if (canOpen && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
     const open = codex
       ? openTeamThread(job, id, call)
       : button(txt("在终端继续", "Continue in Terminal"), () =>
@@ -1187,6 +1311,7 @@ function renderConversation(job, team) {
     const failed = next?.type === "stopped" && next.reason === "failed";
     const client = teamClient(e.to);
     const threadId = client === "claude" ? job.chat.claude_threads?.[e.call]?.id
+      : client === "opencode" ? job.chat.opencode_threads?.[e.call]?.id
       : client === "codex" ? job.chat.codex_threads?.[e.call] : null;
     const stoppedWithSession = client === "claude" && threadId && next?.type === "stopped";
     const label = failed

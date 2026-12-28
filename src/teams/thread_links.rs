@@ -39,6 +39,7 @@ impl Job {
                     *call > 0
                         && !id.is_nil()
                         && !chat.claude_threads.contains_key(call)
+                        && !chat.opencode_threads.contains_key(call)
                         && to.split(':').next() == Some("codex"),
                     "Invalid Codex assignment"
                 );

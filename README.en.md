@@ -243,6 +243,8 @@ For a Claude Code member, Turnraft checks the local session after the CLI exits.
 
 Use `turnraft teams member-history RUN_ID --call 1` to inspect the first assignment. Add `--before N` with the returned `before` value to read earlier turns. The output contains unmasked messages.
 
+For verified OpenCode assignments, open [Chat with member](docs/opencode-member-en.png) to ask a follow-up in the original native session. The member uses a fresh restricted role with its original write scope. The lead only receives text you choose to share, and can still see shared file changes. Check the current OpenCode provider before sending. In the CLI, use `turnraft teams member-say RUN_ID --call 1 "Your question" --version MEMBER_VERSION` with the `member_version` from the latest history page. This command sends immediately and may incur charges.
+
 If a member fails, choose the same member or another teammate and click **Reassign**. Review the task, permissions and existing file changes before approving. This action never reuses automatic approval.
 
 If the lead fails after members report back, open the run and choose **Retry summary only**. Review the request and saved reports before confirming. Turnraft invokes the original lead with read-only permissions and skips all member calls. A native Codex lead resumes its thread, which can send prior history to the provider. Model charges may apply.

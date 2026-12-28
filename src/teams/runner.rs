@@ -147,15 +147,22 @@ pub fn shutdown() {
     }
 }
 
-fn answer(agent: &str, raw: String) -> Result<String> {
-    let text = if agent == "opencode" {
+pub(super) struct Reply {
+    pub text: String,
+    pub session: Option<String>,
+}
+fn answer(agent: &str, raw: String) -> Result<Reply> {
+    let (text, session) = if agent == "opencode" {
         opencode::answer(&raw)?
     } else {
-        raw
+        (raw, None)
     };
     ensure!(!text.trim().is_empty(), "{agent} returned no answer");
     ensure!(text.len() <= 96 * 1024, "{agent} answer exceeded 96 KiB");
-    Ok(text.trim().to_string())
+    Ok(Reply {
+        text: text.trim().to_string(),
+        session,
+    })
 }
 
 pub(super) fn invoke(
@@ -165,7 +172,7 @@ pub(super) fn invoke(
     prompt: &str,
     stop: &Path,
 ) -> Result<String> {
-    invoke_session(agent, write, workspace, prompt, stop, None)
+    Ok(invoke_session(agent, write, workspace, prompt, stop, None)?.text)
 }
 
 pub(super) fn invoke_session(
@@ -175,16 +182,41 @@ pub(super) fn invoke_session(
     prompt: &str,
     stop: &Path,
     session: Option<Uuid>,
-) -> Result<String> {
+) -> Result<Reply> {
     ensure!(!stop.exists(), "Cancelled");
     let agent = client(agent)?;
     let mut cmd = command(agent, write, workspace, stop)?;
+    if agent == "opencode" {
+        cmd.args(["--title", "Turnraft"]);
+    }
     if let Some(id) = session {
         ensure!(agent == "claude", "Unexpected member session");
         cmd.arg("--session-id").arg(id.to_string());
     }
     let raw = run(cmd, agent, workspace, stop, Some(prompt), session.is_some())?;
     answer(agent, raw)
+}
+
+pub(super) fn resume_opencode(
+    workspace: &Path,
+    write: bool,
+    id: &str,
+    prompt: &str,
+    stop: &Path,
+    verify: impl FnOnce(bool) -> Result<()>,
+) -> Result<String> {
+    let mut cmd = command("opencode", write, workspace, stop)?;
+    // v2 can create a new session for an unknown ID. Check the database
+    // and the selected CLI generation again after the version probe.
+    verify(cmd.get_args().any(|arg| arg == "--standalone"))?;
+    cmd.args(["--session", id]);
+    let raw = run(cmd, "opencode", workspace, stop, Some(prompt), false)?;
+    let reply = answer("opencode", raw)?;
+    ensure!(
+        reply.session.as_deref() == Some(id),
+        "OpenCode session changed"
+    );
+    Ok(reply.text)
 }
 
 // Keep the version check under the same cancellation and process-group

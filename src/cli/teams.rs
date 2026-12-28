@@ -55,7 +55,16 @@ pub enum TeamCommand {
     },
     /// Review assignments, progress or the final answer
     Show { run: String },
-    /// Read later Codex or Claude Code turns for one delegation locally, without contacting the lead
+    /// Send one private follow-up to an OpenCode member using the reviewed member_version
+    MemberSay {
+        run: String,
+        #[arg(long)]
+        call: usize,
+        message: String,
+        #[arg(long)]
+        version: String,
+    },
+    /// Read later Codex, Claude Code or OpenCode turns for one delegation locally, without contacting the lead
     MemberHistory {
         run: String,
         #[arg(long)]
@@ -168,6 +177,12 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         }
         Codex { run } => json!({"action":"codex","id":run}),
         Show { run } => json!({"action":"show","id":run}),
+        MemberSay {
+            run,
+            call,
+            message,
+            version,
+        } => json!({"action":"member-say","id":run,"call":call,"task":message,"version":version}),
         MemberHistory { run, call, before } => {
             json!({"action":"member-history","id":run,"call":call,"before":before})
         }
@@ -195,7 +210,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
     #[cfg(unix)]
     if matches!(
         req["action"].as_str(),
-        Some("plan" | "approve" | "summarize" | "chat" | "say" | "codex-check")
+        Some("plan" | "approve" | "summarize" | "chat" | "say" | "member-say" | "codex-check")
     ) {
         teams::watch_interrupts();
     }

@@ -75,16 +75,14 @@ pub(super) fn configure(
         .as_object_mut()
         .context("Invalid OpenCode agents in OPENCODE_CONFIG_CONTENT")?;
     roles.insert(name.clone(), role);
-    cmd.args([
-        "run", "--agent", &name, "--title", "Turnraft", "--format", "json",
-    ])
-    .env("OPENCODE_CONFIG_CONTENT", config.to_string());
+    cmd.args(["run", "--agent", &name, "--format", "json"])
+        .env("OPENCODE_CONFIG_CONTENT", config.to_string());
     Ok(())
 }
 
 // Intermediate text may precede a tool call. Only a completed final model
 // step can decide routing or be returned to the lead as a member report.
-pub(super) fn answer(raw: &str) -> Result<String> {
+pub(super) fn answer(raw: &str) -> Result<(String, Option<String>)> {
     let mut text = String::new();
     let mut complete = false;
     let mut active = false;
@@ -128,7 +126,7 @@ pub(super) fn answer(raw: &str) -> Result<String> {
         }
     }
     ensure!(complete, "OpenCode did not finish a reply");
-    Ok(text)
+    Ok((text, session))
 }
 
 #[cfg(test)]
@@ -147,7 +145,10 @@ mod tests {
 {"type":"text","part":{"text":"answer"}}
 {"type":"step_finish","part":{"reason":"stop"}}
 "#;
-        assert_eq!(answer(steps).unwrap(), "final answer");
+        assert_eq!(
+            answer(steps).unwrap(),
+            ("final answer".into(), Some("one".into()))
+        );
         for bad in [
             steps.replace("stop", "length"),
             steps.replacen("one", "two", 1),

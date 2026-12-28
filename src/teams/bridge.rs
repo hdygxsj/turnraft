@@ -12,6 +12,12 @@ pub(super) struct ClaudeLink {
     pub write: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct OpenCodeLink {
+    pub id: String,
+    pub write: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Conversation {
     pub events: Vec<Event>,
@@ -21,7 +27,9 @@ pub(super) struct Conversation {
     pub codex_threads: BTreeMap<usize, Uuid>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claude_threads: BTreeMap<usize, ClaudeLink>,
-    // Original Codex turn ID or fingerprint of the first Claude exchange.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opencode_threads: BTreeMap<usize, OpenCodeLink>,
+    // Original Codex turn ID or fingerprint of the first native exchange.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_turns: BTreeMap<usize, String>,
 }
@@ -302,14 +310,30 @@ Return a concise plain text report with the actual result or blockers. Use the t
                     id,
                     write,
                     &prompt,
-                    report.as_deref().ok(),
+                    report.as_ref().ok().map(|r| r.text.as_str()),
                 ) {
                     let chat = self.chat.as_mut().context("Not a conversation")?;
                     chat.claude_threads.insert(call, ClaudeLink { id, write });
                     chat.member_turns.insert(call, origin);
                 }
             }
-            report?
+            let reply = report?;
+            if let Some(id) = reply.session {
+                let link = OpenCodeLink { id, write };
+                if let Ok(origin) = followups::bind_opencode(
+                    &team.workspace,
+                    &link,
+                    &self.current,
+                    &prompt,
+                    &reply.text,
+                ) {
+                    let chat = self.chat.as_mut().context("Not a conversation")?;
+                    let boundary = digest(&(origin, chat.events.last(), &reply.text))?;
+                    chat.opencode_threads.insert(call, link);
+                    chat.member_turns.insert(call, boundary);
+                }
+            }
+            reply.text
         };
         self.chat
             .as_mut()
