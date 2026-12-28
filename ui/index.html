@@ -4,9 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Turnraft</title>
+    <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="app.css" />
     <script defer src="filters.js"></script>
     <script defer src="management.js"></script>
+    <script defer src="navigation.js"></script>
     <script defer src="projects.js"></script>
     <script defer src="copy-review.js"></script>
     <link rel="stylesheet" href="workspace.css" />
@@ -39,14 +41,14 @@
     <script defer src="routine.js"></script>
     <script defer src="studio.js"></script>
     <script defer src="diagnostics.js"></script>
+    <link rel="stylesheet" href="harbor.css" />
     <script defer src="app.js"></script>
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
-        <img src="mark.svg" alt="" width="28" height="28" /><strong
-          >Turnraft</strong
-        >
+        <img src="mark.svg" alt="" width="38" height="38" draggable="false" />
+        <strong>Turnraft</strong>
       </div>
       <nav class="views">
         <button id="view-projects"></button>
@@ -143,7 +145,7 @@
     </aside>
     <main>
       <section class="empty" id="empty" role="status">
-        <img src="mark.svg" width="52" height="52" alt="" />
+        <img src="mark.svg" width="96" height="96" alt="" draggable="false" />
         <h2 id="notice"></h2>
         <p id="detail"></p>
       </section>

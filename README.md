@@ -1,3 +1,5 @@
+![Turnraft](src-tauri/icons/128x128.png)
+
 # Turnraft
 
 在不同编程 Agent 之间复制会话，在同一工作区指挥多个 Agent 协作。桌面应用和命令行共享 Rust 核心，当前主要在 macOS 上验证。

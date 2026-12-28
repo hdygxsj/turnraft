@@ -1,14 +1,15 @@
 /* Compact rail keeps the project tree visible at the minimum window size. */
 body,
 body:has(#workspace:not([hidden])) {
-  --nav: 74px;
+  --nav: 76px;
+  --masthead: 56px;
   padding-left: var(--nav);
-  grid-template-rows: 50px minmax(0, 1fr);
+  grid-template-rows: var(--masthead) minmax(0, 1fr);
 }
 .topbar {
   margin-left: calc(-1 * var(--nav));
   grid-template-columns: auto 1fr auto;
-  padding-inline: 22px;
+  padding-inline: 19px;
 }
 #desk-caption {
   font-size: 13px;
@@ -20,7 +21,7 @@ body:has(#workspace:not([hidden])) {
 .topbar .views {
   position: fixed;
   left: 0;
-  top: 50px;
+  top: var(--masthead);
   bottom: 0;
   width: var(--nav);
   flex-direction: column;

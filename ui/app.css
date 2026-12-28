@@ -3,24 +3,24 @@
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   font-size: 14px;
   color-scheme: light;
-  --ink: #202425;
-  --muted: #60686a;
-  --rule: #e5e8e8;
-  --green: #12604f;
-  --rail: #f7f8f8;
-  --wash: #ecefee;
-  --selected: #dfeee9;
+  --ink: #203b40;
+  --muted: #52696d;
+  --rule: #dae7e3;
+  --green: #086b61;
+  --rail: #f4f9f6;
+  --wash: #e8f2ee;
+  --selected: #ccefe5;
   --paper: #fff;
   --claude: #9d4427;
   --claude-bg: #fbece3;
   --hint: #724212;
   --warning: #fdf3df;
-  --ring: #237966;
-  --hover: #0d4b3e;
+  --ring: #0c786c;
+  --hover: #05574f;
   --on: #fff;
   --shadow: 0 12px 34px #16241f1c, 0 2px 7px #16241f12;
-  --code: #f6f7f7;
-  --field: #dce0df;
+  --code: #f3f7f6;
+  --field: #cfdfdb;
   --floating: #fff;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
@@ -29,24 +29,24 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --ink: #ebeded;
-    --muted: #adb4b5;
-    --rule: #363a3b;
-    --green: #91dfc6;
-    --rail: #191b1c;
-    --wash: #2c3031;
-    --selected: #243f38;
-    --paper: #202223;
+    --ink: #eaf6f2;
+    --muted: #b0c8c6;
+    --rule: #34494c;
+    --green: #8ce5ce;
+    --rail: #142327;
+    --wash: #253b40;
+    --selected: #204b47;
+    --paper: #192b2f;
     --claude: #ffb99d;
     --claude-bg: #482f27;
     --hint: #fad993;
     --warning: #403324;
-    --ring: #a2dbbf;
-    --hover: #b4e7d4;
-    --on: #12291f;
-    --field: #424748;
-    --code: #191b1c;
-    --floating: #292c2d;
+    --ring: #8be7d1;
+    --hover: #b2f5df;
+    --on: #10332e;
+    --field: #415c60;
+    --code: #142327;
+    --floating: #20353a;
     --shadow: 0 14px 36px #0005, 0 2px 6px #0003;
   }
 }
@@ -141,9 +141,8 @@ aside {
   user-select: none;
 }
 .brand strong {
-  font-size: 18px;
-  letter-spacing: -0.025em;
-  font-weight: 720;
+  font: 800 21px/1 ui-rounded, "SF Pro Rounded", "Avenir Next", system-ui, sans-serif;
+  letter-spacing: -0.035em;
 }
 .icon {
   display: grid;
@@ -436,12 +435,12 @@ kbd {
 #reader {
   flex: 1;
   --gutter: max(clamp(20px, 3.5vw, 48px), (100% - 752px) / 2);
-  --bubble: #f1f3f3;
+  --bubble: #eaf3f0;
   --prose: var(--ink);
 }
 @media (prefers-color-scheme: dark) {
   #reader {
-    --bubble: #303334;
+    --bubble: #263e43;
     --prose: var(--ink);
   }
 }

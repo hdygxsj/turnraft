@@ -1,0 +1,173 @@
+/* The navigation illustrations use the same ink and paper as the kitten. */
+:root {
+  --nav-honey: #ffac55;
+  --nav-gold: #ffda7d;
+  --nav-iris: #c7b9fa;
+  --nav-cream: #fff9e9;
+  --nav-pool: #81dfc7;
+  --nav-blue: #9cdafb;
+  --nav-peach: #ffab95;
+  --nav-ink: #24494e;
+  --nav-panel: #fffdf7;
+  --nav-active: #d4f3e8;
+  --nav-border: #9fdccb;
+  --pool: #e2f6f0;
+  --folder: #fed689;
+  --folder-ink: #79582f;
+  --radius: 11px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nav-panel: #112024;
+    --nav-active: #28514d;
+    --nav-border: #3d746c;
+    --nav-ink: #14272c;
+    --pool: #224540;
+    --folder: #c5904e;
+    --folder-ink: #ffe2a4;
+  }
+}
+.topbar { background: var(--nav-panel); }
+.topbar .views {
+  --gap: 3px;
+  --pad: 8px;
+  padding: var(--pad) 6px;
+  gap: var(--gap);
+  background: var(--nav-panel);
+  scrollbar-width: none;
+}
+.topbar .views::-webkit-scrollbar { display: none; }
+.topbar .views hr {
+  width: 45%;
+  margin: 3px 0;
+  flex: none;
+}
+.topbar .views button {
+  /* Twelve actions, thirteen gaps, two separators. Keep Inbox in reach. */
+  height: clamp(35px, calc((100vh - var(--masthead) - 2 * var(--pad) - 13 * var(--gap) - 14px) / 12), 62px);
+  gap: 4px;
+  border-radius: 13px;
+  font-weight: 570;
+  font-size: 11px;
+}
+.topbar .views button:hover { background: var(--wash); }
+.topbar .views button[aria-pressed="true"] {
+  color: var(--green);
+  box-shadow: inset 0 0 0 1px var(--nav-border);
+  background: var(--nav-active);
+  font-weight: 700;
+}
+.topbar .views svg {
+  width: 24px;
+  height: 24px;
+  stroke: var(--nav-ink);
+  stroke-width: 1.8;
+}
+@media (prefers-color-scheme: dark) {
+  .topbar .views svg { filter: drop-shadow(0 1px 0 #b7e6da60); }
+}
+@media (max-width: 1000px), (max-height: 650px) {
+  body, body:has(#workspace:not([hidden])) {
+    --nav: 56px;
+    --masthead: 50px;
+  }
+  .topbar { padding-inline: 12px; }
+  .brand img { width: 32px; height: 32px; }
+  .topbar .views { --gap: 2px; --pad: 6px; }
+  .topbar .views button { font-size: 0; gap: 0; }
+  .topbar .views svg { width: 23px; height: 23px; }
+}
+@media (min-height: 651px) and (max-height: 715px) {
+  .topbar .views button { gap: 2px; }
+  .topbar .views svg { width: 22px; height: 22px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .brand:hover img { animation: bob 700ms ease-out; }
+  @keyframes bob {
+    25% { transform: translateY(-2px) rotate(-7deg); }
+    62% { transform: translateY(1px) rotate(4deg); }
+  }
+}
+#desk-caption { font-weight: 570; }
+.utilities { gap: 7px; }
+.utilities .icon, #language { border-radius: 10px; }
+#language { padding: 6px 10px; font-weight: 550; }
+#list {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+#list > * { flex: none; }
+/* The lighthouse yields every pixel to actual projects as the list grows. */
+#list::after {
+  content: "";
+  flex: 1 0 0;
+  min-height: 0;
+  margin-inline: -8px;
+  background: url(harbor.svg) center bottom / 100% auto no-repeat;
+  /* Avoid a sliver of water below the last project in short windows. */
+  -webkit-mask-image: linear-gradient(transparent 10px, black 46px);
+  mask-image: linear-gradient(transparent 10px, black 46px);
+  opacity: .72;
+  pointer-events: none;
+}
+@media (prefers-color-scheme: dark) {
+  #list::after { opacity: .44; }
+}
+.side-foot {
+  color: var(--green);
+  font-weight: 550;
+  min-height: 46px;
+  background: var(--pool);
+}
+.search, .selector, .choice, .row, .project-row, .desk-picker,
+.secondary, .primary, .segments, .icon {
+  border-radius: var(--radius);
+}
+.search {
+  height: 36px;
+  box-shadow: 0 2px 3px #0d4f4807;
+}
+.search:focus-within { box-shadow: 0 0 0 2px var(--selected); }
+#list .project-row svg:nth-child(2) {
+  stroke: var(--folder-ink);
+  fill: var(--folder);
+  stroke-width: 1.65;
+  width: 18px;
+}
+#list .active-folder svg:nth-child(2) {
+  stroke: var(--green);
+  fill: var(--nav-pool);
+}
+.project-row { font-size: 14px; }
+.project-row small { font-size: 12px; font-weight: 550; }
+.branch::before { background: var(--field); }
+.session-row[aria-current="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--nav-border);
+}
+.choice[aria-pressed="true"] {
+  color: var(--green);
+  font-weight: 620;
+}
+.session-head h1, .tool-heading h1, h2 { font-weight: 680; }
+.question .message-body, .team-user {
+  background: var(--pool);
+  border-radius: 17px 17px 5px 17px;
+}
+.session-head, #actions { border-color: var(--rule); }
+.primary:enabled {
+  box-shadow: inset 0 -2px 0 #032d2d24, 0 2px 4px #1035310d;
+}
+.primary:enabled:active { box-shadow: inset 0 2px 2px #102e2d24; }
+.secondary { border-color: var(--field); }
+dialog { border-radius: 19px; }
+dialog::backdrop { background: #09282f61; }
+.empty img { margin-bottom: 15px; }
+#empty h2 { font-size: 18px; }
+@media (forced-colors: active) {
+  .topbar .views button[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .topbar .views svg { stroke: CanvasText; filter: none; }
+  .topbar .views path { fill: none; }
+  #list::after { background: none; }
+}

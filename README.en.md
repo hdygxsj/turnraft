@@ -1,10 +1,12 @@
+![Turnraft](src-tauri/icons/128x128.png)
+
 # Turnraft
 
 [简体中文](README.md) · [Contributor guide](CONTRIBUTING.md) · [Security](SECURITY.md) · [Team protocol](docs/bridge.md)
 
 Copy coding conversations between agents, or talk to one lead agent and let it delegate work in a shared project. A Rust library powers both the macOS desktop app and the CLI. The Linux CLI is available as a preview.
 
-![Project browser with synthetic conversations](docs/project-overview.png)
+![Project browser with synthetic conversations](docs/project-overview-en.png)
 
 ## Start with a read-only check
 

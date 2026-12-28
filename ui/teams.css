@@ -1,6 +1,3 @@
-.topbar .views button {
-  height: clamp(42px, 6.65vh, 58px);
-}
 .team-new {
   display: flex;
   justify-content: center;

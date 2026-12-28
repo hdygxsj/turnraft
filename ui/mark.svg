@@ -1,18 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
-<defs>
-  <linearGradient id="sea" x1="0" y1="0" x2=".8" y2="1">
-    <stop stop-color="#20ad96"/><stop offset=".54" stop-color="#087668"/><stop offset="1" stop-color="#03403f"/>
-  </linearGradient>
-  <linearGradient id="sail" x2=".85" y2="1"><stop stop-color="#d6ffef"/><stop offset="1" stop-color="#60d7be"/></linearGradient>
-  <linearGradient id="edge" x2="1" y2=".1"><stop stop-color="#96f8d6"/><stop offset="1" stop-color="#24bda6"/></linearGradient>
-</defs>
-<rect width="124" height="124" x="2" y="2" rx="30" fill="url(#sea)"/>
-<rect width="122" height="122" x="3" y="3" rx="29" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="2"/>
-<path fill="#003338" opacity=".42" d="m19 65 50-36 8 10 32 19-28 44-34-3Z"/>
-<path fill="url(#sail)" d="m30 66 39-43-7 53Z"/>
-<path fill="#effff8" d="M69 23 90 62 62 76Z"/>
-<path fill="#fff" d="m16 55 54 21-22 21Z"/>
-<path fill="url(#edge)" d="M48 97 112 50 84 94q-2 3-6 3Z"/>
-<path fill="#19a88f" d="m48 97 14-28 8 7Z"/>
-<path fill="#bbffe4" d="m62 69 50-19-42 26Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024" fill="none">
+  <title>Turnraft</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#cefaec"/>
+      <stop offset="1" stop-color="#70d6c3"/>
+    </linearGradient>
+    <path id="head" d="M26 48C25 37 26 17 31 15C35 13 47 21 54 27Q64 25 74 27C81 21 93 13 97 15C102 17 103 37 102 48C107 55 108 66 103 74Q94 88 64 88Q34 88 25 74C20 66 21 55 26 48Z"/>
+    <clipPath id="face"><use href="#head"/></clipPath>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="31" fill="url(#sky)"/>
+  <path d="M2 69Q20 60 36 70T68 70T103 70Q115 64 126 66V94Q113 101 94 94T59 93T23 93L2 89Z" fill="#edfff5" opacity=".56"/>
+  <g stroke="#173a40" stroke-linecap="round" stroke-linejoin="round">
+    <!-- A ginger kitten peeking over the gunwale. -->
+    <use href="#head" fill="#fff8e6"/>
+    <g clip-path="url(#face)" stroke="none">
+      <path d="M18 10H110V55Q73 59 68 41Q64 33 60 41C53 56 36 57 18 53Z" fill="#f6a442"/>
+      <path d="M48 24L51 32Q54 39 57 32L58 24M70 23L72 32Q75 38 78 31L80 23" fill="#d9782c"/>
+      <path d="M20 61Q30 76 64 76T108 61L99 96H26Z" fill="#f2e3c6"/>
+    </g>
+    <use href="#head" stroke-width="5"/>
+    <path d="M33 40L34 25L45 33M95 40L94 25L83 33" fill="#ffad8c" stroke-width="2.8"/>
+    <g fill="#18383c" stroke="none">
+      <ellipse cx="44" cy="54" rx="5" ry="6.5"/>
+      <ellipse cx="84" cy="54" rx="5" ry="6.5"/>
+      <path d="M60 55Q60 53 64 53T68 55L64 60Z"/>
+    </g>
+    <path d="M56 60C56 66 64 65 64 59C64 65 72 66 72 60" stroke-width="3.5"/>
+    <path d="M35 63h5m48 0h5" stroke="#fd9280" stroke-width="5"/>
+    <path d="M42 52h.2M82 52h.2" stroke="#fff" stroke-width="2.7"/>
+    <!-- One sheet of folded paper, lit from the left. -->
+    <path d="M11 70L64 87L117 70L90 107L38 107Z" fill="#fffef5" stroke-width="5"/>
+    <path d="M38 107L63 87L117 70L90 107Z" fill="#1bb09d" stroke-width="4"/>
+    <path d="M44 104L65 89L106 76L89 87Z" fill="#94f2ce" stroke="none"/>
+    <path d="M17 75L38 104L47 97Z" fill="#bdeee0" stroke="none"/>
+    <path d="M11 70L64 87L117 70L90 107L38 107Z" stroke-width="5"/>
+    <path d="M36 78C36 66 53 68 53 80C53 91 36 88 36 78ZM92 78C92 66 75 68 75 80C75 91 92 88 92 78Z" fill="#fff8e6" stroke-width="4.4"/>
+    <path d="M30 112Q37 116 44 112T58 112T72 112T86 112Q93 116 99 112" stroke="#fffef5" stroke-width="5"/>
+  </g>
+  <path d="M14 38Q15 47 22 48Q15 49 14 58Q13 49 6 48Q13 47 14 38M113 22Q114 30 121 31Q114 32 113 41Q112 32 105 31Q112 30 113 22" fill="#fffef5"/>
 </svg>

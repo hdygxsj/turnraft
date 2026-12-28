@@ -20,7 +20,7 @@ function renderViews() {
     ["api", "api", "api"],
   ]) {
     const b = $("view-" + view);
-    b.replaceChildren(icon(symbol), t(label));
+    b.replaceChildren(navigationIcon(view, symbol), t(label));
     b.setAttribute("aria-pressed", String((toolPage || "projects") === view));
   }
   renderDeskNav();
