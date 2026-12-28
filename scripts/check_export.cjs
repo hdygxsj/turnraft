@@ -80,14 +80,19 @@ async function check(browser, en) {
   await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
-    if (cmd === "review_export" || cmd === "export_session") {
+    if (["review_export", "export_session", "inspect_export"].includes(cmd)) {
       const params = [
         "export",
         args.key,
         "--format",
         args.format,
-        ...(args.mask ? [] : ["--unmasked"]),
+        ...(args.mask !== false ? [] : ["--unmasked"]),
       ];
+      if (args.selection) {
+        params.push("--source-version", args.selection.version);
+        for (const n of args.selection.records) params.push("--hide-record", String(n));
+      }
+      if (cmd === "inspect_export") return cli(...params, "--inspect-records", args.token);
       if (cmd === "review_export") {
         const r = cli(...params, "--dry-run");
         if (args.format === "md" && !args.mask)
@@ -175,6 +180,7 @@ async function check(browser, en) {
   await ready();
   await mask.uncheck();
   assert.equal(await links.count(), 0);
+  assert(await d.locator(".export-inspect").isHidden());
   assert(await save.isDisabled());
   await picker.click();
   await page.getByRole("option", { name: "HTML", exact: true }).click();
@@ -213,6 +219,69 @@ async function check(browser, en) {
   await page.mouse.move(0, 0);
   assert(await d.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
   await shot("withheld");
+  const panel = page.locator(".export-records[open]");
+  const inspect = d.locator(".export-inspect");
+  const search = panel.locator("input[type=search]");
+  const checks = panel.locator("input[type=checkbox]");
+  const apply = panel.locator(".primary");
+  await inspect.click();
+  await search.waitFor();
+  assert.doesNotMatch(await panel.textContent(), /test-marker|linked-marker/);
+  assert.equal(await checks.count(), 7);
+  assert(await panel.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  assert(await search.evaluate(n => n === document.activeElement));
+  await checks.first().check();
+  await page.mouse.move(0, 0);
+  await panel.locator(".export-list").evaluate(n => n.scrollTop = 0);
+  await shot("records");
+  await search.fill("checkout.test.ts");
+  await panel.locator("mark").first().waitFor();
+  assert.equal(await checks.count(), 2);
+  await page.mouse.move(0, 0);
+  await shot("matches");
+  await checks.first().check();
+  await panel.locator("[aria-pressed]").click();
+  assert.equal(await checks.count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await checks.count(), 2);
+  await apply.click();
+  await ready();
+  assert.equal(await d.locator(".export-counts strong").nth(1).innerText(), "5");
+  assert(await mask.isDisabled());
+  await picker.click();
+  await page.getByRole("option", { name: "JSON", exact: true }).click();
+  await ready();
+  await inspect.click();
+  await search.waitFor();
+  assert.doesNotMatch(await panel.textContent(), /Review the checkout|检查订单测试|\bdiff\b|\bRead\b/);
+  assert.equal(await panel.locator("input:checked").count(), 2);
+  await page.keyboard.press("Escape");
+  await d.locator(".export-clear").click();
+  await ready();
+  assert(await mask.isEnabled());
+  await picker.click();
+  await page.getByRole("option", { name: "HTML", exact: true }).click();
+  await ready();
+  await inspect.click();
+  await search.fill("#9");
+  await panel.getByText("Changed", {exact:true}).waitFor();
+  await panel.locator("output").filter({hasText: "1 – 1 / 1"}).waitFor();
+  await checks.check();
+  records[8].content = "New value";
+  write();
+  await apply.click();
+  await d.locator(".desk-error:not(:empty)").waitFor();
+  assert(await save.isDisabled());
+  assert(!fs.existsSync(path));
+  await d.locator(".export-clear").click();
+  await ready();
+  await inspect.click();
+  await search.fill("#9");
+  await panel.getByText("New value", {exact:true}).waitFor();
+  await panel.locator("output").filter({hasText: "1 – 1 / 1"}).waitFor();
+  await checks.check();
+  await apply.click();
+  await ready();
   await save.click();
   await d.waitFor({ state: "detached" });
   const html = fs.readFileSync(path, "utf8");
@@ -220,7 +289,8 @@ async function check(browser, en) {
   assert.match(html, /checkout.test.ts/);
   assert.match(html, /<aside>Tool call /);
   assert.match(html, /<aside>Tool result /);
-  assert.equal(html.match(/\[REDACTED\]/g).length, 2);
+  assert.equal(html.match(/\[REDACTED\]/g).length, 3);
+  assert.doesNotMatch(html, /New value/);
   const requests = [];
   page.on("request", (r) => requests.push(r.url()));
   await page.setViewportSize({ width: en ? 390 : 880, height: 820 });

@@ -309,6 +309,7 @@ fn main() {
             desktop::desk_request,
             desktop::test_stdio,
             desktop::review_export,
+            desktop::inspect_export,
             desktop::export_session,
             desktop::resume_session,
             desktop::resume_claude_member,

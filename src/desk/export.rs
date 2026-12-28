@@ -27,6 +27,7 @@ impl std::fmt::Display for Withheld {
             MaskReason::Credential => "possible credential",
             MaskReason::PrivateKey => "private key block",
             MaskReason::LinkedTool => "linked tool record",
+            MaskReason::Manual => "selected manually",
         };
         write!(f, "#{} {} · {reason}", self.record, self.kind)
     }
@@ -49,9 +50,31 @@ pub struct ExportReview {
     pub first_record: Option<usize>,
 }
 
+// Exempt only exact numeric JSON counters from the broad legacy check.
+// Keep duplicate keys, malformed fields and short credentials in the rest of
+// the original text visible to the matcher. Never parse into a lossy map.
+static USAGE_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?ix)[,{]\s*"(?:token_?count|(?:max|total|prompt|completion|input|output|reasoning|reasoning_?output|cached_?input|cache_?(?:creation|read)_?input|max_?(?:output|completion))_?tokens)"\s*:\s*[0-9]+"#).unwrap()
+});
+
+fn legacy_match(text: &str) -> bool {
+    if !KEYS.is_match(text) {
+        return false;
+    }
+    let stripped = USAGE_FIELD.replace_all(text, |c: &regex::Captures<'_>| {
+        let field = c.get(0).unwrap();
+        if text[field.end()..].trim_start().starts_with([',', '}']) {
+            String::from(" 0")
+        } else {
+            field.as_str().to_owned()
+        }
+    });
+    matches!(stripped, std::borrow::Cow::Borrowed(_)) || KEYS.is_match(&stripped)
+}
+
 fn additional_match(m: &Message) -> bool {
     // Keep the older export-specific checks (including short assignments).
-    KEYS.is_match(&m.text)
+    legacy_match(&m.text)
         || match &m.detail {
             Some(Detail::Call { name, id }) => KEYS.is_match(name) || KEYS.is_match(id),
             Some(Detail::Result { id, .. }) => KEYS.is_match(id),
@@ -121,21 +144,50 @@ fn protected_message(
     })
 }
 
+#[derive(Serialize)]
+pub struct ExportRecord {
+    record: usize,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<MaskReason>,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+}
+
+#[derive(Default)]
+struct Document {
+    content: String,
+    hidden: usize,
+    withheld: Vec<Withheld>,
+    inspection: Vec<ExportRecord>,
+}
+
 fn document(
     chat: &Chat,
     format: &str,
     mask: bool,
     start: usize,
-) -> Result<(String, usize, Vec<Withheld>)> {
+    selected: &[usize],
+    inspect: bool,
+) -> Result<Document> {
     let first_record = (start > 0).then_some(start + 1);
     ensure!(matches!(format, "json" | "md" | "html"), "Invalid format");
     if !mask {
-        return Ok((
-            render(chat, &chat.messages[start..], format, &[], first_record)?,
-            0,
-            Vec::new(),
-        ));
+        ensure!(selected.is_empty() && !inspect, "Masking is required");
+        return Ok(Document {
+            content: render(chat, &chat.messages[start..], format, &[], first_record)?,
+            ..Default::default()
+        });
     }
+    ensure!(
+        selected
+            .iter()
+            .all(|&n| n > start && n <= chat.messages.len()),
+        "Record outside export range"
+    );
     let home = dirs::home_dir();
     let protect = |s: &str| match &home {
         Some(path) => s.replace(path.to_string_lossy().as_ref(), "~"),
@@ -147,67 +199,115 @@ fn document(
     } else {
         PathBuf::from(protect(&path))
     };
-    // A key may start before the boundary or an earlier sensitive call
-    // may share its ID with a later result. Compute the full mask first.
-    let flags = chat.sensitive_mask(additional_match);
+    // Key bodies and linked tools can cross the additions boundary.
+    let flags = chat.sensitive_mask(|index, m| {
+        if additional_match(m) {
+            Some(MaskReason::Credential)
+        } else {
+            selected
+                .binary_search(&(index + 1))
+                .is_ok()
+                .then_some(MaskReason::Manual)
+        }
+    });
     let flags = &flags[start..];
-    let count = flags.iter().flatten().count();
-    let withheld = flags
-        .iter()
-        .enumerate()
-        .filter_map(|(i, reason)| {
-            reason.map(|reason| Withheld {
-                record: start + i + 1,
-                kind: record_type(&chat.messages[start + i]),
-                reason,
-            })
-        })
-        .take(32)
-        .collect();
-    let labels = chat
-        .messages
-        .iter()
-        .skip(start)
-        .zip(flags)
-        .map(|(m, &hide)| hide.is_some().then(|| record_type(m)))
-        .collect::<Vec<_>>();
-    let safe = Chat {
+    let source = &chat.messages[start..];
+    let mut doc = Document::default();
+    let mut safe = Chat {
         project,
         skipped: chat.skipped.clone(),
-        messages: chat
-            .messages
-            .iter()
-            .skip(start)
-            .zip(flags)
-            .map(|(m, &hide)| protected_message(m, hide.is_some(), &protect))
-            .collect::<Result<_>>()?,
+        messages: Vec::with_capacity(source.len()),
     };
-    Ok((
-        render(&safe, &safe.messages, format, &labels, first_record)?,
-        count,
-        withheld,
-    ))
+    let mut labels = Vec::with_capacity(source.len());
+    for (i, (m, &reason)) in source.iter().zip(flags).enumerate() {
+        if let Some(reason) = reason {
+            doc.hidden += 1;
+            if doc.withheld.len() < 32 {
+                doc.withheld.push(Withheld {
+                    record: start + i + 1,
+                    kind: record_type(m),
+                    reason,
+                });
+            }
+        }
+        labels.push(reason.map(|_| record_type(m)));
+        safe.messages
+            .push(protected_message(m, reason.is_some(), &protect)?);
+    }
+    doc.content = render(&safe, &safe.messages, format, &labels, first_record)?;
+    if inspect {
+        // Move only already protected content across the IPC boundary.
+        for (i, m) in safe.messages.into_iter().enumerate() {
+            let (name, id) = match m.detail {
+                Some(Detail::Call { name, id }) => (Some(name), Some(id)),
+                Some(Detail::Result { id, .. }) => (None, Some(id)),
+                _ => (None, None),
+            };
+            doc.inspection.push(ExportRecord {
+                record: start + i + 1,
+                kind: record_type(&source[i]),
+                reason: flags[i],
+                text: m.text,
+                name,
+                id,
+            });
+        }
+    }
+    Ok(doc)
 }
 
 pub fn export(chat: &Chat, format: &str, mask: bool) -> Result<String> {
-    Ok(document(chat, format, mask, 0)?.0)
+    Ok(document(chat, format, mask, 0, &[], false)?.content)
 }
 
-impl Library {
-    fn export_document(
-        &self,
-        key: &str,
-        format: &str,
-        mask: bool,
-        scope: ExportScope<'_>,
-    ) -> Result<(ExportReview, String)> {
+#[derive(Clone, Copy)]
+pub struct ExportRequest<'a> {
+    pub key: &'a str,
+    pub format: &'a str,
+    pub mask: bool,
+    pub scope: ExportScope<'a>,
+    pub hide: &'a [usize],
+    pub source_version: Option<&'a str>,
+}
+
+impl<'a> ExportRequest<'a> {
+    pub fn new(key: &'a str, format: &'a str, mask: bool, scope: ExportScope<'a>) -> Self {
+        Self {
+            key,
+            format,
+            mask,
+            scope,
+            hide: &[],
+            source_version: None,
+        }
+    }
+
+    fn prepare(self, lib: &Library, inspect: bool) -> Result<(ExportReview, Document)> {
+        let Self {
+            key,
+            format,
+            mask,
+            scope,
+            hide,
+            source_version,
+        } = self;
+        ensure!(
+            hide.is_empty() || source_version.is_some(),
+            "Manual selection requires a source version"
+        );
+        let mut selected = hide.to_vec();
+        selected.sort_unstable();
+        ensure!(
+            !selected.windows(2).any(|w| w[0] == w[1]),
+            "Duplicate record"
+        );
         let (chat, version, start) = match scope {
             ExportScope::Full => {
-                let p = self.preview(key)?;
-                (p.chat, p.version, 0)
+                let (chat, version) = Scan::new(lib).source(key, true)?;
+                (chat, version, 0)
             }
             ExportScope::Added { version: expected } => {
-                let (chat, version, saved) = self.verified_extension(key)?;
+                let (chat, version, saved) = lib.verified_extension(key)?;
                 ensure!(
                     expected.is_none_or(|v| v == version),
                     "Added records changed. Verify the copy again."
@@ -215,8 +315,12 @@ impl Library {
                 (chat, version, saved.records)
             }
         };
-        let (mut content, hidden_records, withheld) = document(&chat, format, mask, start)?;
-        content.push('\n');
+        ensure!(
+            source_version.is_none_or(|v| v == version),
+            "Export preview expired. Review the session and options again."
+        );
+        let mut doc = document(&chat, format, mask, start, &selected, inspect)?;
+        doc.content.push('\n');
         let mut digest = Sha256::new();
         let first_record = (start > 0).then_some(start + 1);
         if let Some(first) = first_record {
@@ -227,71 +331,46 @@ impl Library {
         } else {
             serde_json::to_writer(&mut digest, &("export-v1", key, &version, format, mask))?;
         }
-        digest.update(content.as_bytes());
+        if !selected.is_empty() {
+            serde_json::to_writer(&mut digest, &("hide-records-v1", &selected))?;
+        }
+        digest.update(doc.content.as_bytes());
         Ok((
             ExportReview {
                 token: format!("{:x}", digest.finalize()),
                 first_record,
                 records: chat.messages.len() - start,
-                hidden_records,
-                withheld,
-                source_version: (hidden_records > 0).then_some(version),
+                hidden_records: doc.hidden,
+                withheld: std::mem::take(&mut doc.withheld),
+                source_version: mask.then_some(version),
                 images: chat.messages[start..]
                     .iter()
                     .map(Message::image_count)
                     .sum(),
-                bytes: content.len(),
+                bytes: doc.content.len(),
                 masked: mask,
                 format: format.into(),
             },
-            content,
+            doc,
         ))
     }
 
-    pub fn review_export(&self, key: &str, format: &str, mask: bool) -> Result<ExportReview> {
-        self.review_export_scope(key, format, mask, ExportScope::Full)
+    pub fn review(self, lib: &Library) -> Result<ExportReview> {
+        Ok(self.prepare(lib, false)?.0)
     }
-
-    pub fn review_export_scope(
-        &self,
-        key: &str,
-        format: &str,
-        mask: bool,
-        scope: ExportScope<'_>,
-    ) -> Result<ExportReview> {
-        Ok(self.export_document(key, format, mask, scope)?.0)
+    pub fn text(self, lib: &Library) -> Result<String> {
+        Ok(self.prepare(lib, false)?.1.content)
     }
-
-    pub fn export_additions(&self, key: &str, format: &str, mask: bool) -> Result<String> {
-        let (chat, _, saved) = self.verified_extension(key)?;
-        Ok(document(&chat, format, mask, saved.records)?.0)
+    pub fn inspect(self, lib: &Library, token: &str) -> Result<Vec<ExportRecord>> {
+        let (review, doc) = self.prepare(lib, true)?;
+        review.verify(token)?;
+        Ok(doc.inspection)
     }
-
-    pub fn save_export(
-        &self,
-        key: &str,
-        format: &str,
-        mask: bool,
-        token: &str,
-        path: &Path,
-    ) -> Result<ExportReview> {
-        self.save_export_scope(key, format, mask, token, path, ExportScope::Full)
-    }
-
-    pub fn save_export_scope(
-        &self,
-        key: &str,
-        format: &str,
-        mask: bool,
-        token: &str,
-        path: &Path,
-        scope: ExportScope<'_>,
-    ) -> Result<ExportReview> {
-        let (review, content) = self.export_document(key, format, mask, scope)?;
-        ensure!(
-            token == review.token,
-            "Export preview expired. Review the session and options again."
-        );
+    pub fn save(self, lib: &Library, token: &str, path: &Path) -> Result<ExportReview> {
+        let (review, doc) = self.prepare(lib, false)?;
+        review.verify(token)?;
+        let content = doc.content;
+        let format = self.format;
         ensure!(
             path.extension().and_then(|s| s.to_str()) == Some(format),
             "Check the filename extension"
@@ -305,6 +384,56 @@ impl Library {
         file.as_file().sync_all()?;
         file.persist_noclobber(path).map_err(|err| err.error)?;
         Ok(review)
+    }
+}
+
+impl ExportReview {
+    fn verify(&self, token: &str) -> Result<()> {
+        ensure!(
+            self.token == token,
+            "Export preview expired. Review the session and options again."
+        );
+        Ok(())
+    }
+}
+
+impl Library {
+    pub fn review_export(&self, key: &str, format: &str, mask: bool) -> Result<ExportReview> {
+        self.review_export_scope(key, format, mask, ExportScope::Full)
+    }
+    pub fn review_export_scope(
+        &self,
+        key: &str,
+        format: &str,
+        mask: bool,
+        scope: ExportScope<'_>,
+    ) -> Result<ExportReview> {
+        ExportRequest::new(key, format, mask, scope).review(self)
+    }
+    pub fn export_additions(&self, key: &str, format: &str, mask: bool) -> Result<String> {
+        let (chat, _, saved) = self.verified_extension(key)?;
+        Ok(document(&chat, format, mask, saved.records, &[], false)?.content)
+    }
+    pub fn save_export(
+        &self,
+        key: &str,
+        format: &str,
+        mask: bool,
+        token: &str,
+        path: &Path,
+    ) -> Result<ExportReview> {
+        self.save_export_scope(key, format, mask, token, path, ExportScope::Full)
+    }
+    pub fn save_export_scope(
+        &self,
+        key: &str,
+        format: &str,
+        mask: bool,
+        token: &str,
+        path: &Path,
+        scope: ExportScope<'_>,
+    ) -> Result<ExportReview> {
+        ExportRequest::new(key, format, mask, scope).save(self, token, path)
     }
 }
 

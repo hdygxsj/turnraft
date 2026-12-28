@@ -531,3 +531,253 @@ fn export_review_bounds_locations_but_masks_all_and_omits_links_for_raw_mode() {
     assert_eq!(body.matches("[REDACTED]").count(), 50);
     assert!(!body.contains("unique-marker"));
 }
+
+#[test]
+fn usage_counters_keep_tools_visible_but_never_whitelist_siblings() {
+    let s = Sample::new();
+    let mut input: Vec<String> = fs::read_to_string(&s.source)
+        .unwrap()
+        .lines()
+        .take(2)
+        .map(str::to_owned)
+        .collect();
+    let visible = [
+        r#"{"input_tokens":1234,"max_tokens":2048}"#,
+        r#"{"usage":{"cache_read_input_tokens":0,"output_tokens":50,"total_tokens":1284}}"#,
+        r#"{"prompt_tokens":100,"completion_tokens":120,"reasoning_tokens":20}"#,
+        r#"{ "inputTokens" : 100, "outputTokens": 20, "totalTokens": 120 }"#,
+    ];
+    let sensitive = [
+        r#"{"input_tokens":1234,"password":"ab"}"#,
+        r#"{"input_tokens":"private-marker","input_tokens":0}"#,
+        r#"{"input_tokens":1234,"token":12}"#,
+        r#"{"secret_input_tokens":1234}"#,
+        r#"{"input_tokens":1234abc}"#,
+        r#"{"input_tokens":1234,"details":{"cookie":"a"}}"#,
+        r#"{"input_tokens":1234,"output_tokens":"private-marker"}"#,
+        r#"{"input_tokens":1234,"refreshToken":"private-marker"}"#,
+        r#"{"input_tokens":1234,"token_count":"private-marker"}"#,
+    ];
+    for (index, args) in visible.into_iter().chain(sensitive).enumerate() {
+        let id = format!("pair-{index}");
+        // Structured tool arguments are normalized by the adapter. Also test
+        // the original bytes as tool output, including duplicate JSON keys.
+        let result = if index < visible.len() {
+            format!("public-usage {args}")
+        } else {
+            format!("linked-marker {args}")
+        };
+        for payload in [
+            json!({"type":"function_call","call_id":id,"name":"Usage","arguments":args}),
+            json!({"type":"function_call_output","call_id":id,"output":result}),
+        ] {
+            input.push(json!({"type":"response_item","payload":payload}).to_string());
+        }
+    }
+    fs::write(&s.source, input.join("\n")).unwrap();
+    for fmt in ["md", "html", "json"] {
+        assert_eq!(s.review(fmt)["hidden_records"], 2 * sensitive.len());
+        let out = String::from_utf8(s.cli(fmt).output().unwrap().stdout).unwrap();
+        assert_eq!(out.matches("public-usage").count(), visible.len());
+        assert!(!out.contains("private-marker") && !out.contains("linked-marker"));
+    }
+}
+
+#[test]
+fn manual_export_masks_are_bound_to_the_review_and_to_source_positions() {
+    let s = Sample::new();
+    let before = fs::read(&s.source).unwrap();
+    for format in ["md", "html", "json"] {
+        let base = s.review(format);
+        let version = base["source_version"].as_str().unwrap();
+        let options = [
+            "--source-version",
+            version,
+            "--hide-record",
+            "8",
+            "--hide-record",
+            "1",
+        ];
+        let inspect = |review: &Value, args: &[&str]| {
+            let out = s
+                .cli(format)
+                .args(args)
+                .args([
+                    "--inspect-records",
+                    review["token"].as_str().unwrap(),
+                    "--json",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{:?}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        let original = inspect(&base, &[]);
+        assert_eq!(original.as_array().unwrap().len(), 9);
+        assert_eq!(original[6]["name"], "Read");
+        assert!(original[7]["text"].as_str().unwrap().contains("前 ~"));
+        assert_eq!(original[1]["reason"], "private_key");
+        for marker in ["fake-body-marker", "hidden-id", "linked-marker", GIF] {
+            assert!(!original.to_string().contains(marker));
+        }
+        let review = run_json(
+            &s,
+            &[
+                "export",
+                KEY,
+                "--format",
+                format,
+                "--dry-run",
+                "--source-version",
+                version,
+                "--hide-record",
+                "1",
+                "--hide-record",
+                "8",
+            ],
+        );
+        assert_eq!(review["hidden_records"], 8);
+        assert_eq!(review["withheld"][0]["reason"], "manual");
+        assert_eq!(review["withheld"][6]["reason"], "linked_tool");
+        let masked = inspect(&review, &options);
+        assert_eq!(masked[7]["reason"], "manual");
+        assert!(masked[8]["text"].as_str().unwrap().contains("after"));
+        for marker in [
+            "visible",
+            "Read",
+            "前",
+            "safe",
+            "hidden-id",
+            "linked-marker",
+            GIF,
+        ] {
+            assert!(!masked.to_string().contains(marker), "{marker}");
+        }
+        let file = format!("manual.{format}");
+        let save = |params: &[&str]| {
+            s.cli(format)
+                .args(params)
+                .args([
+                    "--output",
+                    &file,
+                    "--review",
+                    review["token"].as_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        };
+        // Selecting the call instead of its result produces the same bytes but a different decision.
+        assert!(!save(&[
+            "--source-version",
+            version,
+            "--hide-record",
+            "1",
+            "--hide-record",
+            "7"
+        ])
+        .status
+        .success());
+        assert!(!save(&[]).status.success());
+        assert!(!s.home.join(&file).exists());
+        assert!(save(&options).status.success());
+        let data = fs::read(s.home.join(&file)).unwrap();
+        assert_eq!(data, s.cli(format).args(options).output().unwrap().stdout);
+        let body = String::from_utf8(data).unwrap();
+        assert_eq!(body.matches("[REDACTED]").count(), 8);
+        assert!(body.contains("after"));
+        assert!(
+            !body.contains("visible <")
+                && !body.contains("visible &lt;")
+                && !body.contains("Read")
+                && !body.contains("前")
+        );
+    }
+    assert_eq!(fs::read(&s.source).unwrap(), before);
+    let base = s.review("json");
+    let version = base["source_version"].as_str().unwrap();
+    let token = base["token"].as_str().unwrap();
+    for args in [
+        vec!["--inspect-records", "wrong", "--json"],
+        vec!["--inspect-records", token, "--unmasked", "--json"],
+        vec!["--hide-record", "1"],
+        vec![
+            "--source-version",
+            version,
+            "--hide-record",
+            "1",
+            "--unmasked",
+        ],
+        vec!["--source-version", version, "--hide-record", "0"],
+        vec!["--source-version", version, "--hide-record", "10"],
+        vec![
+            "--source-version",
+            version,
+            "--hide-record",
+            "1",
+            "--hide-record",
+            "1",
+        ],
+    ] {
+        let out = s.cli("json").args(&args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+    }
+    fs::write(
+        &s.source,
+        String::from_utf8(before)
+            .unwrap()
+            .replace("visible", "changed"),
+    )
+    .unwrap();
+    for args in [
+        vec!["--inspect-records", token, "--json"],
+        vec![
+            "--source-version",
+            version,
+            "--hide-record",
+            "1",
+            "--dry-run",
+        ],
+    ] {
+        let out = s.cli("json").args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn manual_export_of_additions_only_accepts_absolute_positions_in_the_suffix() {
+    let s = Sample::new();
+    let (key, _) = continued(&s);
+    let base = run_json(&s, &["export", &key, "--added-only", "--dry-run"]);
+    let version = base["source_version"].as_str().unwrap();
+    let options = [
+        "export",
+        &key,
+        "--added-only",
+        "--source-version",
+        version,
+        "--hide-record",
+    ];
+    let earlier = command(&s, &options).arg("10").output().unwrap();
+    assert!(!earlier.status.success() && earlier.stdout.is_empty());
+    let review = run_json(&s, &[&options[..], &["15", "--dry-run"]].concat());
+    assert_eq!(review["hidden_records"], 5);
+    let rows = run_json(
+        &s,
+        &[
+            &options[..],
+            &["15", "--inspect-records", review["token"].as_str().unwrap()],
+        ]
+        .concat(),
+    );
+    assert_eq!(rows.as_array().unwrap().len(), 7);
+    assert_eq!(rows[0]["record"], 11);
+    assert_eq!(rows[4]["reason"], "manual");
+    assert_eq!(rows[5]["reason"], "linked_tool");
+    for marker in ["prefix-only-marker", "across-boundary", "added-result", GIF] {
+        assert!(!rows.to_string().contains(marker));
+    }
+}

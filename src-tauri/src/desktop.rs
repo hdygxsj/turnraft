@@ -8,10 +8,29 @@ use turnraft::{desk, Library};
 pub async fn desk_request(req: Value) -> Result<Value, String> {
     work(move || desk::run(req).map_err(|e| e.to_string())).await
 }
-fn export_scope(version: Option<&str>) -> desk::ExportScope<'_> {
-    match version {
-        None => desk::ExportScope::Full,
-        Some(v) => desk::ExportScope::Added { version: Some(v) },
+#[derive(serde::Deserialize)]
+pub struct ExportSelection {
+    version: String,
+    records: Vec<usize>,
+}
+
+fn export_request<'a>(
+    key: &'a str,
+    format: &'a str,
+    mask: bool,
+    added: Option<&'a str>,
+    selection: Option<&'a ExportSelection>,
+) -> desk::ExportRequest<'a> {
+    desk::ExportRequest {
+        key,
+        format,
+        mask,
+        scope: match added {
+            None => desk::ExportScope::Full,
+            Some(v) => desk::ExportScope::Added { version: Some(v) },
+        },
+        hide: selection.map_or(&[], |s| s.records.as_slice()),
+        source_version: selection.map(|s| s.version.as_str()),
     }
 }
 
@@ -22,15 +41,48 @@ pub async fn review_export(
     format: String,
     mask: bool,
     added_version: Option<String>,
+    selection: Option<ExportSelection>,
 ) -> Result<desk::ExportReview, String> {
     if window.label() != "main" {
         return Err("unavailable".into());
     }
     work(move || {
+        let req = export_request(
+            &key,
+            &format,
+            mask,
+            added_version.as_deref(),
+            selection.as_ref(),
+        );
         Library::local()
-            .and_then(|l| {
-                l.review_export_scope(&key, &format, mask, export_scope(added_version.as_deref()))
-            })
+            .and_then(|lib| req.review(&lib))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_export(
+    window: WebviewWindow,
+    key: String,
+    format: String,
+    token: String,
+    added_version: Option<String>,
+    selection: Option<ExportSelection>,
+) -> Result<Vec<desk::ExportRecord>, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    work(move || {
+        let req = export_request(
+            &key,
+            &format,
+            true,
+            added_version.as_deref(),
+            selection.as_ref(),
+        );
+        Library::local()
+            .and_then(|lib| req.inspect(&lib, &token))
             .map_err(|e| e.to_string())
     })
     .await
@@ -44,6 +96,7 @@ pub async fn export_session(
     mask: bool,
     token: String,
     added_version: Option<String>,
+    selection: Option<ExportSelection>,
 ) -> Result<Option<PathBuf>, String> {
     if window.label() != "main" || !matches!(format.as_str(), "md" | "html" | "json") {
         return Err("unavailable".into());
@@ -60,17 +113,15 @@ pub async fn export_session(
         else {
             return Ok(None);
         };
+        let req = export_request(
+            &key,
+            &format,
+            mask,
+            added_version.as_deref(),
+            selection.as_ref(),
+        );
         Library::local()
-            .and_then(|l| {
-                l.save_export_scope(
-                    &key,
-                    &format,
-                    mask,
-                    &token,
-                    &path,
-                    export_scope(added_version.as_deref()),
-                )
-            })
+            .and_then(|lib| req.save(&lib, &token, &path))
             .map_err(|e| e.to_string())?;
         Ok(Some(path))
     })

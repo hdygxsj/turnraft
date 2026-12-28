@@ -389,7 +389,7 @@ body:has(#workspace:not([hidden])) {
 .match-line:is(:hover, :focus-visible) {
   background: var(--rail);
 }
-.search-excerpt mark {
+.search-excerpt mark, .export-entry mark {
   background: var(--selected);
   color: var(--green);
   font-weight: 600;
@@ -904,4 +904,72 @@ body:has(#workspace:not([hidden])) {
   font-size: 13px;
   line-height: 1.55;
   color: var(--muted);
+}
+
+.export-review .export-clear {
+  align-self: flex-start;
+}
+.export-review .export-inspect {
+  margin-left: auto;
+}
+.desk-sheet.export-records {
+  width: min(680px, 92vw);
+  height: min(700px, 88vh);
+}
+.export-records .desk-body {
+  flex: 1;
+  overflow: hidden;
+}
+.export-records .export-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-block: 1px solid var(--rule);
+  overscroll-behavior: contain;
+  scroll-padding-block: 12px;
+}
+.export-records button[aria-pressed="true"] {
+  border-color: var(--green);
+  color: var(--green);
+  background: var(--selected);
+}
+.export-entry {
+  padding: 12px;
+}
+.export-entry + .export-entry {
+  border-top: 1px solid var(--rule);
+}
+.export-entry:has(input:checked) {
+  background: var(--wash);
+}
+.export-entry .desk-group, .export-pages {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+.export-pages:has(button[hidden]) {
+  justify-content: center;
+}
+.export-entry strong {
+  color: var(--ink);
+  font-weight: 560;
+}
+.export-entry .desk-check {
+  font-size: 13px;
+  cursor: pointer;
+}
+.export-entry pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
+  font: 13px/1.55 ui-monospace, monospace;
+}
+.export-entry button {
+  margin-top: 8px;
+}
+.export-entry small {
+  color: var(--muted);
+}
+.export-records .desk-body > p {
+  margin: 0;
 }

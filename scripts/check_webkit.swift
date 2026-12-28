@@ -53,6 +53,13 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
       in_id: false, offset_utf16: messages[index].text.indexOf("receipt")
     }))};
   }
+  if (cmd === "review_export") {
+    const hidden = args.selection?.records.length ?? 0;
+    return {token:"fixture", source_version:"one", masked:true, records:messages.length,
+      hidden_records:hidden, bytes:5000, format:args.format};
+  }
+  if (cmd === "inspect_export") return messages.map((m,i) =>
+    ({record:i+1, kind:"Assistant", text:m.text}));
   if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
   if (cmd === "preview") return {key: row.key, targets: [], chat: {
     project: row.project, messages, skipped: {}
@@ -81,6 +88,28 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(scanSheet.querySelector("button.primary").getBoundingClientRect().bottom <= innerHeight,
     "Rescan action offscreen");
   scanSheet.querySelector("button.secondary").click();
+  exportDialog({key:"codex:example",app:"codex"});
+  await wait();
+  const review = document.querySelector(".export-review[open]");
+  review.querySelector(".export-inspect").click();
+  await wait();
+  const records = document.querySelector(".export-records[open]");
+  const lookup = records.querySelector("input[type=search]");
+  require(lookup === document.activeElement, "Export search focus");
+  lookup.value = "receipt";
+  lookup.dispatchEvent(new Event("input"));
+  for (let i = 0; i < 20 && !records.querySelector("mark"); i++) await wait();
+  require(records.querySelectorAll("mark").length === 2, "Masked export search");
+  records.querySelector(".export-bulk").click();
+  require(records.querySelectorAll("input:checked").length === 2, "Bulk selection");
+  const apply = records.querySelector("button.primary");
+  require(apply.getBoundingClientRect().bottom <= innerHeight &&
+    records.scrollWidth <= records.clientWidth + 1, "Export controls clipped");
+  apply.click();
+  await wait();
+  require(review.querySelectorAll(".export-counts strong")[1].textContent === "2" &&
+    review.querySelector("input").disabled, "Manual masks not applied");
+  review.close();
   get("reader-last").click();
   require(get("stream").textContent.includes("Last receipt"), "End jump");
   get("reader-first").click();

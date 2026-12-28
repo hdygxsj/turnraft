@@ -247,7 +247,16 @@ enum Command {
         /// Only records appended after an intact, verified copy
         #[arg(long)]
         added_only: bool,
-        /// Review only counts, byte size and a confirmation token. No transcript.
+        /// Hide a full-chat record number and any linked tool records. Repeatable.
+        #[arg(long, requires = "source_version", conflicts_with = "unmasked")]
+        hide_record: Vec<usize>,
+        /// Bind record positions to source_version from the masked dry run
+        #[arg(long)]
+        source_version: Option<String>,
+        /// Print masked records as JSON for local review. May contain private text.
+        #[arg(long,value_name="TOKEN",conflicts_with_all=["unmasked","dry_run","output","review"])]
+        inspect_records: Option<String>,
+        /// Review counts, positions, byte size and a confirmation token. No transcript.
         #[arg(long, conflicts_with_all=["output","review"])]
         dry_run: bool,
         /// Create a new private file with a matching extension. Requires --review.
@@ -467,6 +476,9 @@ fn main() -> Result<()> {
             session,
             format,
             unmasked,
+            hide_record,
+            source_version,
+            inspect_records,
             added_only,
             dry_run,
             output,
@@ -479,8 +491,18 @@ fn main() -> Result<()> {
             } else {
                 ExportScope::Full
             };
-            if dry_run {
-                let report = lib.review_export_scope(&session, &format, mask, scope)?;
+            let req = turnraft::desk::ExportRequest {
+                key: &session,
+                format: &format,
+                mask,
+                scope,
+                hide: &hide_record,
+                source_version: source_version.as_deref(),
+            };
+            if let Some(token) = inspect_records {
+                println!("{}", serde_json::to_string(&req.inspect(&lib, &token)?)?);
+            } else if dry_run {
+                let report = req.review(&lib)?;
                 if args.json {
                     println!("{}", serde_json::to_string(&report)?);
                 } else {
@@ -508,29 +530,20 @@ fn main() -> Result<()> {
                             report.hidden_records - report.withheld.len()
                         );
                     }
+                    if let Some(version) = report.source_version {
+                        println!("Source version: {version}");
+                    }
                     println!("Review token: {}", report.token);
                 }
             } else if let Some(path) = output {
-                let report = lib.save_export_scope(
-                    &session,
-                    &format,
-                    mask,
-                    review.as_deref().unwrap_or_default(),
-                    &path,
-                    scope,
-                )?;
+                let report = req.save(&lib, review.as_deref().unwrap_or_default(), &path)?;
                 if args.json {
                     println!("{}", serde_json::to_string(&report)?);
                 } else {
                     println!("Created export ({} bytes)", report.bytes);
                 }
-            } else if added_only {
-                println!("{}", lib.export_additions(&session, &format, mask)?);
             } else {
-                println!(
-                    "{}",
-                    turnraft::desk::export(&lib.preview(&session)?.chat, &format, mask)?
-                );
+                print!("{}", req.text(&lib)?);
             }
         }
         Command::Plugins(cmd) => plugin_cli::run(cmd)?,

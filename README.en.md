@@ -154,6 +154,8 @@ Close the destination client and back up its database before experimental writes
 
 Right-click a session and choose **Export chat**. [Check the counts and size](docs/export-review-en.png), then save a new Markdown, JSON or [offline HTML file](docs/export-file-en.png). The default replaces entire records matching credential patterns, paired tool calls and results, and multiline private keys with `[REDACTED]`. Home paths are shortened to `~`. All formats omit embedded image bytes. Review files for missed secrets before sharing.
 
+Choose [Review records…](docs/export-matches-en.png) to search masked text, tool names and IDs, or enter a record number such as `#7`. **Select matches** applies across all pages. **Apply selection** hides whole records and linked tools for this export only. Reopen the list to check the result. To export unmasked text, clear your selection first. The review may still contain sensitive text.
+
 Expand [Why records are hidden](docs/export-withheld-en.png) to see the first 32 affected records by number, type and reason. **View original** closes the dialog and opens the unmasked record in the local reader. If the session has changed, review it again. The CLI includes the same positions in `withheld` for masked exports with matches. Record numbers start at 1 in the full chat, even with `--added-only`. The 32-item display limit does not limit masking.
 
 ```sh
@@ -162,6 +164,16 @@ turnraft export codex:UUID --format html --review TOKEN --output chat.html
 ```
 
 Replace `TOKEN` with the returned `token`. Changing the session, format or masking setting invalidates this review. Existing files are never replaced. Without `--dry-run` or `--output` the command prints the transcript. Use `--unmasked` only when the original text is needed.
+
+For manual masking, use the initial `token` to inspect the records locally and `source_version` to pin the numbering. Substitute the actual record numbers. Repeat the selection at save time and use the **new** token from the second dry run.
+
+```sh
+turnraft export codex:UUID --format html --inspect-records TOKEN
+turnraft export codex:UUID --format html --source-version VERSION --hide-record 7 --hide-record 8 --dry-run --json
+turnraft export codex:UUID --format html --source-version VERSION --hide-record 7 --hide-record 8 --review NEW_TOKEN --output shared.html
+```
+
+`--inspect-records` prints the masked record list as JSON. This includes conversation content, unlike the summary. Keep it out of public logs.
 
 ## Restore API settings
 

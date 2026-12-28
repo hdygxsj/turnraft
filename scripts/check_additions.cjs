@@ -130,12 +130,17 @@ async function check(browser, en) {
         "--include-preview",
       );
     }
-    if (cmd === "review_export" || cmd === "export_session") {
+    if (["review_export", "export_session", "inspect_export"].includes(cmd)) {
       assert.equal(args.key, key);
-      assert.equal(args.mask, true);
+      if (cmd !== "inspect_export") assert.equal(args.mask, true);
       const params = ["export", key, "--added-only", "--format", args.format];
       if (args.addedVersion !== cli("preview", key, "--added-only").version)
         throw new Error("Added records changed");
+      if (args.selection) {
+        params.push("--source-version", args.selection.version);
+        for (const n of args.selection.records) params.push("--hide-record", String(n));
+      }
+      if (cmd === "inspect_export") return cli(...params, "--inspect-records", args.token);
       if (cmd === "review_export") return cli(...params, "--dry-run");
       cli(...params, "--output", path, "--review", args.token);
       return path;
@@ -207,11 +212,37 @@ async function check(browser, en) {
   await page.keyboard.press("Escape");
   await view.click();
   await panel.locator(".primary").click();
+  await dialog.locator(".export-inspect").click();
+  const inspect = page.locator(".export-records[open]");
+  await inspect.locator(".export-entry").first().waitFor();
+  assert.doesNotMatch(await inspect.textContent(), /original-only|fake-key-only/);
+  assert.equal(await inspect.locator(".export-entry").count(), 30);
+  await inspect.locator(".export-pages button").last().click();
+  assert.match(await inspect.innerText(), /Trace 45/);
+  await inspect.locator("input[type=search]").fill("Trace ");
+  const bulk = inspect.locator(".export-bulk");
+  await bulk.waitFor();
+  assert.match(await bulk.innerText(), /82/);
+  await bulk.click();
+  assert.equal(await inspect.locator("input:checked").count(), 30);
+  await inspect.locator(".export-pages button").last().click();
+  assert.equal(await inspect.locator("input:checked").count(), 30);
+  await bulk.click();
+  assert.equal(await inspect.locator("input:checked").count(), 0);
+  await inspect.locator("input[type=search]").fill("Trace 78");
+  await inspect.locator("output").filter({hasText: "1 – 1 / 1"}).waitFor();
+  await inspect.locator("mark").waitFor();
+  await inspect.locator("input[type=checkbox]").check();
+  await inspect.locator(".primary").click();
+  await dialog.locator(".export-counts strong").first().waitFor();
+  assert.equal(await dialog.locator(".export-counts strong").nth(1).innerText(), "2");
   await save.click();
   await dialog.waitFor({ state: "hidden" });
   const md = fs.readFileSync(path, "utf8");
   assert.match(md, /tail-result complete/);
   assert.match(md, /Late message/);
+  assert.doesNotMatch(md, /Trace 78/);
+  assert.match(md, /Trace 79/);
   assert(!md.includes(originalTitle));
   assert.doesNotMatch(md, /original-only|fake-key-only|R0lGODlh/);
   await page.keyboard.press("Escape");

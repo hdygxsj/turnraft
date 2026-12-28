@@ -13,6 +13,8 @@ If sessions are missing, run `./turnraft list --issues-only --json`. This scans 
 
 To export, run `./turnraft export codex:UUID --format html --dry-run --json` for a summary. When masking finds matches, `hidden_records` counts all withheld records. The `withheld` list gives the first 32 positions, types and reasons without excerpts. Positions start at 1 in the full session, even with `--added-only`. Replace `--dry-run --json` with `--review TOKEN --output chat.html` using the returned `token`. This creates a private file without overwriting existing files. Without either option, export prints the transcript. Default masking may miss secrets. Check the file before sharing.
 
+To inspect masked records locally, substitute `--inspect-records TOKEN` for `--dry-run --json`. The output includes conversation content. To hide additional records, add `--source-version VERSION --hide-record 7` to the dry run and to the save command. Use the initial `source_version` for `VERSION` and the updated `token` for the save. Repeat `--hide-record` as needed. Linked tool records are masked too.
+
 To preview a copy, replace `codex:UUID` with an ID from the first column of the list. Initialize the destination client first.
 
 ```sh

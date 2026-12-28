@@ -85,23 +85,26 @@ pub(crate) enum MaskReason {
     Credential,
     PrivateKey,
     LinkedTool,
+    Manual,
 }
 
 impl Chat {
     pub(crate) fn sensitive_mask(
         &self,
-        extra: impl Fn(&Message) -> bool,
+        extra: impl Fn(usize, &Message) -> Option<MaskReason>,
     ) -> Vec<Option<MaskReason>> {
-        // The UI shows at most 32 positions. Always scan the complete stream,
+        // The summary shows at most 32 positions. Always scan the complete stream,
         // including key bodies that span records and results before their call.
         let mut depth = 0usize;
         let mut ids = HashSet::new();
         let mut mask = Vec::with_capacity(self.messages.len());
-        for m in &self.messages {
+        for (index, m) in self.messages.iter().enumerate() {
             let mut hide = if depth > 0 {
                 Some(MaskReason::PrivateKey)
             } else {
-                (kind(m).is_some() || extra(m)).then_some(MaskReason::Credential)
+                kind(m)
+                    .map(|_| MaskReason::Credential)
+                    .or_else(|| extra(index, m))
             };
             for boundary in KEY_BOUNDARY.captures_iter(&m.text) {
                 if boundary[1].eq_ignore_ascii_case("BEGIN") {
@@ -127,7 +130,7 @@ impl Chat {
     }
 
     fn withhold_records(&mut self) -> usize {
-        let mask = self.sensitive_mask(|_| false);
+        let mask = self.sensitive_mask(|_, _| None);
         let mut count = 0;
         for (m, hide) in self.messages.iter_mut().zip(mask) {
             if hide.is_some() && !matches!(m.detail, Some(Detail::Image { .. })) {
