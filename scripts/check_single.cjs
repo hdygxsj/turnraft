@@ -307,6 +307,38 @@ with sqlite3.connect(sys.argv[1]) as connection:
   assert.notEqual(written.id, indirect.id);
   assert.deepEqual(fs.readFileSync(indirect.path), before);
   assert(!cli("copy", visual, "--to", "claude", "--dry-run").review.gain);
+  await page.keyboard.press("Escape");
+
+  // Adding v2 to a v1 database changes the write target. A parent folder
+  // must never silently receive an unregistered child folder's conversation.
+  const v2 = (sql) => execFileSync("python3", ["-c", `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.executescript(sys.argv[2])
+`, join(db, "opencode.db"), sql]);
+  v2(fs.readFileSync(resolve("tests/fixtures/opencode-v2.sql"), "utf8"));
+  const pending = make(en ? "Find the missing shipment" : "查找缺失的发货单");
+  await page.reload();
+  await page.locator('.session-row[data-key="' + pending + '"]').click();
+  await selected(pending);
+  await page.click("#choices button");
+  await page.locator("#opencode-project").waitFor();
+  assert.equal(await page.locator('#targets input[value="opencode"]').count(), 0);
+  await page.locator("#opencode-project summary").click();
+  await page.locator("#opencode-project p").waitFor();
+  await screenshot("opencode-project");
+  await page.keyboard.press("Escape");
+  v2("INSERT INTO project(id,worktree) VALUES('native','" + project.replaceAll("'", "''") + "')");
+  await page.reload();
+  await page.locator('.session-row[data-key="' + pending + '"]').click();
+  await selected(pending);
+  await open("opencode");
+  await page.waitForSelector("#write:enabled");
+  assert(await page.locator("#opencode-project").isHidden());
+  await write.click();
+  await page.waitForSelector("#done[open]");
+  assert.equal(written.app, "opencode");
+  assert.equal(cli("copy-check", "opencode:" + written.id)[0].status, "match");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

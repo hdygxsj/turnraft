@@ -71,7 +71,7 @@ python3 scripts/package_macos.py
 
 ## 原生客户端验证
 
-安装 OpenCode 后可运行 `python3 scripts/check_opencode.py target/release/turnraft`。脚本使用临时目录与本机测试端点，让 OpenCode 的 read 工具读取样例图片，删除样例文件后完成 OpenCode → Codex → OpenCode 复制并续聊。每次在 OpenCode 续聊后还会检查副本的原有内容保持完整，并且新增了两条消息。另一个样例验证两轮并行调用中重复 ID 和特殊字符 ID 的转换，以及导出、工具结果与图文顺序恢复。已在 OpenCode 1.3.3 上验证。
+安装 OpenCode 后可运行 `python3 scripts/check_opencode.py target/release/turnraft`。脚本使用临时目录与本机测试端点，让 OpenCode 的 read 工具读取样例图片，删除样例文件后完成 OpenCode → Codex → OpenCode 复制并续聊。每次在 OpenCode 续聊后还会检查副本的原有内容保持完整，并且新增了两条消息。另一个样例验证两轮并行调用中重复 ID 和特殊字符 ID 的转换，以及导出、工具结果与图文顺序恢复。已在 macOS 的 OpenCode 1.3.3 和隔离 Linux arm64 容器的 OpenCode 2.6.7 上验证。后者使用 `--standalone` 和本机回环模型，额外检查原生列表、用户图片、读文件失败后的续聊，以及分支历史不会重复计入用量。测试 2.6.7 时，在装有 Python 3、OpenCode 和 Linux 版 Turnraft 的断网容器中执行同一脚本，确保 `opencode` 在 PATH 中。普通测试 `cargo test --locked --test stores opencode_v2` 使用模拟的升级数据库，覆盖两代会话并存、项目重名和写入失败回滚。
 
 验证工具失败状态时，运行 `cargo test --locked --test migration codex_completion` 和 `cargo test --locked --test migration failed_image_only`。本机安装了 Codex CLI 后，运行 `python3 scripts/check_codex_outcomes.py target/debug/turnraft`。它使用临时主目录、回环模型和脚本自带的只读 MCP 服务，让 Codex 实际生成一条成功和一条失败结果。核对 Claude Code 和 Codex 往返副本的图文顺序、状态、图片数及原始日志字节。使用 Codex CLI 0.177.4 验证过。
 

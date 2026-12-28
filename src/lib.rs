@@ -121,6 +121,8 @@ pub struct Preview {
     pub version: String,
     pub chat: Chat,
     pub targets: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_project_required: Option<bool>,
     pub blocked: Option<&'static str>,
 }
 #[derive(Serialize)]
@@ -334,9 +336,10 @@ impl Library {
         source: &str,
         chat: Chat,
         version: String,
-        writer_checks: &mut HashMap<&'static str, bool>,
+        writer_checks: &mut HashMap<(&'static str, PathBuf), stores::Availability>,
     ) -> Result<Preview> {
         let mut targets = Vec::new();
+        let mut opencode_project_required = None;
         let mut preservation = std::collections::BTreeMap::new();
         let blocked = if !chat.messages.iter().any(Message::user_text) {
             Some("no_text")
@@ -376,11 +379,20 @@ impl Library {
                 let Some(writer) = store.writer() else {
                     continue;
                 };
-                if writer.starts_with_user(&chat, &[])
-                    && *writer_checks
-                        .entry(store.name())
-                        .or_insert_with(|| writer.ready(path))
-                {
+                if !writer.starts_with_user(&chat, &[]) {
+                    continue;
+                }
+                let ready = *writer_checks
+                    .entry((store.name(), chat.project.clone()))
+                    .or_insert_with(|| {
+                        writer
+                            .availability(path, &chat.project)
+                            .unwrap_or(stores::Availability::Unavailable)
+                    });
+                if store.name() == "opencode" && ready == stores::Availability::ProjectRequired {
+                    opencode_project_required = Some(true);
+                }
+                if ready == stores::Availability::Ready {
                     targets.push(store.name());
                     preservation.insert(
                         store.name(),
@@ -399,6 +411,7 @@ impl Library {
             version,
             chat,
             targets,
+            opencode_project_required,
             blocked,
         })
     }

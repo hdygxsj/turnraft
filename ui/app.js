@@ -114,6 +114,10 @@ const labels = {
     "原项目目录不存在或不可用",
     "Original project directory unavailable",
   ],
+  openCodeProject: [
+    "未找到唯一对应的 OpenCode 项目。请在 OpenCode 中打开此目录，核对项目后退出并刷新。",
+    "No unique OpenCode project found. Open this folder in OpenCode, verify the project, then quit OpenCode and refresh.",
+  ],
   missing_target: [
     "请先初始化另一款应用的配置目录，并确认目录可写。",
     "Initialize the other app and check directory permissions.",
@@ -497,7 +501,7 @@ function renderReader(row, p, jump = -1) {
   const msgs = p.chat.messages;
   $("amount").textContent = msgs.filter((m) => !m.detail).length + t("text");
   renderStream(msgs, row.app, jump);
-  $("scope").textContent = p.blocked ? t(p.blocked) : "";
+  $("scope").textContent = p.blocked ? t(p.opencode_project_required ? "openCodeProject" : p.blocked) : "";
   const detail = skips(p);
   $("skips").textContent = [historyCounts(msgs), detail === t("source") ? "" : detail]
     .filter(Boolean).join("\n");
@@ -609,6 +613,7 @@ function review(row, plan) {
   }
   destinationPicker(
     plan.targets,
+    plan.opencode_project_required,
     choose,
     async (target) => {
       if (!check.token()) return;
@@ -656,7 +661,16 @@ function review(row, plan) {
     },
   );
 }
-function destinationPicker(targets, onChoice, onWrite) {
+function destinationPicker(targets, needsOpenCodeProject, onChoice, onWrite) {
+  const note = $("opencode-project");
+  note.hidden = !needsOpenCodeProject;
+  note.open = false;
+  if (needsOpenCodeProject) {
+    const status = el("span", "", txt("核对项目", "Check project"));
+    status.append(icon("chevron"));
+    note.querySelector("summary").replaceChildren(badge("opencode"), status);
+    note.querySelector("p").textContent = t("openCodeProject");
+  }
   const modal = $("confirm");
   modal.copyRequest = null;
   modal.returnValue = "";

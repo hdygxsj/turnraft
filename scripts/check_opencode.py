@@ -1,7 +1,7 @@
 """Exercise installed OpenCode against a private fixture and local HTTP responder.
 
-Only the initial fixture turn requests a tool. Resumes must include a stored
-image even after its source file has been removed, without running a tool.
+New fixture turns request a local read. Resumes must retain the expected
+images even after the original file is gone, without running a tool.
 """
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +27,14 @@ def check(home, cli):
                NO_PROXY="127.0.0.1,localhost", OPENCODE_DISABLE_AUTOUPDATE="1",
                OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
                OPENCODE_DISABLE_LSP_DOWNLOAD="1", OPENCODE_DISABLE_AUTO_COMPACT="1")
+    version = subprocess.check_output(["opencode", "--version"], env=env, cwd=project,
+                                      text=True, timeout=10).strip()
+    print("OpenCode", version.removeprefix("opencode v"))
+    v2 = version == "opencode v2.6.7"
+    if not v2 and not version.startswith("1."):
+        raise RuntimeError("Use OpenCode 1.x or 2.6.7 in an isolated environment")
+    if v2:
+        env["LOCAL_TEST_KEY"] = "fixture"
     requests = []
 
     class Local(BaseHTTPRequestHandler):
@@ -40,9 +48,9 @@ def check(home, cli):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            if len(requests) == 1:
+            if len(requests) == 1 or (v2 and messages[-1]["role"] == "user" and "Trigger missing file" in str(messages[-1])):
                 call = dict(index=0, id="call_read74", type="function",
-                            function=dict(name="read", arguments=json.dumps(dict(filePath=str(image)))))
+                            function=dict(name="read", arguments=json.dumps({"path" if v2 else "filePath": str(image)})))
                 answer = dict(role="assistant", tool_calls=[call])
                 finish = "tool_calls"
             else:
@@ -51,6 +59,10 @@ def check(home, cli):
             for delta, reason in [(answer, None), ({}, finish)]:
                 chunk = dict(id="chatcmpl-local", object="chat.completion.chunk", created=1,
                              model="fixture", choices=[dict(index=0, delta=delta, finish_reason=reason)])
+                if reason:
+                    chunk["usage"] = dict(prompt_tokens=35, completion_tokens=11, total_tokens=46,
+                                          prompt_tokens_details=dict(cached_tokens=6),
+                                          completion_tokens_details=dict(reasoning_tokens=3))
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n")
 
@@ -58,6 +70,8 @@ def check(home, cli):
             pass
 
     def run(*args):
+        if args[0] == "opencode" and v2:
+            args = ("opencode", "--standalone", *args[1:])
         proc = subprocess.run(args, env=env, cwd=project, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=35)
         assert proc.returncode == 0, proc.stderr[-500:]
@@ -99,21 +113,30 @@ def check(home, cli):
         local = dict(npm="@ai-sdk/openai-compatible", name="Local", options=options, models=dict(fixture=model))
         config = dict(enabled_providers=["local"], model="local/fixture", small_model="local/fixture",
                       provider=dict(local=local), permission={"*": "deny", "read": "allow"})
+        if v2:
+            provider = dict(name="Local", env=["LOCAL_TEST_KEY"], package="@opencode/ai/providers/openai-compatible",
+                            settings=dict(baseURL=options["baseURL"]), models=dict(fixture=model))
+            config = dict(model="local/fixture", providers=dict(local=provider))
         (project / "opencode.json").write_text(json.dumps(config), encoding="utf8")
         try:
-            print("OpenCode", run("opencode", "--version").strip())
             source_id, path = sample(home / ".codex", project)
             original = path.read_bytes()
-            events = turn("--title", "Local PNG", "Read screen.png")
+            extra = ["--file", str(image), "--"] if v2 else []
+            events = turn("--title", "Local PNG", *extra, "Read screen.png")
             tool = next(e for e in events if e["type"] == "tool_use")
-            assert tool["part"]["state"]["attachments"][0]["url"] == IMAGE_URL
+            if not v2:
+                assert tool["part"]["state"]["attachments"][0]["url"] == IMAGE_URL
             image.unlink()
             origin = "opencode:" + tool["sessionID"]
             preview = run(cli, "preview", origin, "--json")
-            assert PNG not in preview and json.loads(preview)["preservation"]["codex"]["images"] == 1
-            codex = copy(origin, "codex")
-            back = copy("codex:" + codex["id"], "opencode")
-            messages = resume(back["id"])
+            images = 2 if v2 else 1
+            assert PNG not in preview and json.loads(preview)["preservation"]["codex"]["images"] == images
+            codex = copy(origin, "codex", images)
+            back = copy("codex:" + codex["id"], "opencode", images)
+            if v2:
+                listed = json.loads(run("opencode", "session", "list", "--format", "json"))
+                assert any(r["id"] == back["id"] and r["directory"] == str(project) for r in listed)
+            messages = resume(back["id"], images)
             results = [m for m in messages if m["role"] == "tool"]
             assert len(results) == 1 and results[0]["tool_call_id"] == "call_read74"
             assert results[0]["content"] == tool["part"]["state"]["output"]
@@ -123,14 +146,20 @@ def check(home, cli):
             assert parallel["preservation"]["native_pairs"] == 4
             assert parallel["preservation"]["tool_attachments"] == 2
             key = "opencode:" + parallel["id"]
-            exported = json.loads(run("opencode", "export", parallel["id"]))
-            parts = [p for m in exported["messages"] for p in m["parts"] if p["type"] == "tool"]
-            ids = [p["callID"] for p in parts]
+            if v2:
+                exported = json.loads(run("opencode", "session", "export", parallel["id"]))
+                batches = [[p for p in m.get("content", []) if p["type"] == "tool"] for m in exported["messages"]]
+                assert [len(b) for b in batches if b] == [2, 2]
+                ids = [p["id"] for batch in batches for p in batch]
+            else:
+                exported = json.loads(run("opencode", "export", parallel["id"]))
+                parts = [p for m in exported["messages"] for p in m["parts"] if p["type"] == "tool"]
+                ids = [p["callID"] for p in parts]
+                assert parts[0]["messageID"] == parts[1]["messageID"]
+                assert parts[2]["messageID"] == parts[3]["messageID"] != parts[1]["messageID"]
+                for i in [1, 2]:
+                    assert parts[i]["state"]["attachments"][0]["messageID"] == parts[i]["messageID"]
             assert len(set(ids)) == len(ids) == 4
-            assert parts[0]["messageID"] == parts[1]["messageID"]
-            assert parts[2]["messageID"] == parts[3]["messageID"] != parts[1]["messageID"]
-            for i in [1, 2]:
-                assert parts[i]["state"]["attachments"][0]["messageID"] == parts[i]["messageID"]
             history = resume(parallel["id"], images=2)
             check_order(history)
             assert {m["tool_call_id"]: m["content"] for m in history if m["role"] == "tool"} == {
@@ -144,6 +173,22 @@ def check(home, cli):
             assert outputs[0]["output"] == VISUAL and outputs[3]["output"] == SECOND_VISUAL
             assert path.read_bytes() == original
             print("Parallel calls exported together, resumed, and returned in original image and result order")
+            if v2:
+                failed = turn("--title", "Local error", "Trigger missing file")
+                step = next(e for e in failed if e["type"] == "tool_use")
+                assert step["part"]["state"]["status"] == "error"
+                failed_codex = copy("opencode:" + step["sessionID"], "codex", images=0)
+                failed_back = copy("codex:" + failed_codex["id"], "opencode", images=0)
+                restored = resume(failed_back["id"], images=0)
+                result = next(m for m in restored if m["role"] == "tool")
+                assert result["tool_call_id"] == "call_read74" and "screen.png" in str(result)
+                print("Failed read survived the return trip and continuation")
+                turn("--fork", "--session", back["id"], "Branch follow-up")
+                usage = json.loads(run(cli, "usage", "--by-session", "--json"))
+                rows = [r for r in usage["rows"] if r["app"] == "opencode"]
+                assert sum(r["total"] for r in rows) == 46 * len(requests), rows
+                assert all(r["provider"] == "local" and r["model"] == "fixture" for r in rows)
+                print("Native list, fork, usage and copy receipts verified")
         finally:
             server.shutdown()
 

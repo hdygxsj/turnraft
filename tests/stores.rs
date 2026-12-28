@@ -1780,3 +1780,212 @@ fn copy_chain_keeps_usage_at_its_origin_and_counts_new_work_once() {
         .any(|r| r["session"] == format!("opencode:{open_id}") && r["total"] == 120));
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
+
+fn upgraded(f: &Fixture) -> Connection {
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    db.execute_batch(include_str!("fixtures/opencode-v2.sql"))
+        .unwrap();
+    db
+}
+
+#[test]
+fn opencode_v2_requires_a_unique_local_project_and_rolls_back_every_table() {
+    let f = Fixture::new();
+    let db = upgraded(&f);
+    let project = f.project.to_str().unwrap();
+    db.execute(
+        "INSERT INTO project(id,worktree) VALUES('parent',?1)",
+        [f.project.parent().unwrap().to_str().unwrap()],
+    )
+    .unwrap();
+    let missing = || {
+        let p = f.run(&["preview", "trae:demo"]);
+        assert_eq!(p["opencode_project_required"], true);
+        assert!(!p["targets"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("opencode")));
+        let result = f.command(&["copy", "trae:demo", "--to", "opencode"]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("No unique OpenCode project"));
+    };
+    missing();
+    db.execute(
+        "INSERT INTO project(id,worktree) VALUES ('a',?1),('b',?1)",
+        [project],
+    )
+    .unwrap();
+    missing();
+    db.execute_batch("UPDATE project SET time_archived=1 WHERE id='b';
+        CREATE TRIGGER interrupt BEFORE INSERT ON event_sequence BEGIN SELECT RAISE(ABORT,'fail'); END;").unwrap();
+    let args = ["copy", "trae:demo", "--to", "opencode"];
+    let failure = f.command(&args);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("fail"));
+    for table in [
+        "session",
+        "session_v2",
+        "session_message",
+        "session_part",
+        "event_sequence",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    let receipt = f.run(&args);
+    let id = receipt["id"].as_str().unwrap();
+    let key = format!("opencode:{id}");
+    assert_eq!(
+        db.query_row("SELECT project_id FROM session_v2 WHERE id=?1", [id], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "a"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT seq FROM event_sequence WHERE aggregate_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        5
+    );
+    assert_eq!(f.run(&["copy-check", &key])[0]["status"], "match");
+    assert_eq!(f.run(&["usage"])["total"], 0);
+}
+
+#[test]
+fn opencode_v2_reads_mixed_upgrade_stores_without_replaying_or_billing_legacy_rows() {
+    let f = Fixture::new();
+    let db = upgraded(&f);
+    db.execute(
+        "INSERT INTO project(id,worktree) VALUES('a',?1)",
+        [f.project.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute_batch(r#"
+      INSERT INTO session(id,title,directory,time_updated) SELECT 'old','Legacy',worktree,11 FROM project;
+      INSERT INTO session(id,title,directory,time_updated) SELECT 'same','Duplicate',worktree,11 FROM project;
+      INSERT INTO session(id,title,directory,time_updated) SELECT 'archived','Hidden',worktree,11 FROM project;
+      INSERT INTO message(id,session_id,time_created,data) VALUES
+      ('old1','old',1700000000000,'{"role":"assistant","tokens":{"output":7}}'),
+      ('dupe','same',1700000000000,'{"role":"assistant","tokens":{"output":999}}');
+      INSERT INTO part(id,session_id,message_id,data) VALUES('x','old','old1','{"type":"text","text":"Old text"}');
+      INSERT INTO session_v2(id,project_id,directory,title,time_updated) SELECT 'same',id,worktree,'Current',22 FROM project;
+      INSERT INTO session_v2(id,project_id,directory,title,time_archived) SELECT 'archived',id,worktree,'Archived',33 FROM project;
+      INSERT INTO session_v2(id,project_id,directory,fork_session_id) SELECT 'fork',id,worktree,'same' FROM project;
+      INSERT INTO session_message(id,session_id,type,seq,time_created,data) VALUES
+      ('u','same','user',1,1700000000000,'{"text":"Read","files":[{"source":{"type":"inline"},"mime":"image/png","data":"AQID"}]}'),
+      ('a','same','assistant',2,1700000000001,'{"model":{"providerID":"local","id":"fixture"},"tokens":{"input":10,"output":4,"reasoning":2,"cache":{"read":1,"write":3}}}'),
+      ('idle','same','idle',3,1700000000002,'{}'),
+      ('inherited','fork','assistant',2,1700000000001,'{"tokens":{"input":20}}'),
+      ('msg_fork_notice_fork','fork','synthetic',3,1700000000003,'{"text":"internal"}'),
+      ('follow','fork','assistant',4,1700000000004,'{"tokens":{"input":3}}');
+      INSERT INTO session_part(message_id,session_id,ordinal,type,data) VALUES
+      ('a','same',4,'text','{"type":"text","text":"End"}'),
+      ('a','same',0,'reasoning','{"type":"reasoning","text":"hidden trace"}'),
+      ('a','same',1,'tool','{"type":"tool","id":"one","name":"read","state":{"input":{"path":"image"},"status":"completed","content":[{"type":"file","mime":"image/png","uri":"data:image/png;base64,AQID"},{"type":"text","text":"visible"}]}}'),
+      ('a','same',2,'tool','{"type":"tool","id":"two","name":"read","state":{"input":{},"status":"error","error":{"type":"tool.execution","message":"File missing"}}}'),
+      ('a','same',3,'reasoning','{"type":"reasoning","summary":"Public summary"}');
+    "#).unwrap();
+    let list = f.run(&["list", "--agent", "opencode"]);
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 3);
+    assert_eq!(list["unreadable"], 0);
+    assert!(!f
+        .command(&["preview", "opencode:archived"])
+        .status
+        .success());
+    assert_eq!(
+        f.run(&["preview", "opencode:old"])["chat"]["messages"][0]["text"],
+        "Old text"
+    );
+    let preview = f.run(&["preview", "opencode:same"]);
+    let rows = &preview["chat"]["messages"];
+    assert_eq!(rows[0]["text"], "Read");
+    assert_eq!(rows[2]["detail"]["id"], "one");
+    assert_eq!(rows[3]["detail"]["id"], "two");
+    assert_eq!(rows[4]["text"], "[Image · image/png]\nvisible");
+    assert_eq!(rows[5]["detail"]["error"], true);
+    assert_eq!(rows[5]["text"], "File missing");
+    assert_eq!(rows[6]["text"], "Public summary");
+    assert_eq!(rows[7]["text"], "End");
+    assert_eq!(preview["preservation"]["codex"]["images"], 2);
+    assert!(!preview.to_string().contains("hidden trace"));
+    assert!(!preview.to_string().contains("AQID"));
+    let usage = f.run(&["usage", "--by-session"]);
+    assert_eq!(usage["total"], 30);
+    let current = usage["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session"] == "opencode:same")
+        .unwrap();
+    assert_eq!(current["total"], 20);
+    assert_eq!(current["provider"], "local");
+    assert_eq!(current["model"], "fixture");
+    let copy = f.run(&["copy", "opencode:same", "--to", "codex"]);
+    let back = f.run(&[
+        "copy",
+        &format!("codex:{}", copy["id"].as_str().unwrap()),
+        "--to",
+        "opencode",
+    ]);
+    let returned = f.run(&[
+        "preview",
+        &format!("opencode:{}", back["id"].as_str().unwrap()),
+    ]);
+    assert_eq!(returned["chat"]["messages"][5]["detail"]["error"], true);
+    assert_eq!(returned["chat"]["messages"][4]["detail"], rows[4]["detail"]);
+    assert_eq!(f.run(&["usage"])["total"], 30);
+}
+
+#[test]
+fn opencode_v2_upgrade_reads_inline_parts_preserving_image_positions() {
+    let f = Fixture::new();
+    let db = upgraded(&f);
+    db.execute(
+        "INSERT INTO project(id,worktree) VALUES('a',?1)",
+        [f.project.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute_batch(r#"
+      INSERT INTO session_v2(id,project_id,directory,title,time_updated,version)
+          SELECT 'converted',id,worktree,'Example',22,'1.3.3' FROM project;
+      INSERT INTO session_message(id,session_id,type,seq,time_created,data) VALUES
+        ('u','converted','user',0,1700000000000,'{"text":"Review this image"}'),
+        ('tools','converted','assistant',1,1700000000001,'{"content":[
+          {"type":"tool","name":"read","id":"first","state":{"status":"completed","input":{},"content":[{"type":"text","text":"OK"}],"metadata":{"turnraftResultIndex":1}}},
+          {"type":"tool","name":"read","id":"second","state":{"status":"completed","input":{},"content":[
+             {"type":"text","text":"before\nafter"},{"type":"file","mime":"image/png","uri":"data:image/png;base64,AQID"}],
+             "metadata":{"turnraftResultIndex":0,"turnraftLayout":[6,null,5]}}}]}'),
+        ('a','converted','assistant',2,1700000000002,'{"content":[{"type":"text","text":"Read the screenshot"}]}'),
+        ('more','converted','assistant',3,1700000000003,'{"content":[{"type":"text","text":"Duplicate"}]}');
+      INSERT INTO session_part(message_id,session_id,ordinal,type,data) VALUES
+        ('more','converted',0,'text','{"type":"text","text":"Follow-up"}');
+    "#).unwrap();
+    let preview = f.run(&["preview", "opencode:converted"]);
+    let messages = preview["chat"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 7);
+    assert_eq!(messages[3]["detail"]["id"], "second");
+    assert_eq!(messages[3]["text"], "before\n[Image · image/png]\nafter");
+    assert_eq!(messages[4]["text"], "OK");
+    assert_eq!(messages[5]["text"], "Read the screenshot");
+    assert_eq!(messages[6]["text"], "Follow-up");
+    assert_eq!(preview["preservation"]["codex"]["native_pairs"], 2);
+    let r = f.run(&["copy", "opencode:converted", "--to", "codex"]);
+    assert_eq!(r["preservation"]["images"], 1);
+    db.execute_batch(
+        "UPDATE session_message SET data=replace(data,'[6,null,5]','[2,null,1]') WHERE id='tools'",
+    )
+    .unwrap();
+    let fallback = f.run(&["preview", "opencode:converted"]);
+    assert_eq!(
+        fallback["chat"]["messages"][3]["text"],
+        "before\nafter\n[Image · image/png]"
+    );
+}

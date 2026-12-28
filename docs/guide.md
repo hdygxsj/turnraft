@@ -387,7 +387,7 @@ turnraft mcp-check opencode --json
 已有 MCP 服务时，Turnraft 沿用当前文件的格式。首次添加、单项复制或批量复制到空配置时，选一次客户端支持的格式，再预览命令和目标文件。取消不会写入。不会为了判断版本启动 OpenCode。
 
 - 本机实测 OpenCode 1.3.3 支持 `mcp.<服务名>`，用 `enabled: false` 停用。该版本拒绝下面的分组格式。
-- [OpenCode 分组格式](https://opencode.ai/docs/mcp-servers/)使用 `mcp.servers.<服务名>` 和 `disabled: true`。已在断网 Linux 容器用 OpenCode 2.6.7 和示例 stdio 服务验证连接、停用和重新启用。此处只验证 MCP。
+- [OpenCode 分组格式](https://opencode.ai/docs/mcp-servers/)使用 `mcp.servers.<服务名>` 和 `disabled: true`。已在断网 Linux 容器用 OpenCode 2.6.7 和示例 stdio 服务验证连接、停用和重新启用。会话复制的验证范围见[复制到 OpenCode 2](#复制到-opencode-2)。
 
 ![选择 OpenCode 的 MCP 文件，示例配置](mcp-files-zh.png)
 
@@ -643,11 +643,23 @@ claude plugin install review-kit@turnraft-review-kit
 | Codex | `codex` | ✓ | ✓ | `codex resume UUID` |
 | Qoder CLI | `qoder-cli` | ✓ | ✓ | 读取新旧 JSONL，按当前格式写入。使用 `qodercli --resume UUID` |
 | New Qoder | `new-qoder` | ✓ | 实验性 | 直接写入本地桌面数据库。重新打开对应项目查看 |
-| OpenCode | `opencode` | ✓ | 实验性 | 仅 SQLite 版本。使用 `opencode --session ID`，必要时重新选择模型 |
+| OpenCode | `opencode` | ✓ | 实验性 | 已实测 1.3.3 和 2.6.7 的 SQLite 会话。使用 `opencode --session ID`，必要时重新选择模型 |
 | TRAE | `trae` | 工作区缓存 | — | 读取工作区缓存中的已完成消息及可识别的内容块，可能缺少部分历史 |
 | Cursor | `cursor` | 本地记录 | — | 读取主对话 JSONL。无法唯一匹配项目路径时仅可预览 |
 
 已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。
+
+## 复制到 OpenCode 2
+
+![OpenCode 项目无法唯一匹配时的提示，示例会话](opencode-project-zh.png)
+
+1. 在 OpenCode 中打开会话所属的项目目录。如果从未在这个目录使用过 OpenCode，可先在该目录运行 `opencode session list`。如果有多个项目指向同一路径，先在客户端核对项目归属。
+2. 退出 OpenCode，备份数据目录，回到 Turnraft 刷新。打开原会话，选择「复制到…」。展开「核对项目」可查看 OpenCode 暂时不可选的原因。只匹配父目录不足以确定项目。
+3. 核对后创建副本。重新打开 OpenCode，在该目录运行 `opencode session list` 查看新 ID，用 `opencode --session ID` 续聊。回到 Turnraft 刷新，右键副本选「核对副本」，检查历史是否完整。
+
+两个版本可能共用一个数据库。Turnraft 同时列出旧表和新表里能读的独立会话。相同 ID 以新表为准，已归档或回退的新版记录不会从旧表重新出现。检测到 `session_v2` 后只向新版表写入，不转换旧会话。OpenCode 自身升级的会话可能把内容保存在消息内部。Turnraft 会在缺少独立内容记录时读取这些内容，并使用原有的位置标记还原图文顺序。命令行预览若出现 `opencode_project_required`，请先核对项目。
+
+已在隔离环境中通过 OpenCode 2.6.7 命令行验证列表、导出和续聊，覆盖用户图片、读图工具、并行调用与失败结果。测试使用临时项目和本机模拟模型。未验证 OpenCode 桌面侧栏、远程工作区和其他版本的内部数据库。API 方案切换仍按 1.3.3 的格式写入，2.6.7 用户请在 OpenCode 内配置供应商。
 
 ## 复制整个项目的会话
 
@@ -924,7 +936,7 @@ turnraft activity --history all --json
 进入「用量」，按 Agent 和项目筛选。时间范围按本机时区计算，可选今天、近 7 天、近 30 天或全部。图表按天或月汇总，指向色柱可看明细。表格支持按会话、模型、供应商、Agent、项目、日期或日志来源分组。点刷新可重新读取日志。命令行运行 `turnraft usage --json` 可取得按天、Agent、完整项目路径和模型汇总的记录。
 
 - Codex 按累计量的差值统计，输入扣除缓存读取，输出已包含推理。Claude Code 和 Qoder CLI 合并重复的消息记录。Qoder CLI 按当前自定义供应商的协议判断输入是否包含缓存。
-- OpenCode 从 SQLite 消息中读取用量。New Qoder 仅统计本地明确记录的每轮总量，计入「未细分」。TRAE 和 Cursor 暂无可靠的用量来源。
+- OpenCode 从 SQLite 助手消息中读取用量。2.6.7 创建分支时会复制旧消息，Turnraft 从分支提示之后统计新请求。缺少提示时按分支创建时间排除较早的记录。Turnraft 写入的历史用量为零，续聊产生的新用量单独统计。New Qoder 仅统计本地明确记录的每轮总量，计入「未细分」。TRAE 和 Cursor 暂无可靠的用量来源。
 - 合计为输入、输出、缓存读写和未细分之和。缓存命中率为缓存读取除以输入与缓存读写之和。未细分的记录不参与命中率计算。复制生成的副本不带原始用量。
 - 结果只覆盖本机可读、带计数的日志。删除、截断、未落盘的记录及部分子会话可能缺失。请以服务商的账单为准。截图中的数字、会话和 API 配置均为隔离目录中的测试数据。
 
@@ -1186,7 +1198,7 @@ MCP 调用一般写作 `mcp__服务名__工具名`。名称太长、含不兼容
 - 只保留来源明确给出的推理摘要，写成历史文本。原始思考块、加密记录、签名、客户端指令和环境注入信息不移植。部分工具与附件没有统一格式，无法识别的块仍会计入跳过项。
 - **New Qoder 的并行记录**。例如同时调用 A、B、C，结果按 C、A、B 返回。New Qoder 会按 A、B、C 展示工具块，失败状态和输出跟随对应的调用。Turnraft 在消息中另存三个结果的位置序号，复制回来时还原 C、A、B 的顺序。若客户端改写消息、移除顺序信息或留下无效序号，Turnraft 按原生工具块的顺序逐对读取。旧副本里已转成普通文字的工具记录不会自动还原。需要原生工具块时，请从原会话重新复制。确认框会显示[能多保留的工具对数](#复制单条会话)。
 - **工具返回的截图**。Codex 和 Claude Code 之间复制时，匹配成功的工具结果可包含内嵌 PNG、JPEG、GIF 或 WebP。仅含图片的结果也保留。并行调用按 ID 关联，结果保留返回顺序。OpenCode 支持已完成工具的内嵌图片。写入 OpenCode 的失败结果、写入不支持工具图片的目标或无法配对的记录会在图片原位标出 `[Image omitted · …]`，保留周围文字。复制前可查看保留和无法复制的图片总数。
-- **OpenCode 的附件顺序**。OpenCode 在工具结果文字后附上图片。预览中的 `tool_attachments` 是 `images` 总数的一部分。Turnraft 在工具元数据中记录图文位置和并行结果序号，复制回来时按原顺序还原。若顺序信息被移除或不匹配，会按现有文字、附件和工具记录顺序读取。针对 OpenCode 1.3.3 的本地验证覆盖了原生读图、复制、导出和续聊。
+- **OpenCode 的附件顺序**。OpenCode 1.3.3 在工具结果文字后附上图片。2.6.7 可按原顺序存放图文块，续聊请求中图片可能在文字后单独发送。预览中的 `tool_attachments` 是 `images` 总数的一部分。Turnraft 在工具元数据中记录图文位置和并行结果序号，复制回来时按原顺序还原。若顺序信息被移除或不匹配，会按现有文字、附件和工具记录顺序读取。针对 OpenCode 1.3.3 的本地验证覆盖了原生读图、复制、导出和续聊。
 - 复制时检查图片类型和 Base64 编码。查看器按需解码，导出会话只保留图片类型与位置。无法预览的图片仍可能原样复制。客户端可能跳过损坏或超限的图片。续聊时，截图可能随历史发给模型服务。
 - Claude Code、Codex 和 OpenCode 可写入用户消息携带的 PNG、JPEG、GIF 和 WebP 内嵌图片。其他目标会显示无法写入的图片数量。文件引用尽量保留名称或路径，不读取外部文件，不下载链接，不复制项目目录。
 - 原生记录用于保留历史上下文，目标客户端可能折叠或隐藏工具输出。复制不会让目标 Agent 自动获得来源工具、权限、运行中的进程或旧会话的上下文窗口。

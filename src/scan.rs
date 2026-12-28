@@ -99,7 +99,7 @@ pub(super) struct Scan<'a> {
     readers: HashMap<&'static str, stores::BatchReader>,
     // Only database compatibility is shared within a preview. Each chat
     // still has its own eligibility rules, and writes reopen the database.
-    writer_checks: HashMap<&'static str, bool>,
+    writer_checks: HashMap<(&'static str, PathBuf), stores::Availability>,
 }
 
 impl<'a> Scan<'a> {

@@ -370,7 +370,12 @@ async function reviewProject(retry = null) {
         : labels[item.issue]
           ? t(item.issue)
           : item.issue || t("unavailable");
+  const needsOpenCodeProject = plans.some(p => p.opencode_project_required);
   if (!targets.length) {
+    if (needsOpenCodeProject && (!retry?.to || retry.to === "opencode")) {
+      projectError(t("openCodeProject"));
+      return;
+    }
     projectError(
       [t("noneReady"), ...new Set(plans.map((p) => issue(p, null)))].join(" "),
     );
@@ -626,7 +631,7 @@ async function reviewProject(retry = null) {
       repeatsReview.check(ready);
     }
   }
-  destinationPicker(targets, choose, async (to) => {
+  destinationPicker(targets, needsOpenCodeProject, choose, async (to) => {
     const ready = eligible(to);
     const items = ready.map((p) => ({
       key: p.key,

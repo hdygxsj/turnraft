@@ -1,7 +1,7 @@
 //! Structured stores join the same preview and copy pipeline as JSONL adapters.
 mod cursor;
 mod new_qoder;
-mod opencode;
+pub(crate) mod opencode;
 mod parts;
 mod trae;
 
@@ -45,6 +45,13 @@ pub(crate) trait Store: Sync {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Availability {
+    Ready,
+    ProjectRequired,
+    Unavailable,
+}
+
 pub(crate) trait Writer: Store {
     fn format(&self) -> Format;
     fn check(&self, db: &Connection) -> Result<()>;
@@ -61,8 +68,17 @@ pub(crate) trait Writer: Store {
             })
             .is_some_and(|(_, m)| m.role == Role::User)
     }
-    fn ready(&self, path: &Path) -> bool {
-        open(path, true).and_then(|db| self.check(&db)).is_ok()
+    fn check_project(&self, _db: &Connection, _project: &Path) -> Result<bool> {
+        Ok(true)
+    }
+    fn availability(&self, path: &Path, project: &Path) -> Result<Availability> {
+        let db = open(path, true)?;
+        self.check(&db)?;
+        Ok(if self.check_project(&db, project)? {
+            Availability::Ready
+        } else {
+            Availability::ProjectRequired
+        })
     }
     fn save(
         &self,
@@ -174,7 +190,15 @@ fn list_sql(
     sql: &str,
     issues: &mut ScanIssues,
 ) -> Result<Vec<Summary>> {
-    let db = open(path, false)?;
+    list_db(app, &open(path, false)?, sql, issues)
+}
+
+fn list_db(
+    app: &'static str,
+    db: &Connection,
+    sql: &str,
+    issues: &mut ScanIssues,
+) -> Result<Vec<Summary>> {
     let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query([])?;
     let mut entries = Vec::new();

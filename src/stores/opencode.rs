@@ -1,4 +1,5 @@
 mod tools;
+mod v2;
 use super::*;
 use rusqlite::{params, OptionalExtension};
 
@@ -12,7 +13,19 @@ impl Store for OpenCode {
         Some(self)
     }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
-        list_sql(self.name(), path, SESSIONS, issues)
+        let db = open(path, false)?;
+        if !v2::present(&db)? {
+            return list_db(self.name(), &db, SESSIONS, issues);
+        }
+        // Upgrading OpenCode can leave both generations in one database.
+        // Never resurrect an archived or reverted v2 ID from the old table.
+        let mut sql = v2::SESSIONS.to_owned();
+        if legacy(&db)? {
+            sql.push_str(" UNION ALL ");
+            sql.push_str(SESSIONS);
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM session_v2 n WHERE n.id=session.id)");
+        }
+        list_db(self.name(), &db, &sql, issues)
     }
     fn read(&self, path: &Path, id: &str) -> Result<Chat> {
         let mut db = open(path, false)?;
@@ -37,7 +50,13 @@ impl Writer for OpenCode {
             images: true,
         }
     }
+    fn check_project(&self, db: &Connection, project: &Path) -> Result<bool> {
+        Ok(!v2::present(db)? || v2::project(db, project)?.is_some())
+    }
     fn check(&self, db: &Connection) -> Result<()> {
+        if v2::present(db)? {
+            return v2::check(db);
+        }
         db.prepare(SESSIONS)?;
         db.prepare("SELECT project_id,slug,version FROM session LIMIT 0")?;
         db.prepare("SELECT id,worktree,time_created,time_updated,sandboxes FROM project LIMIT 0")?;
@@ -45,6 +64,15 @@ impl Writer for OpenCode {
         Ok(())
     }
     fn load(&self, db: &Connection, id: &str) -> Result<Chat> {
+        if v2::present(db)?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return v2::load(db, id);
+        }
         let dir: String = unique_project(db, &format!("{SESSIONS} AND id=?1"), id)?;
         let mut chat = Chat {
             project: dir.into(),
@@ -118,6 +146,9 @@ impl Writer for OpenCode {
         Ok(chat)
     }
     fn insert(&self, db: &Connection, chat: &Chat) -> Result<(String, String)> {
+        if v2::present(db)? {
+            return v2::insert(db, chat);
+        }
         let cwd = chat.project.to_str().context("Non-UTF8 path")?;
         let now = time();
         let id = native_id("ses", now);
@@ -182,4 +213,26 @@ impl Writer for OpenCode {
         }
         Ok((id.clone(), format!("opencode --session {id}")))
     }
+}
+
+fn legacy(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT COUNT(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('session','message')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn usage_sql(db: &Connection) -> Result<String> {
+    let old="SELECT m.time_created,s.directory,CAST(m.session_id AS TEXT),m.data,NULL FROM message m JOIN session s ON s.id=m.session_id";
+    if !v2::present(db)? {
+        return Ok(old.into());
+    }
+    let mut sql = v2::USAGE.to_owned();
+    if legacy(db)? {
+        sql.push_str(" UNION ALL ");
+        sql.push_str(old);
+        sql.push_str(" WHERE NOT EXISTS (SELECT 1 FROM session_v2 n WHERE n.id=s.id)");
+    }
+    Ok(sql)
 }

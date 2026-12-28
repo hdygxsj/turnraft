@@ -372,12 +372,11 @@ impl Logs {
                         OR m.turn_total_tokens>4294967295)
              FROM chat_session_messages m JOIN chat_sessions s ON m.session_id=s.session_id
              WHERE m.turn_total_tokens>0 AND coalesce(m.source,'')!='cli-import'
-             GROUP BY m.session_id,coalesce(nullif(m.turn_id,''),m.message_id)"
+             GROUP BY m.session_id,coalesce(nullif(m.turn_id,''),m.message_id)".into()
         } else {
-            "SELECT m.time_created,s.directory,CAST(m.session_id AS TEXT),m.data
-             FROM message m JOIN session s ON s.id=m.session_id"
+            stores::opencode::usage_sql(&db)?
         };
-        let mut stmt = db.prepare(sql)?;
+        let mut stmt = db.prepare(&sql)?;
         let mut rows = stmt.query([])?;
         let mut partial = false;
         while let Some(row) = rows.next()? {
@@ -404,7 +403,12 @@ impl Logs {
             )
         } else {
             let m: Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
-            if m["role"] != "assistant" {
+            // OpenCode v2 puts the message type in its own column.
+            let role = row
+                .get_ref(4)?
+                .as_str_or_null()?
+                .or_else(|| m["role"].as_str());
+            if role != Some("assistant") {
                 return Ok(());
             }
             let u = &m["tokens"];
@@ -417,8 +421,16 @@ impl Logs {
             };
             t.other = count(&u["total"]).saturating_sub(t.total());
             (
-                m["modelID"].as_str().unwrap_or_default().to_owned(),
-                m["providerID"].as_str().unwrap_or_default().to_owned(),
+                m["modelID"]
+                    .as_str()
+                    .or_else(|| m["model"]["id"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                m["providerID"]
+                    .as_str()
+                    .or_else(|| m["model"]["providerID"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
                 t,
             )
         };

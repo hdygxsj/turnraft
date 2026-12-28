@@ -24,7 +24,7 @@ cargo build --release --locked -p turnraft
 
 If the [first launch](docs/first-launch-en.png) shows no sessions, choose **Diagnostics** to check storage locations. Click [Scan issues](docs/scan-issues-en.png) at the bottom of the sidebar to review skipped entries by agent. In the terminal, `turnraft list --issues-only --json` scans local data and prints counts by source and reason without session IDs, titles or paths. Use `--agent codex` to scan only Codex. Diagnostics (`turnraft doctor`) checks metadata only.
 
-On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode attaches images after the result text. Turnraft restores the original order when you copy back.
+On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
 
 [Review historical tool failures](docs/tool-failures-en.png) before copying. Turnraft matches Codex command and MCP completion events to results in the same turn. New Codex copies show a single `[Tool error]` label and retain the local status for a return copy. Claude Code 2.1.86 kept failed screenshots on disk but omitted them from our loopback resume requests. For image-only failures, Turnraft adds a short text note to the Claude Code result so the model has context. Exclude sensitive images before copying, regardless of client behavior.
 
@@ -66,7 +66,7 @@ Remove `--dry-run` to create a separate session. The source is preserved. Calls 
 | Claude Code | `claude` | Yes | Yes |
 | Qoder CLI | `qoder-cli` | Yes | Yes |
 | New Qoder | `new-qoder` | Yes | Experimental |
-| OpenCode | `opencode` | SQLite | Experimental |
+| OpenCode | `opencode` | SQLite 1.3.3 and 2.6.7 | Experimental |
 | TRAE | `trae` | Cached messages | No |
 | Cursor | `cursor` | Local transcripts | No |
 
@@ -191,7 +191,9 @@ turnraft export codex:UUID --format html --source-version VERSION --hide-record 
 
 ## Restore API settings
 
-Codex, Claude Code, Qoder CLI and OpenCode support local profiles. If you added an MCP server or changed permissions after switching, use [Restore API fields](docs/restore-api-en.png) to keep those edits. Turnraft checks the current API fields against the last switch and takes a snapshot before writing. If a credential, endpoint or model has changed, review your backups first.
+OpenCode 2 needs a unique local project match. If you see [Check project](docs/opencode-project-en.png), open the exact folder in OpenCode, verify the project and quit the client. Back up its data and refresh Turnraft. With both database layouts present, copies use v2 and older sessions remain readable. Native 2.6.7 CLI checks cover listing, export, resuming with images and tool outcomes, and usage after a fork.
+
+Codex, Claude Code, Qoder CLI and OpenCode 1.3.3 support local profiles. Configure providers in OpenCode itself for 2.6.7. If you added an MCP server or changed permissions after switching, use [Restore API fields](docs/restore-api-en.png) to keep those edits. Turnraft checks the current API fields against the last switch and takes a snapshot before writing. If a credential, endpoint or model has changed, review your backups first.
 
 Run `turnraft api status codex --json` to see saved profile IDs. Preview a switch with `turnraft api switch codex PROFILE_ID` or a restore with `turnraft api restore codex`. Add `--keep-edits` to the restore command when `recovery` is `available`. Repeat the reviewed command with `--version TOKEN` from its preview to apply. Keep the native settings and snapshots private. They may contain plaintext keys.
 

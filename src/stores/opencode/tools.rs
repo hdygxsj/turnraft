@@ -68,6 +68,52 @@ impl Batch {
         }
     }
 
+    pub(super) fn push_v2(&mut self, chat: &mut Chat, mut part: Value, ts: Option<i64>) {
+        let id = part["id"].take();
+        let id = &id;
+        chat.push_tool(Message::call(
+            &part["name"],
+            id,
+            &part["state"]["input"],
+            ts,
+        ));
+        let state = &mut part["state"];
+        let (output, error) = match state["status"].as_str() {
+            Some("completed") => {
+                if let Some(blocks) = state["content"].as_array_mut() {
+                    for b in blocks {
+                        if b["type"] == "file" {
+                            // Only inline data URLs are portable. Never open an external URI.
+                            b["url"] = b["uri"].take();
+                            if embedded_image(b).is_some_and(|(mime, _)| b["mime"] == mime) {
+                                b["type"] = json!("image");
+                            } else if let Some(m) = Message::attachment(b, Role::Assistant, ts) {
+                                self.references.push(m);
+                            }
+                        }
+                    }
+                }
+                (&state["content"], false)
+            }
+            Some("error") => (&state["error"]["message"], true),
+            _ => return,
+        };
+        let restored = if error {
+            None
+        } else {
+            migrated_layout(output, &state["metadata"]["turnraftLayout"])
+                .and_then(|parts| Message::result_parts(id.as_str()?, parts, false, ts, false))
+        };
+        if let Some(m) =
+            restored.or_else(|| Message::result(id, output, error, ts, &mut chat.skipped))
+        {
+            self.results
+                .push((state["metadata"]["turnraftResultIndex"].as_u64(), m));
+        } else {
+            chat.skipped.tools += 1;
+        }
+    }
+
     pub(super) fn finish(&mut self, chat: &mut Chat) {
         // Accept only a complete permutation within this one contiguous batch.
         if self.results.len() > 1 && parts::valid_order(self.results.iter().map(|(i, _)| *i)) {
@@ -76,6 +122,28 @@ impl Batch {
         chat.messages.extend(self.results.drain(..).map(|(_, m)| m));
         chat.messages.append(&mut self.references);
     }
+}
+
+// During a native v1 upgrade the client keeps the old layout metadata,
+// joining the original text blocks before appending the image files.
+fn migrated_layout<'a>(output: &'a Value, layout: &Value) -> Option<Vec<OutputPart<'a>>> {
+    layout.as_array()?;
+    let blocks = output.as_array()?;
+    let (text, files) = match blocks.split_first()? {
+        (first, rest) if first["type"] == "text" => (first["text"].as_str()?, rest),
+        _ => ("", blocks.as_slice()),
+    };
+    let images = files
+        .iter()
+        .map(|b| {
+            if b["type"] != "image" {
+                return None;
+            }
+            let (mime, data) = embedded_image(b)?;
+            Some(OutputPart::Image(mime, data))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    restore_layout(text, &images, layout)
 }
 
 // A null describes the next attachment. A number is a UTF-8 byte length.

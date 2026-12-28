@@ -783,6 +783,9 @@ fn main() -> Result<()> {
                         p.targets.join(", ")
                     }
                 );
+                if p.opencode_project_required.is_some() {
+                    println!("OpenCode: open this directory in OpenCode and verify its project mapping first.");
+                }
                 if let Some(code) = p.blocked {
                     println!("Unavailable: {code}");
                 }
@@ -820,6 +823,10 @@ fn main() -> Result<()> {
             } else {
                 lib.preview_filtered(&session, &exclude_image, hide_sensitive)?
             };
+            ensure!(
+                to!="opencode" || plan.opencode_project_required.is_none(),
+                "No unique OpenCode project. Open this directory in OpenCode and verify its project mapping first."
+            );
             ensure!(
                 plan.targets.contains(&to.as_str()),
                 "Destination unavailable ({})",
