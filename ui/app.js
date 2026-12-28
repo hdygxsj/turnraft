@@ -449,6 +449,8 @@ function transferSummary(plans, to) {
     const report = plan.preservation?.[to] || {};
     for (const issue of Object.values(report.tool_id_changes || {}))
       counts.remapped = (counts.remapped || 0) + issue.count;
+    for (const issue of Object.values(report.structured_results || {}))
+      counts.projected = (counts.projected || 0) + issue.count;
     for (const [key, count] of Object.entries(report))
       if (typeof count === "number") counts[key] = (counts[key] || 0) + count;
   }
@@ -460,6 +462,9 @@ function transferSummary(plans, to) {
   add(counts.native_pairs, "对原生工具调用与结果", "native tool pair", "native tool pairs");
   add(counts.remapped, "对在副本中更换调用 ID", "pair with a new ID in the copy", "pairs with new IDs in the copy");
   add(counts.tool_text, "条工具记录转为历史文本", "tool record as text", "tool records as text");
+  if (counts.projected)
+    lines.push(zh ? "其中 " + counts.projected + " 条结构化结果保留可读内容"
+      : "Includes " + counts.projected + (counts.projected === 1 ? " structured result" : " structured results") + " with readable fields");
   add(counts.summaries, "条推理摘要转为文本", "summary as text", "summaries as text");
   const attached = counts.tool_attachments || 0;
   add(counts.images - attached, "张内嵌图片", "embedded image", "embedded images");

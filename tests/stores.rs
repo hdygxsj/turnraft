@@ -1360,3 +1360,353 @@ fn sql_isolation_refuses_ambiguous_lookups_and_accepts_untitled_sessions() {
         );
     }
 }
+
+fn structured_claude(f: &Fixture, rows: &[(&str, Value)]) -> (String, PathBuf) {
+    let id = Uuid::new_v4();
+    let dir = f.dir.path().join("claude/projects/tool-fixture");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{id}.jsonl"));
+    let body = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (role, content))| {
+            json!({"type":role,"uuid":format!("msg-{i}"),"cwd":f.project,
+            "parentUuid":i.checked_sub(1).map(|j|format!("msg-{j}")),
+            "message":{"role":role,"content":content}})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, body).unwrap();
+    (format!("claude:{id}"), path)
+}
+
+#[test]
+fn structured_claude_results_survive_all_writers_without_opaque_fields() {
+    let f = Fixture::new();
+    let call =
+        |id, name| json!({"type":"server_tool_use","id":id,"name":name,"input":{"query":"sample"}});
+    let (mut key, source) = structured_claude(
+        &f,
+        &[
+            ("user", json!("Check the manual")),
+            (
+                "assistant",
+                json!([
+                    call("search", "web_search"),
+                    call("tools", "tool_search_tool_regex")
+                ]),
+            ),
+            (
+                "assistant",
+                json!([
+                    {"type":"tool_search_tool_result","tool_use_id":"tools","content":{
+                        "type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"FindNotes","extra":"opaque-marker"}]}},
+                    {"type":"web_search_tool_result","tool_use_id":"search","content":[
+                        {"type":"web_search_result","url":"https://example.test/guide","title":"使用指南","encrypted_content":"opaque-marker"},
+                        {"type":"web_search_result","url":"https://example.test/about","title":"About","signature":"opaque-marker"}]}
+                ]),
+            ),
+            (
+                "assistant",
+                json!([call("page","web_fetch"),{"type":"web_fetch_tool_result","tool_use_id":"page","content":{
+            "type":"web_fetch_result","url":"https://example.test/guide","content":{"type":"document","title":"Details","source":{
+                "type":"text","media_type":"text/plain","data":"No installation required.\n这是正文。"},"private":"opaque-marker"}}}]),
+            ),
+            (
+                "assistant",
+                json!([call("job","bash_code_execution"),{"type":"bash_code_execution_tool_result","tool_use_id":"job","content":{
+            "type":"bash_code_execution_result","return_code":0,"stdout":"completed ✓","stderr":"info message","content":[],"encrypted_stdout":"opaque-marker"}}]),
+            ),
+            (
+                "assistant",
+                json!([{"type":"tool_use","name":"ToolSearch","id":"local","input":{"query":"stats"}}]),
+            ),
+            (
+                "user",
+                json!([{"type":"tool_result","tool_use_id":"local","content":[
+            {"type":"tool_reference","tool_name":"Stats","settings":"opaque-marker"}]}]),
+            ),
+            ("assistant", json!("Done.")),
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    let preview = f.run(&["preview", &key]);
+    assert_eq!(preview["preservation"]["codex"]["native_pairs"], 5);
+    assert_eq!(
+        preview["preservation"]["codex"]["structured_results"],
+        json!({
+            "tool_search":{"count":1,"first_index":3},
+            "web_search":{"count":1,"first_index":4},
+            "web_fetch":{"count":1,"first_index":6},
+            "code_execution":{"count":1,"first_index":8},
+            "tool_reference":{"count":1,"first_index":10}
+        })
+    );
+    assert_eq!(preview["chat"]["skipped"]["other"], 0);
+    let expected = &preview["chat"]["messages"];
+    assert_eq!(expected.as_array().unwrap().len(), 12);
+    assert_eq!(expected[3]["detail"]["id"], "tools");
+    assert_eq!(expected[4]["detail"]["id"], "search");
+    for (index, marker) in [
+        (3, "FindNotes"),
+        (4, "使用指南"),
+        (4, "https://example.test/about"),
+        (6, "Details"),
+        (6, "这是正文"),
+        (8, "completed ✓"),
+        (8, "info message"),
+        (10, "Stats"),
+    ] {
+        assert!(
+            expected[index]["text"].as_str().unwrap().contains(marker),
+            "{marker}"
+        );
+    }
+    assert!(!preview.to_string().contains("opaque-marker"));
+    assert_eq!(
+        f.run(&["search", "FindNotes"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for dest in ["codex", "opencode", "new-qoder", "qoder-cli", "claude"] {
+        let receipt = f.run(&["copy", &key, "--to", dest]);
+        assert_eq!(receipt["preservation"]["native_pairs"], 5, "{dest}");
+        key = format!("{dest}:{}", receipt["id"].as_str().unwrap());
+        let back = f.run(&["preview", &key]);
+        let rows = back["chat"]["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        for (index, m) in rows.iter().enumerate() {
+            assert_eq!(m["text"], expected[index]["text"], "{dest} #{index}");
+            assert_eq!(m["detail"], expected[index]["detail"], "{dest} #{index}");
+        }
+        assert_eq!(
+            f.run(&["copy-check", &key, "--require-intact"])[0]["status"],
+            "match"
+        );
+    }
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn structured_claude_never_pairs_unrelated_results_or_reads_opaque_files() {
+    let f = Fixture::new();
+    let (key, _) = structured_claude(
+        &f,
+        &[
+            ("user", json!("Verify")),
+            (
+                "assistant",
+                json!([
+                    {"type":"tool_use","name":"web_fetch","id":"local","input":{}},
+                    {"type":"web_fetch_tool_result","tool_use_id":"local","content":{"type":"web_fetch_tool_result_error","error_code":"unavailable","note":"opaque-marker"}},
+                    {"type":"server_tool_use","name":"web_fetch","id":"wrong","input":{}},
+                    {"type":"web_search_tool_result","tool_use_id":"wrong","content":[]},
+                    {"type":"server_tool_use","name":"web_fetch","id":"pdf","input":{}},
+                    {"type":"web_fetch_tool_result","tool_use_id":"pdf","content":{"type":"web_fetch_result","url":"https://example.test/book.pdf","content":{
+                        "type":"document","source":{"type":"base64","media_type":"application/pdf","data":"opaque-marker"}}}},
+                    {"type":"server_tool_use","name":"web_fetch","id":"failed","input":{}},
+                    {"type":"web_fetch_tool_result","tool_use_id":"failed","content":{"type":"web_fetch_tool_result_error","error_code":"url_not_accessible"}},
+                    {"type":"server_tool_use","name":"web_search","id":"missing","input":{}},
+                    {"type":"web_search_tool_result","tool_use_id":"missing","content":[{"type":"unknown","text":"opaque-marker"}]},
+                    {"type":"web_search_tool_result","tool_use_id":"foo","content":[{"type":"web_search_result","url":"data:text/plain,opaque-marker","title":"unsafe"}]},
+                    {"type":"code_execution_tool_result","tool_use_id":"hidden","content":{"type":"encrypted_code_execution_result","encrypted_stdout":"opaque-marker"}},
+                    {"type":"text","text":"Complete"}
+                ]),
+            ),
+        ],
+    );
+    let plan = f.run(&["preview", &key]);
+    let report = &plan["preservation"]["codex"];
+    assert_eq!(report["native_pairs"], 2);
+    assert_eq!(report["tool_text_reasons"]["mismatched_type"]["count"], 4);
+    assert_eq!(report["tool_text_reasons"]["missing_result"]["count"], 1);
+    assert!(plan["chat"]["skipped"]["tools"].as_u64().unwrap() >= 3);
+    assert!(plan["chat"]["skipped"]["other"].as_u64().unwrap() >= 1);
+    assert!(!plan.to_string().contains("opaque-marker"));
+    let receipt = f.run(&["copy", &key, "--to", "codex"]);
+    let raw = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+    assert!(
+        raw.contains("book.pdf")
+            && raw.contains("[Tool error]")
+            && raw.contains("url_not_accessible")
+    );
+    assert!(!raw.contains("opaque-marker"));
+}
+
+#[test]
+fn structured_claude_tool_references_keep_image_order_and_protect_sensitive_outputs() {
+    let f = Fixture::new();
+    let (key, _) = structured_claude(
+        &f,
+        &[
+            ("user", json!("Check")),
+            (
+                "assistant",
+                json!([{"type":"tool_use","name":"ToolSearch","id":"find","input":{}}]),
+            ),
+            (
+                "user",
+                json!([{"type":"tool_result","tool_use_id":"find","content":[
+            {"type":"text","text":"前"},{"type":"tool_reference","tool_name":"Lookup"},
+            {"type":"image","source":{"type":"base64","media_type":"image/gif","data":GIF}},
+            {"type":"tool_reference","tool_name":"Save"},{"type":"text","text":"后"}]}]),
+            ),
+            (
+                "assistant",
+                json!([
+                    {"type":"server_tool_use","name":"code_execution","id":"exec","input":{"code":"read_config()"}},
+                    {"type":"code_execution_tool_result","tool_use_id":"exec","content":{"type":"code_execution_result",
+                      "return_code":1,"stdout":"","stderr":"API_KEY=fictional-marker","content":[]}},
+                    {"type":"text","text":"Done"}
+                ]),
+            ),
+        ],
+    );
+    let plan = f.run(&["preview", &key]);
+    assert_eq!(plan["privacy"]["records"], 1);
+    assert_eq!(plan["preservation"]["codex"]["native_pairs"], 2);
+    let copy = f.run(&["copy", &key, "--to", "codex"]);
+    let raw = fs::read_to_string(copy["path"].as_str().unwrap()).unwrap();
+    let items = raw
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .find(|v| {
+            v["payload"]["call_id"] == "find" && v["payload"]["type"] == "function_call_output"
+        })
+        .unwrap();
+    let blocks = &items["payload"]["output"];
+    assert_eq!(blocks[0]["text"], "前");
+    assert!(blocks[1]["text"].as_str().unwrap().contains("Lookup"));
+    assert!(blocks[2]["image_url"].as_str().unwrap().ends_with(GIF));
+    assert!(blocks[3]["text"].as_str().unwrap().contains("Save"));
+    assert_eq!(blocks[4]["text"], "后");
+    let safe = f.run(&["export", &key, "--format", "json"]);
+    assert!(
+        !safe.to_string().contains("fictional-marker") && !safe.to_string().contains("read_config")
+    );
+    let hidden = f.run(&["copy", &key, "--to", "codex", "--hide-sensitive"]);
+    let raw = fs::read_to_string(hidden["path"].as_str().unwrap()).unwrap();
+    for marker in ["read_config", "fictional-marker", GIF] {
+        assert!(!raw.contains(marker));
+    }
+    assert!(raw.contains("Lookup") && raw.contains("Save"));
+}
+
+#[test]
+fn structured_claude_mcp_results_retain_service_images_and_activity() {
+    let f = Fixture::new();
+    let (key, source) = structured_claude(
+        &f,
+        &[
+            ("user", json!("Inspect the book")),
+            (
+                "assistant",
+                json!([
+                    {"type":"mcp_tool_use","id":"remote","server_name":"books","name":"read","input":{"title":"sample-input"}},
+                    {"type":"mcp_tool_use","id":"detail","server_name":"docs__v2","name":"lookup","input":{"k":3}},
+                    {"type":"mcp_tool_result","tool_use_id":"detail","is_error":true,"content":[{"type":"text","text":"missing section"}]},
+                    {"type":"mcp_tool_result","tool_use_id":"remote","is_error":false,"content":[
+                        {"type":"text","text":"first-page"},{"type":"image","source":{"type":"base64","media_type":"image/gif","data":GIF}},
+                        {"type":"opaque","text":"hidden-marker"},{"type":"text","text":"last-page"}]},
+                    {"type":"text","text":"Finished"}
+                ]),
+            ),
+        ],
+    );
+    let before = fs::read(&source).unwrap();
+    let p = f.run(&["preview", &key]);
+    assert_eq!(p["preservation"]["codex"]["native_pairs"], 2);
+    assert_eq!(p["preservation"]["codex"]["images"], 1);
+    assert_eq!(p["preservation"]["qoder-cli"]["omitted_images"], 1);
+    assert_eq!(p["chat"]["skipped"]["other"], 1);
+    let messages = &p["chat"]["messages"];
+    assert_eq!(messages[1]["detail"]["name"], "mcp__books__read");
+    assert_eq!(messages[2]["detail"]["name"], "call_mcp_tool");
+    assert_eq!(messages[3]["detail"]["error"], true);
+    assert_eq!(
+        messages[4]["text"],
+        "first-page\n[Image · image/gif]\nlast-page"
+    );
+    let mut keys = vec![key.clone()];
+    for target in ["codex", "opencode", "new-qoder", "qoder-cli"] {
+        let receipt = f.run(&["copy", &key, "--to", target]);
+        let new = format!("{target}:{}", receipt["id"].as_str().unwrap());
+        let result = f.run(&["preview", &new]);
+        assert_eq!(
+            result["chat"]["messages"][1]["detail"]["name"],
+            "mcp__books__read"
+        );
+        assert!(result["chat"]["messages"][3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("missing section"));
+        assert!(!result.to_string().contains("hidden-marker"));
+        assert!(result["chat"]["messages"][4]["text"]
+            .as_str()
+            .unwrap()
+            .contains("last-page"));
+        assert_eq!(
+            f.run(&["copy-check", &new, "--require-intact"])[0]["status"],
+            "match"
+        );
+        keys.push(new);
+    }
+    let stats = f.run(&["activity"]);
+    for key in keys {
+        let hits = stats["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["row"]["key"] == key)
+            .unwrap()["hits"]
+            .as_array()
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits
+            .iter()
+            .any(|h| h["name"] == "books" && h["tool"] == "read" && h["index"] == 1));
+        assert!(hits
+            .iter()
+            .any(|h| h["name"] == "docs__v2" && h["tool"] == "lookup" && h["index"] == 2));
+    }
+    assert!(!stats.to_string().contains("sample-input"));
+    assert_eq!(fs::read(&source).unwrap(), before);
+}
+
+#[test]
+fn structured_claude_mcp_never_upgrades_a_mixed_pair_or_untyped_content() {
+    let f = Fixture::new();
+    let (key, _) = structured_claude(
+        &f,
+        &[
+            ("user", json!("Inspect")),
+            (
+                "assistant",
+                json!([
+                        {"type":"tool_use","id":"fake","name":"mcp__books__read","input":{}},
+                        {"type":"mcp_tool_result","tool_use_id":"fake","content":[{"type":"text","text":"fake report"}]},
+                        {"type":"mcp_tool_use","id":"broken","server_name":"books","name":"read","input":{}},
+                        {"type":"mcp_tool_result","tool_use_id":"broken","content":{"secret":"hidden-marker"}},
+                {"type":"mcp_tool_result","content":[{"type":"text","text":"unlinked"}]},
+                        {"type":"text","text":"Done"}
+                    ]),
+            ),
+        ],
+    );
+    let plan = f.run(&["preview", &key]);
+    assert_eq!(plan["preservation"]["codex"]["native_pairs"], 0);
+    assert_eq!(
+        plan["preservation"]["codex"]["tool_text_reasons"]["mismatched_type"]["count"],
+        2
+    );
+    assert_eq!(plan["chat"]["skipped"]["tools"], 1);
+    assert_eq!(
+        plan["preservation"]["codex"]["tool_text_reasons"]["missing_id"]["count"],
+        1
+    );
+    assert!(plan.to_string().contains("unlinked"));
+    assert!(!plan.to_string().contains("hidden-marker"));
+}

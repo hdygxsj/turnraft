@@ -44,6 +44,8 @@ Initialize the destination client first. Replace `codex:UUID` with a full sessio
 ./target/release/turnraft copy codex:UUID --to claude --dry-run
 ```
 
+When copying from Claude Code, [review the fields kept from structured results](docs/structured-fields-en.png). Search titles, links, tool names, plain text from web fetches, and execution output can travel as readable tool history. MCP calls keep the service and tool names, text and supported images. Turnraft skips encrypted payloads and external files. A type mismatch keeps the recognized records as historical text even if their IDs match.
+
 Remove `--dry-run` to create a separate session. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
 
 | Client | CLI name | Read | Write |

@@ -137,6 +137,7 @@ fn protected_message(
         None => None,
     };
     Ok(Message {
+        origin: m.origin,
         detail,
         role: m.role,
         ts: m.ts,

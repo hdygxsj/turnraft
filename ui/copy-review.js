@@ -51,17 +51,26 @@ function toolGroups(plans, to, field) {
 function addToolReview(parent, plans, to) {
   const changes = toolGroups(plans, to, "tool_id_changes");
   const fallback = toolGroups(plans, to, "tool_text_reasons");
-  if (!changes.size && !fallback.size) return;
-  const title = changes.size
+  const projected = toolGroups(plans, to, "structured_results");
+  const details = changes.size || projected.size;
+  if (!details && !fallback.size) return;
+  const title = details
     ? txt("工具记录的变化", "Tool record changes")
     : txt("工具记录转为文本的原因", "Why tool records become text");
-  const label = changes.size
+  const label = details
     ? txt("查看工具记录变化", "Review tool changes")
     : txt("查看转换原因", "Why text?");
   const open = action(label, "inspect-tools", () => {
     const reasons = {
       reused: txt("不同轮次使用了相同 ID", "ID reused across turns"),
       non_portable: txt("原 ID 超长或含特殊字符", "Long ID or special characters"),
+      mcp: txt("MCP · 文字与支持的图片", "MCP · text and supported images"),
+      tool_search: txt("工具搜索 · 匹配的名称", "Tool search · matching names"),
+      tool_reference: txt("工具引用 · 名称", "Tool references · names"),
+      web_search: txt("网页搜索 · 标题和链接", "Web search · titles and links"),
+      web_fetch: txt("网页读取 · 链接与可用的纯文本", "Web fetch · links and available plain text"),
+      code_execution: txt("代码执行 · 退出码与输出", "Code execution · exit code and output"),
+      mismatched_type: txt("调用和结果的工具类型不一致", "Call and result types differ"),
       missing_id: txt("缺少调用 ID", "Missing call ID"),
       duplicate_id: txt("调用 ID 重复", "Duplicate call ID"),
       missing_call: txt("找不到对应的调用", "Missing call"),
@@ -76,8 +85,12 @@ function addToolReview(parent, plans, to) {
     };
     const panel = sheet(title);
     panel.d.classList.add("tool-reasons");
-    const note = changes.size
+    const note = projected.size
       ? txt(
+          "同一结果可同时列在配对和内容变化中。查看原文会退出预览。",
+          "A result can appear under both pairing and content changes. Opening a record closes this preview.",
+        )
+      : changes.size ? txt(
           "仅副本会使用新 ID，调用和结果仍成对保留。查看原文会退出本次预览。",
           "New IDs apply only to the copy. Calls stay paired with their results. Opening a record closes this preview.",
         )
@@ -89,9 +102,13 @@ function addToolReview(parent, plans, to) {
     if (changes.size) {
       panel.body.append(el("h3", "", txt("更换调用 ID", "New call IDs")));
       appendToolRows(panel, reasons, changes, true);
-      if (fallback.size)
-        panel.body.append(el("h3", "", txt("转为历史文本，调用和结果分别计数", "As text, counting calls and results separately")));
     }
+    if (projected.size) {
+      panel.body.append(el("h3", "", txt("结构化结果保留的内容", "Fields kept from structured results")));
+      appendToolRows(panel, reasons, projected, false);
+    }
+    if (details && fallback.size)
+      panel.body.append(el("h3", "", txt("转为历史文本，调用和结果分别计数", "As text, counting calls and results separately")));
     appendToolRows(panel, reasons, fallback, false);
   });
   open.setAttribute("aria-haspopup", "dialog");

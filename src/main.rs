@@ -45,6 +45,7 @@ fn tool_reason(reason: turnraft::ToolReason) -> &'static str {
     use turnraft::ToolReason::*;
     match reason {
         MissingId => "missing ID",
+        MismatchedType => "call and result types differ",
         DuplicateId => "duplicate ID",
         MissingCall => "missing call",
         MissingResult => "missing result",
@@ -82,6 +83,17 @@ fn describe(report: &Preservation) -> String {
         ToolIdChange::Reused => "ID reused across turns",
         ToolIdChange::NonPortable => "non-portable ID",
     });
+    let projections = tool_details(&report.structured_results, |kind| {
+        use turnraft::ToolResultKind::*;
+        match kind {
+            Mcp => "MCP results",
+            ToolReference => "tool references",
+            ToolSearch => "tool search",
+            WebSearch => "search titles and links",
+            WebFetch => "web fetch",
+            CodeExecution => "execution output",
+        }
+    });
     let kept = counts(&[
         (report.native_pairs, "native tool pair", "native tool pairs"),
         (
@@ -104,6 +116,8 @@ fn describe(report: &Preservation) -> String {
         (!kept.is_empty()).then(|| format!("Preserved: {kept}")),
         (!changes.is_empty()).then(|| format!("Native pairs with new IDs in the copy: {changes}")),
         (!reasons.is_empty()).then(|| format!("Tool records as text: {reasons}")),
+        (!projections.is_empty())
+            .then(|| format!("Readable fields within these results: {projections}")),
         (!attached.is_empty())
             .then(|| format!("Stored after result text as attachments: {attached}")),
         (report.hidden_records > 0).then(|| format!("Records withheld: {}", report.hidden_records)),

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 #[serde(rename_all = "snake_case")]
 pub enum ToolReason {
     MissingId,
+    MismatchedType,
     DuplicateId,
     MissingCall,
     MissingResult,
@@ -88,7 +89,7 @@ fn ambiguous(records: &[Occurrence]) -> Option<ToolReason> {
     }
 }
 
-fn call_issue(id: &str, message: &crate::Message) -> Option<ToolReason> {
+fn call_issue(id: &str, message: &crate::Message, result: &crate::Message) -> Option<ToolReason> {
     // Accept common namespaced IDs as opaque keys. Never infer a link by
     // trimming, truncating, normalizing case or replacing punctuation.
     if id.len() > 256
@@ -102,6 +103,14 @@ fn call_issue(id: &str, message: &crate::Message) -> Option<ToolReason> {
     let Some(Detail::Call { name, .. }) = &message.detail else {
         unreachable!()
     };
+    use super::ToolOrigin::*;
+    match (message.origin, result.origin) {
+        (McpCall, McpResult) => {}
+        (McpCall, _) | (_, McpResult) => return Some(ToolReason::MismatchedType),
+        (HostedCall, HostedResult(_, names)) if names.contains(&name.as_str()) => {}
+        (HostedCall, _) | (_, HostedResult(..)) => return Some(ToolReason::MismatchedType),
+        _ => {}
+    }
     if !valid_token(name) {
         return Some(ToolReason::InvalidName);
     }
@@ -144,7 +153,7 @@ impl Chat {
             }
             for pair in records.chunks_exact(2) {
                 let (i, j) = (pair[0].index, pair[1].index);
-                let issue = call_issue(id, &self.messages[i]);
+                let issue = call_issue(id, &self.messages[i], &self.messages[j]);
                 if issue.is_none() {
                     partners[j] = Some(i);
                 }

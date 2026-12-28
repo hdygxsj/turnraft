@@ -6,7 +6,9 @@ pub use doctor::Diagnostics;
 mod history;
 mod image_review;
 pub mod interrupt;
-pub use history::{Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, ToolReason};
+pub use history::{
+    Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, ToolReason, ToolResultKind,
+};
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
 mod copies;
@@ -47,6 +49,9 @@ pub enum Role {
 }
 #[derive(Debug, Serialize)]
 pub struct Message {
+    // Source-only pairing constraints. Writers emit ordinary portable tool records.
+    #[serde(skip)]
+    pub(crate) origin: history::ToolOrigin,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<Detail>,
     pub role: Role,

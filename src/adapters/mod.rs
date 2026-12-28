@@ -2,6 +2,7 @@
 mod claude;
 mod codex;
 pub(crate) use codex::header as codex_header;
+mod hosted;
 mod qoder;
 
 use crate::{Chat, Detail, Format, Message, Role, Skipped, Tools};
@@ -135,7 +136,18 @@ pub(crate) fn blocks(chat: &mut Chat, r: Role, value: &Value, ts: Option<i64>) {
         flush(chat, r, &mut pending, ts);
         match b["type"].as_str() {
             Some("tool_use" | "server_tool_use") if r == Role::Assistant => {
-                chat.push_tool(Message::call(&b["name"], &b["id"], &b["input"], ts))
+                let mut call = Message::call(&b["name"], &b["id"], &b["input"], ts);
+                if b["type"] == "server_tool_use" {
+                    if let Some(m) = &mut call {
+                        m.origin = crate::history::ToolOrigin::HostedCall;
+                    }
+                }
+                chat.push_tool(call)
+            }
+            Some("mcp_tool_use") if r == Role::Assistant => chat.push_tool(hosted::mcp_call(b, ts)),
+            Some(kind) if r == Role::Assistant && kind.ends_with("_tool_result") => {
+                let result = hosted::result(kind, b, ts, &mut chat.skipped);
+                chat.push_tool(result);
             }
             Some("tool_result") => {
                 let m = Message::result(

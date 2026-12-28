@@ -1048,6 +1048,28 @@ Linux 命令行按 [XDG 目录规范](https://specifications.freedesktop.org/bas
 
 ## 复制与隐私
 
+### 结构化工具结果
+
+从 Claude Code 复制时，选择目标后点「查看工具记录变化」。下图使用模拟数据。点「查看原文」可回到该类别的第一条记录，退出本次预览。
+
+![工具结果的保留字段及配对失败的原因](structured-fields-zh.png)
+
+| 原记录 | 副本保留的内容 |
+| --- | --- |
+| [工具搜索](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)与工具引用 | 工具名称，混合文字和图片按原顺序排列 |
+| [网页搜索](https://platform.claude.com/docs/en/api/cli/messages) | 结果标题与 HTTP 或 HTTPS 链接，按返回顺序保留 |
+| [网页读取](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool) | 链接、可用的标题及记录中已有的纯文本。PDF 只保留引用 |
+| [代码执行](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) | 退出码、标准输出和错误输出。非零退出码标记失败。不会下载输出文件 |
+| [MCP 连接器](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector) | 服务名、工具名、参数、结果文本、失败状态及目标支持的内嵌图片 |
+
+工具结果的可读内容会进入搜索和凭据检查。服务端返回的可识别错误会保留错误码。加密内容、签名、外部文件和不认识的结果块不会写入副本。复制不会发出网络请求来补齐网页或文件，也不会执行历史命令。
+
+同一条结果可以同时有两项变化。例如，网页结果只保留标题和链接，且调用与结果类型不符，整对记录会转为历史文本。结构化结果的数量已包含在工具统计中。命令行预演的 `preservation.structured_results` 按类型列出 `count` 和从零开始的 `first_index`，不包含工具名、链接和结果正文。配对类型不一致会列在 `tool_text_reasons.mismatched_type` 下。
+
+MCP 调用一般写作 `mcp__服务名__工具名`。名称太长、含不兼容字符或服务名与分隔符冲突时，使用 `call_mcp_tool` 并把服务、工具和原参数分别保存在输入中。两种形式都能计入热力图。工具引用不计为调用。此前跳过的结果需要从原会话重新复制。
+
+### 工具配对和图片
+
 - 按顺序复制识别出的用户和助手文字，保留角色和项目目录。多段文本以换行拼接。缺失或冲突的时间戳可能被调整。
 - 工具调用和结果按 ID、顺序和用户轮次配对。Claude Code、Codex、Qoder CLI、New Qoder 和 OpenCode 都能保留连续的并行调用批次。New Qoder 和 OpenCode 把同一批调用写入一条助手消息，每个工具块按调用 ID 保存对应的结果。缺失配对、同一轮重复 ID、非对象参数或目标格式不兼容时，能识别的内容转为带有 `Turnraft history` 标记的历史文本。Codex 的失败结果以 `[Tool error]` 标明。不会执行历史命令。
 - 例如依次调用 A、B、C，先收到 C、B 的结果，接着出现一条说明，最后才收到 A 的结果。Turnraft 会保留 B、C 两对原生记录，A 的调用和结果分别在原位置转为文本。不会越过说明拼接 A，也不会把已有副本里的历史文本重新识别成调用。

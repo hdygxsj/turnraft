@@ -468,6 +468,7 @@ mod tests {
         };
         let copy = Chat {
             messages: vec![Message {
+                origin: Default::default(),
                 role: Role::User,
                 text: String::new(),
                 ts: None,

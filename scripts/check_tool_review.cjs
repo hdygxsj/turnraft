@@ -230,6 +230,62 @@ async function check(browser, en) {
   await hit.waitFor();
   assert.equal(await page.locator("#confirm[open]").count(), 0);
   assert.equal(cli("list").sessions.length, 5);
+
+  const source = join(home, ".claude/projects/sample");
+  fs.mkdirSync(source, { recursive: true });
+  const id = randomUUID();
+  const records = [
+    ["user", en ? "Find the checkout guide" : "找一下订单支付指南"],
+    ["assistant", [
+      { type: "server_tool_use", name: "web_search", id: "web", input: { query: "checkout" } },
+      { type: "web_search_tool_result", tool_use_id: "web", content: [
+        { type: "web_search_result", url: "https://example.test/checkout", title: en ? "Checkout guide" : "订单支付指南", encrypted_content: "opaque-marker" },
+      ] },
+      { type: "mcp_tool_use", server_name: "manual", name: "lookup", id: "remote", input: { section: "checkout" } },
+      { type: "mcp_tool_result", tool_use_id: "remote", is_error: false, content: [{ type: "text", text: "manual-marker" }] },
+      { type: "server_tool_use", name: "web_fetch", id: "wrong", input: {} },
+      { type: "web_search_tool_result", tool_use_id: "wrong", content: [] },
+      { type: "text", text: en ? "I found the guide." : "已找到指南。" },
+    ]],
+  ].map(([role, content], i) => ({type: role, cwd: project, uuid: "row" + i,
+    parentUuid: i ? "row0" : null, message: { role, content }}));
+  fs.writeFileSync(join(source, id + ".jsonl"), records.map(x => JSON.stringify(x)).join("\n"));
+  await page.reload();
+  await page.locator('.session-row[data-key="claude:' + id + '"]').click();
+  await page.locator("#stream .activity").first().waitFor();
+  await page.click("#choices button");
+  await page.locator('#targets input[value="codex"]').check();
+  await open.waitFor();
+  const losses = await page.locator("#losses").innerText();
+  assert.match(losses, /3 条结构化结果|3 structured results/);
+  assert.match(losses, /2 对原生工具|2 native tool pairs/);
+  assert.doesNotMatch(losses, /opaque-marker|example.test/);
+  if (process.env.TOOL_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve("target/structured-results-" + (en ? "en" : "zh") + ".png"),
+      animations: "disabled",
+    });
+  await open.click();
+  assert.match(await panel.innerText(), /类型不一致|types differ/);
+  assert.match(await panel.innerText(), /网页搜索|Web search/);
+  assert.match(await panel.innerText(), /MCP/);
+  assert.doesNotMatch(await panel.innerText(), /opaque-marker|manual-marker|example.test/);
+  if (process.env.TOOL_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve("target/structured-fields-" + (en ? "en" : "zh") + ".png"),
+      animations: "disabled",
+    });
+  await panel.locator(".tool-reason").filter({ hasText: /类型不一致|types differ/ }).locator("button").click();
+  await hit.waitFor();
+  assert.equal(await page.locator("#stream .activity-record.hit code").innerText(), "wrong");
+  assert.doesNotMatch(await page.locator("#stream").textContent(), /opaque-marker/);
+  await page.click("#choices button");
+  await page.locator('#targets input[value="codex"]').check();
+  await open.click();
+  await panel.locator(".tool-reason").filter({ hasText: "MCP" }).locator("button").click();
+  await hit.waitFor();
+  assert.match(await hit.innerText(), /manual-marker/);
+  assert.equal(await page.locator("#stream .activity-record.hit code").innerText(), "remote");
   assert.deepEqual(errors, []);
   console.log(en ? "en" : "zh", "tool reviews, filtering, batch selection and links passed");
 }

@@ -148,7 +148,7 @@ def check_links(calls, outputs):
     assert outputs == [calls[1], calls[0], calls[3], calls[2]]
 
 
-def check_models(options, claude_id, codex_id):
+def resumed_history(options, claude_id, codex_id):
     with capture_requests() as (requests, endpoint):
         env = dict(options["env"], ANTHROPIC_BASE_URL=endpoint,
                    ANTHROPIC_API_KEY="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -165,14 +165,6 @@ def check_models(options, claude_id, codex_id):
         history = next((r["input"] for r in requests if "input" in r and "Next sample question" in json.dumps(r)), None)
         assert history, f"Missing Codex loopback request: {probe.stderr[-500:]}"
         check_order(history)
-        assert any(i.get("type") == "function_call" and "TOOL-INPUT-74" in str(i) for i in history)
-        assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
-        calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
-        outputs = [i for i in history if i.get("type") == "function_call_output"]
-        check_links(calls, [i["call_id"] for i in outputs])
-        assert outputs[0]["output"] == VISUAL and outputs[3]["output"] == SECOND_VISUAL
-        assert outputs[2]["output"] == "SECOND-REPORT"
-        print("Codex resumed two parallel batches with unique IDs, reversed results and nested PNGs")
         requests.clear()
         subprocess.run(
             ["claude", "--resume", claude_id, "-p", "Next sample question",
@@ -183,6 +175,19 @@ def check_models(options, claude_id, codex_id):
     check_order(request)
     blocks = [block for msg in request if isinstance(msg.get("content"), list)
               for block in msg["content"]]
+    return history, blocks
+
+
+def check_models(options, claude_id, codex_id):
+    history, blocks = resumed_history(options, claude_id, codex_id)
+    assert any(i.get("type") == "function_call" and "TOOL-INPUT-74" in str(i) for i in history)
+    assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
+    calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
+    outputs = [i for i in history if i.get("type") == "function_call_output"]
+    check_links(calls, [i["call_id"] for i in outputs])
+    assert outputs[0]["output"] == VISUAL and outputs[3]["output"] == SECOND_VISUAL
+    assert outputs[2]["output"] == "SECOND-REPORT"
+    print("Codex resumed two parallel batches with unique IDs, reversed results and nested PNGs")
     assert any(b.get("type")=="tool_use" and b.get("id")=="call_fixture74"
                and "TOOL-INPUT-74" in str(b.get("input")) for b in blocks)
     assert any(b.get("type")=="tool_result" and b.get("tool_use_id")=="call_fixture74"
@@ -202,6 +207,64 @@ def check_models(options, claude_id, codex_id):
     ]
     print("Claude Code resumed two parallel batches with unique IDs, reversed results and nested PNGs")
     print("Claude Code --resume included all four messages in the loopback request")
+
+
+def check_hosted(options, home, migrate):
+    # Only the fixture represents server-side activity. Neither client should
+    # need its service state to resume a copy with ordinary tool responses.
+    session = str(uuid.uuid4())
+    folder = home / ".claude/projects/server-fixture"
+    folder.mkdir(parents=True)
+    path = folder / f"{session}.jsonl"
+    records = []
+    for i, (role, text) in enumerate(PAIRS):
+        content = [dict(type="text", text=text)]
+        if i == 1:
+            content[:0] = [
+                dict(type="server_tool_use", id="srvtoolu_search82", name="web_search",
+                     input=dict(query="sample manual")),
+                dict(type="web_search_tool_result", tool_use_id="srvtoolu_search82", content=[
+                    dict(type="web_search_result", title="GUIDE-82", url="https://example.test/guide",
+                         encrypted_content="opaque-marker")])]
+        if i == 3:
+            content[:0] = [
+                dict(type="server_tool_use", id="srvtoolu_tools82", name="tool_search_tool_regex",
+                     input=dict(pattern="lookup")),
+                dict(type="tool_search_tool_result", tool_use_id="srvtoolu_tools82", content=dict(
+                    type="tool_search_tool_search_result", tool_references=[
+                        dict(type="tool_reference", tool_name="FindNotes82", extra="opaque-marker")])),
+                dict(type="mcp_tool_use", id="mcptoolu_view82", name="view",
+                     server_name="manual", input=dict(page=2)),
+                dict(type="mcp_tool_result", tool_use_id="mcptoolu_view82", is_error=False, content=[
+                    dict(type="text", text="MCP-PAGE-82"),
+                    dict(type="image", source=dict(type="base64", media_type="image/png", data=PNG))])]
+        records.append(dict(type=role, uuid=str(uuid.uuid4()), cwd=str(options["cwd"]),
+                            parentUuid=records[-1]["uuid"] if records else None,
+                            message=dict(role=role, content=content)))
+    path.write_text("\n".join(map(json.dumps, records)), encoding="utf8")
+    before = path.read_bytes()
+    codex = migrate("claude:" + session, "codex")
+    assert set(codex["preservation"]["structured_results"]) == {"web_search", "tool_search", "mcp"}
+    claude = migrate("codex:" + codex["id"], "claude")
+    assert path.read_bytes() == before
+    history, blocks = resumed_history(options, claude["id"], codex["id"])
+    for rows, call, result, call_id, result_id, output in [
+        (history, "function_call", "function_call_output", "call_id", "call_id", "output"),
+        (blocks, "tool_use", "tool_result", "id", "tool_use_id", "content"),
+    ]:
+        assert "opaque-marker" not in json.dumps(rows)
+        calls = [(r[call_id], r["name"]) for r in rows if r.get("type") == call]
+        assert calls == [
+            ("srvtoolu_search82", "web_search"),
+            ("srvtoolu_tools82", "tool_search_tool_regex"),
+            ("mcptoolu_view82", "mcp__manual__view"),
+        ], calls
+        results = [(r[result_id], str(r[output])) for r in rows if r.get("type") == result]
+        assert [key for key, _ in results] == [key for key, _ in calls]
+        assert "GUIDE-82" in results[0][1] and "https://example.test/guide" in results[0][1]
+        assert "FindNotes82" in results[1][1]
+        assert "MCP-PAGE-82" in results[2][1] and PNG in results[2][1]
+    print("Codex and Claude Code resumed hosted search, tool references and an MCP screenshot as paired history")
 
 
 def timed_out(*_):
@@ -304,6 +367,7 @@ def main(root, cli):
     verify_copy_history()
     print("Native Codex read and resume preserved the link to the Claude Code copy")
     check_models(options, claude["id"], codex["id"])
+    check_hosted(options, home, migrate)
 
     # Only change the disposable provider and archive the synthetic copy.
     config = home / ".codex/config.toml"

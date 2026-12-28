@@ -69,6 +69,9 @@ pub struct ToolIssue {
 #[derive(Default, Debug, Serialize, Clone, PartialEq)]
 pub struct Preservation {
     pub native_pairs: usize,
+    /// Result records whose original typed fields were projected to visible text.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub structured_results: BTreeMap<ToolResultKind, ToolIssue>,
     pub tool_text: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_text_reasons: BTreeMap<ToolReason, ToolIssue>,
@@ -84,6 +87,38 @@ pub struct Preservation {
     pub tool_attachments: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultKind {
+    Mcp,
+    ToolReference,
+    ToolSearch,
+    WebSearch,
+    WebFetch,
+    CodeExecution,
+}
+
+fn observe<K: Ord>(entries: &mut BTreeMap<K, ToolIssue>, kind: K, index: usize) {
+    entries
+        .entry(kind)
+        .or_insert(ToolIssue {
+            count: 0,
+            first_index: index,
+        })
+        .count += 1;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) enum ToolOrigin {
+    #[default]
+    Standard,
+    References,
+    McpCall,
+    McpResult,
+    HostedCall,
+    HostedResult(ToolResultKind, &'static [&'static str]),
+}
+
 impl Format {
     pub(crate) fn tool_images(self, native: bool, error: bool) -> bool {
         native && self.images && !(self.tools == Tools::Parts && error)
@@ -93,6 +128,7 @@ impl Format {
 #[derive(Clone, Copy)]
 pub(crate) enum OutputPart<'a> {
     Text(&'a str),
+    Reference(&'a str),
     Image(&'a str, &'a str),
 }
 
@@ -190,6 +226,7 @@ impl Message {
 
     pub(crate) fn plain(role: Role, text: String, ts: Option<i64>) -> Self {
         Self {
+            origin: ToolOrigin::Standard,
             role,
             text,
             ts,
@@ -198,6 +235,7 @@ impl Message {
     }
     fn record(detail: Detail, text: String, ts: Option<i64>) -> Self {
         Self {
+            origin: ToolOrigin::Standard,
             role: Role::Assistant,
             text,
             ts,
@@ -239,6 +277,8 @@ impl Message {
                 let parts = items.iter().filter_map(|b| {
                     if let Some(t) = b.as_str().or_else(|| text_block(b)) {
                         Some(OutputPart::Text(t))
+                    } else if let Some(name) = tool_reference(b) {
+                        Some(OutputPart::Reference(name))
                     } else if let Some((mime, data)) = tool_image(b) {
                         Some(OutputPart::Image(mime, data))
                     } else {
@@ -272,6 +312,7 @@ impl Message {
         let mut text = String::new();
         let mut blocks = Vec::new();
         let mut has_image = false;
+        let mut references = false;
         for part in parts {
             if !blocks.is_empty() {
                 text.push('\n');
@@ -280,6 +321,15 @@ impl Message {
                 OutputPart::Text(t) => {
                     let start = text.len();
                     text.push_str(t);
+                    blocks.push(ToolBlock::Text {
+                        start,
+                        end: text.len(),
+                    });
+                }
+                OutputPart::Reference(name) => {
+                    references = true;
+                    let start = text.len();
+                    text.push_str(&reference_label(name));
                     blocks.push(ToolBlock::Text {
                         start,
                         end: text.len(),
@@ -301,7 +351,7 @@ impl Message {
         if !has_image {
             blocks = Vec::new();
         }
-        Some(Self::record(
+        let mut result = Self::record(
             Detail::Result {
                 id: id.into(),
                 error,
@@ -309,7 +359,11 @@ impl Message {
             },
             text,
             ts,
-        ))
+        );
+        if references {
+            result.origin = ToolOrigin::References;
+        }
+        Some(result)
     }
     pub(crate) fn summary(block: &Value, ts: Option<i64>) -> Option<Self> {
         // Only an explicitly published summary, never raw thinking, signatures or ciphertext.
@@ -331,6 +385,7 @@ impl Message {
         if role == Role::User {
             if let Some((mime, data)) = embedded_image(block) {
                 return Some(Self {
+                    origin: ToolOrigin::Standard,
                     role,
                     text: mime.into(),
                     ts,
@@ -345,12 +400,26 @@ impl Message {
             .into_iter()
             .find_map(|key| block[key].as_str().filter(|s| !s.trim().is_empty()))?;
         Some(Self {
+            origin: ToolOrigin::Standard,
             role,
             text: label.into(),
             ts,
             detail: Some(Detail::Attachment),
         })
     }
+}
+
+pub(crate) fn reference_label(name: &str) -> String {
+    format!("[Tool reference · {}]", json!(name))
+}
+
+pub(crate) fn tool_reference(block: &Value) -> Option<&str> {
+    if block["type"] != "tool_reference" {
+        return None;
+    }
+    block["tool_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
 }
 
 fn tool_image(block: &Value) -> Option<(&str, &str)> {
@@ -426,25 +495,20 @@ impl Chat {
         for (index, (m, &mode)) in self.messages.iter().zip(modes).enumerate() {
             let native = mode.is_native();
             if let (Mode::Remap(reason, _), Some(Detail::Call { .. })) = (mode, &m.detail) {
-                report
-                    .tool_id_changes
-                    .entry(reason)
-                    .or_insert(ToolIssue {
-                        count: 0,
-                        first_index: index,
-                    })
-                    .count += 1;
+                observe(&mut report.tool_id_changes, reason, index);
             }
             if let Mode::Text(reason) = mode {
                 report.tool_text += 1;
-                report
-                    .tool_text_reasons
-                    .entry(reason)
-                    .or_insert(ToolIssue {
-                        count: 0,
-                        first_index: index,
-                    })
-                    .count += 1;
+                observe(&mut report.tool_text_reasons, reason, index);
+            }
+            let projected = match m.origin {
+                ToolOrigin::References => Some(ToolResultKind::ToolReference),
+                ToolOrigin::HostedResult(kind, _) => Some(kind),
+                ToolOrigin::McpResult => Some(ToolResultKind::Mcp),
+                _ => None,
+            };
+            if let Some(kind) = projected {
+                observe(&mut report.structured_results, kind, index);
             }
             let mut count = m.image_count();
             number += count;
@@ -540,7 +604,7 @@ fn history_id(id: &str) -> String {
     }
 }
 
-fn valid_token(s: &str) -> bool {
+pub(crate) fn valid_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
