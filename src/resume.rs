@@ -2,6 +2,7 @@
 //! Both frontends submit only the key and a review token. No shell input,
 //! paths, environment values or executable names come from the renderer.
 use super::*;
+use crate::config::opencode_review::Review;
 use std::process::Command;
 
 #[derive(Serialize)]
@@ -10,7 +11,68 @@ pub struct ResumeReview {
     pub storage: PathBuf,
     pub program: PathBuf,
     pub variable: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode: Option<OpenCodeResume>,
     pub token: String,
+}
+
+#[derive(Serialize)]
+pub struct OpenCodeResume {
+    pub format: &'static str,
+    pub session_model: Option<ModelHint>,
+    pub recorded_model: Option<ModelHint>,
+    pub default_model: Option<ModelHint>,
+    pub check_model: bool,
+}
+
+fn opencode_plan(storage: &Path, id: &str) -> Result<(PathBuf, String, Option<OpenCodeResume>)> {
+    let source = stores::opencode::resume_source(storage, id)?;
+    let project = &source.chat.project;
+    ensure!(
+        project.is_absolute() && project.is_dir(),
+        "Project unavailable"
+    );
+    let settings = Review::capture(&project.canonicalize()?, source.v2).map_err(|_| {
+        anyhow::anyhow!("Cannot verify OpenCode settings. Check the local configuration.")
+    })?;
+    let hint = |raw: &str, field: &str| {
+        let value = serde_json::from_str::<Value>(raw).ok()?;
+        settings.model_hint(value["providerID"].as_str()?, value[field].as_str()?)
+    };
+    let session_model = source.pinned.as_deref().and_then(|s| hint(s, "id"));
+    let recorded_model = source
+        .recorded
+        .as_deref()
+        .and_then(|s| hint(s, if source.v2 { "id" } else { "modelID" }));
+    let default_model = settings.default_hint();
+    // A v1 placeholder or unreadable override must never be labelled with
+    // the configured default. The native client decides where to send.
+    let check_model = if source.pinned.is_some() {
+        session_model.is_none()
+    } else {
+        recorded_model.is_none() && (!source.v2 || default_model.is_none())
+    };
+    let version = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            source.chat.content_version()?,
+            source.project_id,
+            source.pinned,
+            source.recorded,
+            settings.stamp
+        ))?)
+    );
+    Ok((
+        source.chat.project,
+        version,
+        Some(OpenCodeResume {
+            format: if source.v2 { "v2" } else { "v1" },
+            session_model,
+            recorded_model,
+            default_model,
+            check_model,
+        }),
+    ))
 }
 
 fn valid_path(path: &Path) -> Result<()> {
@@ -80,27 +142,31 @@ impl Library {
         };
         let (program, path) = teams::locate(app)?;
         valid_path(&program)?;
-        let mut identity_matches = None;
-        let (chat, version) = Scan::new(self).source_observed(key, true, |record, _| {
-            if app == "codex" && identity_matches.is_none() {
-                identity_matches =
-                    Some(record["type"] == "session_meta" && record["payload"]["id"] == id);
-            } else if matches!(app, "claude" | "qoder-cli")
-                && record["isSidechain"] != true
-                && matches!(record["type"].as_str(), Some("user" | "assistant"))
-            {
-                // A fork can retain an earlier session's history. Check the
-                // latest explicit owner on the main thread, not its ancestors.
-                if let Some(owner) = record["sessionId"].as_str() {
-                    identity_matches = Some(owner == id);
+        let (project, version, opencode) = if app == "opencode" {
+            opencode_plan(&storage, id)?
+        } else {
+            let mut identity_matches = None;
+            let (chat, version) = Scan::new(self).source_observed(key, true, |record, _| {
+                if app == "codex" && identity_matches.is_none() {
+                    identity_matches =
+                        Some(record["type"] == "session_meta" && record["payload"]["id"] == id);
+                } else if matches!(app, "claude" | "qoder-cli")
+                    && record["isSidechain"] != true
+                    && matches!(record["type"].as_str(), Some("user" | "assistant"))
+                {
+                    // A fork can retain an earlier session's history. Check the
+                    // latest explicit owner on the main thread, not its ancestors.
+                    if let Some(owner) = record["sessionId"].as_str() {
+                        identity_matches = Some(owner == id);
+                    }
                 }
-            }
-        })?;
-        ensure!(
-            identity_matches.unwrap_or(app != "codex"),
-            "Session ID does not match the native record"
-        );
-        let project = chat.project;
+            })?;
+            ensure!(
+                identity_matches.unwrap_or(app != "codex"),
+                "Session ID does not match the native record"
+            );
+            (chat.project, version, None)
+        };
         ensure!(
             project.is_absolute() && project.parent().is_some() && project.is_dir(),
             "Project unavailable"
@@ -111,6 +177,7 @@ impl Library {
             storage,
             program,
             variable,
+            opencode,
             token: String::new(),
         };
         let executable = review.program.metadata()?;

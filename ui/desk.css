@@ -1084,3 +1084,30 @@ body:has(#workspace:not([hidden])) {
   white-space: pre-wrap;
   user-select: text;
 }
+.resume-review > .resume-notice {
+  margin: 8px 4px 0;
+}
+.resume-models {
+  background: none;
+  padding: 0;
+  row-gap: 8px;
+}
+.resume-models dd:not(.resume-unknown) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.resume-models dd strong {
+  font-weight: 600;
+}
+.resume-models dd span { color: var(--muted); }
+.resume-models .resume-unknown {
+  font: 13px/1.55 var(--font, system-ui);
+}
+@media (max-height: 650px) {
+  .resume-review .resume-paths:not(.resume-models) {
+    row-gap: 6px;
+    padding: 10px 12px;
+  }
+  .resume-review .desk-body { gap: 8px; }
+}

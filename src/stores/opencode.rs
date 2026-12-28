@@ -34,6 +34,70 @@ impl Store for OpenCode {
     }
 }
 
+fn uses_v2(db: &Connection, id: &str) -> Result<bool> {
+    Ok(v2::present(db)?
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+
+fn has_workspace(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='workspace_id')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) struct ResumeSource {
+    pub chat: Chat,
+    pub v2: bool,
+    pub pinned: Option<String>,
+    pub recorded: Option<String>,
+    pub project_id: Option<String>,
+}
+
+// Read routing metadata and the transcript in the same SQLite snapshot.
+// The portable Chat deliberately omits provider fields and client overrides.
+pub(crate) fn resume_source(path: &Path, id: &str) -> Result<ResumeSource> {
+    let mut db = open(path, false)?;
+    let tx = db.transaction()?;
+    let chat = OpenCode.load(&tx, id)?;
+    let v2 = uses_v2(&tx, id)?;
+    let session = if v2 {
+        "SELECT project_id,workspace_id IS NULL,model FROM session_v2 WHERE id=?1"
+    } else if has_workspace(&tx)? {
+        "SELECT project_id,workspace_id IS NULL,NULL FROM session WHERE id=?1"
+    } else {
+        "SELECT project_id,1,NULL FROM session WHERE id=?1"
+    };
+    let (project_id, local, pinned) = tx.query_row(session, [id], |r| {
+        Ok((r.get(0)?, r.get::<_, bool>(1)?, r.get(2)?))
+    })?;
+    ensure!(local, "OpenCode workspace is not local");
+    let query = if v2 {
+        "SELECT data -> '$.model' FROM session_message
+         WHERE session_id=?1 AND type='assistant' ORDER BY seq DESC LIMIT 1"
+    } else {
+        "SELECT data -> '$.model' FROM message
+         WHERE session_id=?1 AND json_extract(data,'$.role')='user'
+         ORDER BY time_created DESC,id DESC LIMIT 1"
+    };
+    let recorded = tx
+        .query_row(query, [id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(ResumeSource {
+        chat,
+        v2,
+        pinned,
+        recorded,
+        project_id,
+    })
+}
+
 // OpenCode sorts parts by ID. Keep a sortable prefix even for equal timestamps.
 fn native_id(prefix: &str, stamp: i64) -> String {
     let random = Uuid::new_v4().simple().to_string();
@@ -64,13 +128,7 @@ impl Writer for OpenCode {
         Ok(())
     }
     fn load(&self, db: &Connection, id: &str) -> Result<Chat> {
-        if v2::present(db)?
-            && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
+        if uses_v2(db, id)? {
             return v2::load(db, id);
         }
         let dir: String = unique_project(db, &format!("{SESSIONS} AND id=?1"), id)?;
@@ -168,10 +226,7 @@ impl Writer for OpenCode {
         // Non-Git directories share "global". A project ID alone cannot
         // establish that the previous session belongs to this workspace.
         let selected = crate::config::opencode_review::copy_model(&chat.project, || {
-            let workspace = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='workspace_id')",
-                [], |r|r.get::<_,bool>(0)
-            ).ok()?;
+            let workspace = has_workspace(db).ok()?;
             let scope = if workspace { "AND s.workspace_id IS NULL" } else { "" };
             db.query_row(&format!(
                 "SELECT json_extract(m.data,'$.model.providerID'),json_extract(m.data,'$.model.modelID')

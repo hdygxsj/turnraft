@@ -402,9 +402,15 @@ turnraft teams remove TEAM_ID
 | Qoder CLI | 将 Turnraft 选中的目录传给 `QODER_CONFIG_DIR`，包括通过 `TURNRAFT_QODER_HOME` 指定的目录 |
 | OpenCode | 用 `XDG_DATA_HOME` 指定本地数据目录，数据库必须是其下的 `opencode/opencode.db` |
 
+**核对 OpenCode 模型**。如果「会话指定模型」与「默认模型」不同，先确认准备在哪个服务商继续。改变默认配置后，已有会话仍可能使用先前指定的模型。「历史模型」取自 OpenCode 1 最近一条用户消息的模型记录或 OpenCode 2 最近一次助手回复。它不能保证下一次的请求去向。显示「需要确认」时，请先在客户端选择模型。
+
+![会话指定了本机模型，默认配置使用另一个服务商，示例数据](resume-opencode-zh.png)
+
+核对时显示配置中可识别的协议、主机和端口。动态地址和冲突配置可能显示「配置地址未知」。即使显示的地址相同，配置文件中的路径、密钥或引用的环境变量值变化也会使旧确认失效。无法读取配置时，先检查文件语法和权限，再点「重新核对」。关联了独立工作区的会话请直接从 OpenCode 打开。
+
 OpenCode 使用其他导入库，或当前 Turnraft 环境设置了 `OPENCODE_DB`、`OPENCODE_DATABASE`、`OPENCODE_SERVER_URL` 时，此入口不可用。先核对客户端实际使用的位置。终端中这三个变量不会传给新启动的本地 OpenCode 进程。其他终端配置仍可能影响客户端行为。
 
-从命令行操作时，用 `turnraft list` 第一列的会话键替换 `codex:UUID`。第一条命令只检查并展示路径。确认无误后，用输出中的 `token` 替换 `TOKEN`，再运行第二条。希望查看可直接执行的确认命令时，第一条可省略 `--json`。
+从命令行操作时，用 `turnraft list` 第一列的会话键替换 `codex:UUID`。第一条命令展示本机路径。对于 OpenCode，JSON 里的 `opencode` 还包含会话指定模型、历史模型、配置默认值和 `check_model` 提醒。确认无误后，用输出中的 `token` 替换 `TOKEN`，再运行第二条。希望查看可直接执行的确认命令时，第一条可省略 `--json`。
 
 ```sh
 turnraft resume codex:UUID --json

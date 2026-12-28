@@ -268,3 +268,144 @@ fn fork_ancestry_is_allowed_but_another_active_session_is_not() {
         );
     }
 }
+
+#[test]
+fn opencode_review_binds_hidden_settings_and_recorded_model_without_leaking_them() {
+    let f = Fixture::new();
+    let settings = f.project.join("opencode.jsonc");
+    let config = json!({
+        "model":"local/recorded",
+        "provider":{"local":{"options":{
+            "baseURL":"https://username:password@models.example:8443/private-path?key=hidden-param#fragment",
+            "apiKey":"{env:LOCAL_KEY}"
+        }}}
+    });
+    fs::write(&settings, format!("// project\n{config}")).unwrap();
+    let receipt = f.json(&["copy", &f.key, "--to", "opencode"]);
+    let key = format!("opencode:{}", receipt["id"].as_str().unwrap());
+    let db = Connection::open(receipt["path"].as_str().unwrap()).unwrap();
+    let read = || f.json(&["resume", &key]);
+    let first = read();
+    let hint = json!({"model":"local/recorded","origin":"https://models.example:8443"});
+    assert_eq!(first["opencode"]["recorded_model"], hint);
+    assert_eq!(first["opencode"]["default_model"], hint);
+    assert_eq!(first["opencode"]["check_model"], false);
+    let out = f.command().args(["resume", &key]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Recorded model: local/recorded"));
+    assert!(text.contains("https://models.example:8443"));
+    for secret in [
+        "username",
+        "password",
+        "private-path",
+        "hidden-param",
+        "fragment",
+        "LOCAL_KEY",
+        "private reply",
+    ] {
+        assert!(!text.contains(secret) && !first.to_string().contains(secret));
+    }
+    let token = first["token"].as_str().unwrap();
+    let args = ["resume", &key, "--review", token];
+    let expired = "Resume review expired";
+    for (name, value) in [
+        ("LOCAL_KEY", "changed-secret"),
+        ("OPENCODE_CONFIG_CONTENT", r#"{"model":"changed/default"}"#),
+        ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
+    ] {
+        f.denied(
+            f.command().env(name, value).args(args).output().unwrap(),
+            expired,
+        );
+    }
+    let changed = config.to_string().replace("private-path", "other-path");
+    fs::write(&settings, format!("// project\n{changed}")).unwrap();
+    assert_eq!(read()["opencode"], first["opencode"]);
+    f.denied(f.command().args(args).output().unwrap(), expired);
+    fs::write(&settings, format!("// project\n{config}")).unwrap();
+    assert_eq!(first, read());
+    db.execute("UPDATE message SET data=json_set(data,'$.model.modelID','new') WHERE json_extract(data,'$.role')='user'",[]).unwrap();
+    assert_eq!(read()["opencode"]["recorded_model"]["model"], "local/new");
+    f.denied(f.command().args(args).output().unwrap(), expired);
+    db.execute("UPDATE message SET data=json_set(data,'$.model.modelID','ghp_doNotShowThis') WHERE json_extract(data,'$.role')='user'",[]).unwrap();
+    let hidden = read();
+    assert!(hidden["opencode"]["recorded_model"].is_null());
+    assert_eq!(hidden["opencode"]["check_model"], true);
+    assert!(!hidden.to_string().contains("doNotShowThis"));
+    fs::write(&settings, r#"{"model":"secret-value","model":null}"#).unwrap();
+    let error = f.command().args(args).output().unwrap();
+    assert!(!String::from_utf8_lossy(&error.stderr).contains("secret-value"));
+    f.denied(error, "Cannot verify OpenCode settings");
+}
+
+#[test]
+fn opencode_v2_distinguishes_session_recorded_and_default_models_in_a_mixed_store() {
+    let f = Fixture::new();
+    let old = f.json(&["copy", &f.key, "--to", "opencode"]);
+    let old_key = format!("opencode:{}", old["id"].as_str().unwrap());
+    let db = Connection::open(old["path"].as_str().unwrap()).unwrap();
+    db.execute_batch(include_str!("fixtures/opencode-v2.sql"))
+        .unwrap();
+    db.execute(
+        "INSERT INTO project(id,worktree) VALUES('project',?1)",
+        [f.project.to_str().unwrap()],
+    )
+    .unwrap();
+    fs::write(
+        f.project.join("opencode.json"),
+        json!({
+            "model":"current/default",
+            "providers":{
+                "current":{"settings":{"baseURL":"https://default.example/v1"}},
+                "pinned":{"settings":{"baseURL":"https://{env:HOST}/private"}}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let legacy = f.json(&["resume", &old_key]);
+    assert_eq!(legacy["opencode"]["format"], "v1");
+    assert_eq!(legacy["opencode"]["check_model"], true);
+    assert!(!legacy.to_string().contains("imported"));
+    let copy = f.json(&["copy", &f.key, "--to", "opencode"]);
+    let key = format!("opencode:{}", copy["id"].as_str().unwrap());
+    let read = || f.json(&["resume", &key]);
+    let first = read();
+    assert_eq!(first["opencode"]["format"], "v2");
+    assert_eq!(
+        first["opencode"]["default_model"],
+        json!({"model":"current/default","origin":"https://default.example"})
+    );
+    assert!(first["opencode"]["recorded_model"].is_null());
+    assert!(first["opencode"]["session_model"].is_null());
+    db.execute("UPDATE session_message SET data=json_set(data,'$.model.providerID','previous','$.model.id','chat') WHERE type='assistant'",[]).unwrap();
+    let next = read();
+    assert_eq!(next["opencode"]["recorded_model"]["model"], "previous/chat");
+    assert_ne!(first["token"], next["token"]);
+    let token = next["token"].as_str().unwrap();
+    let args = ["resume", &key, "--review", token];
+    db.execute(
+        "UPDATE session_v2 SET model=?1",
+        [r#"{"providerID":"pinned","id":"chat","variant":"private-variant"}"#],
+    )
+    .unwrap();
+    let pinned = read();
+    assert_eq!(
+        pinned["opencode"]["session_model"],
+        json!({"model":"pinned/chat","origin":null})
+    );
+    assert!(!pinned.to_string().contains("private-variant"));
+    f.denied(
+        f.command().args(args).output().unwrap(),
+        "Resume review expired",
+    );
+    db.execute("UPDATE session_v2 SET model='invalid'", [])
+        .unwrap();
+    assert_eq!(read()["opencode"]["check_model"], true);
+    db.execute("UPDATE session_v2 SET workspace_id='another'", [])
+        .unwrap();
+    f.denied(
+        f.command().args(["resume", &key]).output().unwrap(),
+        "OpenCode workspace is not local",
+    );
+}

@@ -347,6 +347,35 @@ function sheet(title) {
   d.showModal();
   return { d, body, actions, close, error, run, bar };
 }
+function resumeModels(route) {
+  const list = el("dl", "resume-paths resume-models");
+  const seen = new Set();
+  for (const [label, hint] of [
+    [txt("会话指定模型", "Session model"), route.session_model],
+    [txt("历史模型", "Recorded model"), route.recorded_model],
+    [txt("默认模型", "Config default"), route.default_model],
+  ]) {
+    if (!hint || seen.has(hint.model)) continue;
+    seen.add(hint.model);
+    const value = el("dd");
+    value.append(
+      el("strong", "", hint.model),
+      el("span", "", hint.origin || txt("配置地址未知", "Configured origin unknown")),
+    );
+    const same = hint !== route.default_model && hint.model === route.default_model?.model;
+    list.append(el("dt", "", same ? label + txt(" · 默认", " · default") : label), value);
+  }
+  if (route.check_model) {
+    list.append(
+      el("dt", "", txt("需要确认", "Check model")),
+      el("dd", "resume-unknown", txt(
+        "无法确认续聊模型，请在 OpenCode 中选择。",
+        "Choose a model in OpenCode before sending.",
+      )),
+    );
+  }
+  return list;
+}
 function launchChat(r) {
   const x = sheet(t("resumeChat"));
   x.d.classList.add("resume-review");
@@ -355,9 +384,14 @@ function launchChat(r) {
   const header = el("div", "resume-source");
   header.append(badge(r.app), el("strong", "", r.title || t("untitled")));
   const retry = txt("重新核对", "Check again");
+  const notice = el("p", "resume-notice", txt(
+    "仅在信任此项目和程序时继续。终端的服务商设置可能不同，发送消息前请先核对。",
+    "Continue only if you trust this project and program. Check the provider in Terminal before sending a message.",
+  ));
   function problem(error) {
     if (!x.d.open) return;
     const reason = String(error);
+    notice.remove();
     x.body.replaceChildren(header);
     x.actions(retry, check);
     if (reason.includes("not found in PATH"))
@@ -365,10 +399,25 @@ function launchChat(r) {
         "找不到 " + names[r.app] + " 的命令行程序。请检查安装位置或打开「环境诊断」。",
         "Cannot find the " + names[r.app] + " CLI. Check its installation or open Diagnostics.",
       );
+    else if (reason.includes("Cannot verify OpenCode settings"))
+      x.error.textContent = txt(
+        "无法读取 OpenCode 配置。请检查项目和用户配置的格式、路径与读取权限。",
+        "Cannot verify OpenCode settings. Check user and project config syntax, paths and permissions.",
+      );
+    else if (reason.includes("OpenCode workspace is not local"))
+      x.error.textContent = txt(
+        "此会话关联了其他工作区，请在 OpenCode 中打开。",
+        "This session uses a separate workspace. Open it in OpenCode.",
+      );
     else if (reason.includes("OpenCode storage"))
       x.error.textContent = txt(
         "OpenCode 的会话库与本机 CLI 不一致。请核对数据库位置和服务器设置后再试。",
         "This database does not match the local OpenCode CLI. Check the storage and server settings.",
+      );
+    else if (r.app === "opencode" && reason.includes("Resume review expired"))
+      x.error.textContent = txt(
+        "会话、启动环境或 OpenCode 配置已变化。请重新核对模型和服务商。",
+        "The session, launcher or OpenCode settings changed. Review the model and provider again.",
       );
     else if (reason.includes("Project unavailable"))
       x.error.textContent = txt("找不到原项目目录，请检查文件夹。", "The original project folder is unavailable.");
@@ -405,10 +454,11 @@ function launchChat(r) {
         path.dir = "auto";
         locations.append(el("dt", "", label), path);
       }
-      x.body.replaceChildren(header, locations, el("p", "resume-notice", txt(
-        "仅在信任此项目和程序时继续。终端的服务商设置可能不同，发送消息前请先核对。",
-        "Continue only if you trust this project and program. Check the provider in Terminal before sending a message.",
-      )));
+      x.body.replaceChildren(header);
+      if (plan.opencode) {
+        x.body.append(resumeModels(plan.opencode), locations);
+        x.body.after(notice);
+      } else x.body.append(locations, notice);
       x.actions(t("resumeChat"), async () => {
         try {
           await invoke("resume_session", { key: r.key, token: plan.token });

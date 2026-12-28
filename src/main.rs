@@ -335,7 +335,7 @@ enum Command {
     /// Review a native terminal session. Only --review launches the interactive client
     Resume {
         session: String,
-        /// Confirm the current session, project, storage and CLI from the preview
+        /// Confirm the current session, project, storage, CLI and reviewed OpenCode settings
         #[arg(long, value_name = "TOKEN", conflicts_with = "json")]
         review: Option<String>,
     },
@@ -471,6 +471,26 @@ fn main() -> Result<()> {
                     println!("Project: {}", plan.project.display());
                     println!("Storage: {}", plan.storage.display());
                     println!("Client: {}", plan.program.display());
+                    if let Some(route) = &plan.opencode {
+                        for (label, hint) in [
+                            ("Session model", &route.session_model),
+                            ("Recorded model", &route.recorded_model),
+                            ("Configured default", &route.default_model),
+                        ] {
+                            if let Some(hint) = hint {
+                                println!(
+                                    "{label}: {} (configured origin: {})",
+                                    hint.model,
+                                    hint.origin.as_deref().unwrap_or("unknown")
+                                );
+                            }
+                        }
+                        if route.check_model {
+                            println!(
+                                "Model unresolved. Choose a model in OpenCode before sending."
+                            );
+                        }
+                    }
                     println!("Only continue in trusted projects. Check the client's provider before sending.");
                     println!("turnraft resume {session} --review {}", plan.token);
                 }

@@ -25,7 +25,7 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 OpenCode MCP 兼容性用 `cargo test --locked --test workbench opencode` 和 `cargo test --locked --test mcp` 检查。安装 OpenCode 1.3.3 后可另运行 `cargo test --locked --test workbench native_opencode_mcp -- --ignored --exact`。测试通过临时主目录把 Claude Code 服务复制给 OpenCode，调用本机 `opencode mcp list` 连接临时 stdio 脚本，检查停用期间没有启动脚本，重新启用后能读到目标变量。分组格式测试要求使用独立的断网 Linux 容器，提供 OpenCode 2.6.7、Rust 和离线依赖，在容器内运行 `TURNRAFT_ISOLATED_CONTAINER=1 cargo test --locked --test workbench native_opencode_v2_mcp -- --ignored --exact`。该测试会停止容器内的 OpenCode 后台服务，不能在日常工作环境运行。浏览器脚本 `scripts/check_mcp.cjs` 验证文件选择、刷新、格式选择、取消及自动沿用。
 
-运行 `cargo test --locked --test resume` 可用临时目录中的替身客户端核对四种续聊命令和失效确认。macOS 上的桌面单元测试通过 AppleScript 生成命令，交给隔离的 zsh 核对参数，不控制终端窗口。`node scripts/check_resume.cjs target/release/turnraft` 检查中英文右键入口、取消、目录缺失和重新核对。
+运行 `cargo test --locked --test resume` 可用临时目录中的替身客户端核对四种续聊命令和失效确认。macOS 上的桌面单元测试通过 AppleScript 生成命令，交给隔离的 zsh 核对参数，不控制终端窗口。`node scripts/check_resume.cjs target/release/turnraft` 检查中英文右键入口、取消、目录缺失和重新核对。OpenCode 用临时 SQLite 库验证会话指定模型和默认模型的区别、配置脱敏、同主机路径变更、配置不可读和模型未知。用 `RESUME_SCREENSHOTS=1` 可生成 `target/resume-opencode-*.png`。
 
 可选的 `python3 scripts/check_resume_terminal.py target/release/turnraft --agent all` 需要安装 Codex CLI、Claude Code 和 OpenCode 1.x。只检查一个客户端时可用 `--agent codex`（默认）、`--agent claude` 或 `--agent opencode`。脚本为每个客户端创建独立的临时主目录、自定义会话目录和带空格的中文项目路径，复制示例记录后通过伪终端核对两轮问答。只响应光标位置查询，不输入消息或回答登录、权限提示。若客户端要求交互，测试会超时退出。
 

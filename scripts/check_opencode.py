@@ -93,6 +93,21 @@ def check(home, cli):
         return events
 
     def resume(session, images=1):
+        def review():
+            plan = json.loads(run(cli, "resume", "opencode:" + session, "--json"))
+            route = plan["opencode"]
+            assert plan["project"] == str(project) and route["format"] == ("v2" if v2 else "v1")
+            assert route["default_model"] == dict(model="local/fixture", origin=origin_url)
+            assert not route["check_model"]
+            return plan
+
+        before = review()
+        assert before["opencode"]["session_model"] is None
+        recorded = before["opencode"]["recorded_model"]
+        if v2:
+            assert recorded is None
+        else:
+            assert recorded == before["opencode"]["default_model"]
         count = len(requests)
         events = turn("--session", session, "Follow-up-74")
         assert all(e["sessionID"] == session and e["type"] != "tool_use" for e in events)
@@ -107,12 +122,16 @@ def check(home, cli):
         assert [m["text"].rstrip("\n") for m in added["messages"]] == ["Follow-up-74", "Fixture response"]
         assert "Follow-up-74" in str(messages[-1])
         assert json.dumps(messages).count(IMAGE_URL) == images
+        after = review()
+        assert after["token"] != before["token"]
+        assert after["opencode"]["recorded_model"] == after["opencode"]["default_model"]
         return messages
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Local) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         model = dict(name="fixture", attachment=True, modalities=dict(input=["text", "image"], output=["text"]))
-        options = dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1", apiKey="fixture")
+        origin_url = f"http://127.0.0.1:{server.server_port}"
+        options = dict(baseURL=origin_url + "/v1", apiKey="fixture")
         local = dict(npm="@ai-sdk/openai-compatible", name="Local", options=options, models=dict(fixture=model))
         config = dict(enabled_providers=["local"], model="local/fixture", small_model="local/fixture",
                       provider=dict(local=local), permission={"*": "deny", "read": "allow"})

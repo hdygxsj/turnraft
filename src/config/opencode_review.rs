@@ -88,18 +88,40 @@ pub(crate) struct Review {
     pub stamp: String,
     // None also covers conflicting layers and nonliteral base URLs.
     origins: BTreeMap<String, Option<String>>,
+    default: Option<(String, String)>,
+}
+
+#[derive(Serialize, PartialEq)]
+pub struct ModelHint {
+    pub model: String,
+    pub origin: Option<String>,
+}
+
+fn safe_model(provider: &str, model: &str) -> bool {
+    let valid = |s: &str| {
+        model_id(s)
+            && s.as_bytes()[0].is_ascii_alphanumeric()
+            && !s.contains('@')
+            && !s.starts_with("sk-")
+            && !crate::privacy::possible_credential(s)
+    };
+    valid(provider)
+        && !provider.contains(['/', ':'])
+        && model.len() <= 256
+        && model.split('/').all(valid)
+        && !(provider == "turnraft" && model == "imported")
 }
 
 // Only v1 needs an explicit model on every imported user message. Do not
 // expand settings or guess which of two conflicting layers wins.
 #[derive(Default)]
-struct CopyDefaults {
+struct ModelDefaults {
     models: BTreeSet<String>,
     enabled: Vec<BTreeSet<String>>,
     disabled: BTreeSet<String>,
 }
 
-impl CopyDefaults {
+impl ModelDefaults {
     fn collect(&mut self, doc: &Value) -> Option<()> {
         doc.as_object()?;
         if let Some(model) = doc.get("model") {
@@ -135,17 +157,7 @@ impl CopyDefaults {
         } else {
             recent()?
         };
-        let valid = |s: &str| {
-            model_id(s)
-                && s.as_bytes()[0].is_ascii_alphanumeric()
-                && !s.contains('@')
-                && !s.starts_with("sk-")
-        };
-        (valid(&provider)
-            && !provider.contains(['/', ':'])
-            && model.split('/').all(valid)
-            && model.len() <= 256
-            && !(provider == "turnraft" && model == "imported")
+        (safe_model(&provider, &model)
             && !self.disabled.contains(&provider)
             && self.enabled.iter().all(|ids| ids.contains(&provider)))
         .then_some((provider, model))
@@ -164,7 +176,7 @@ pub(crate) fn copy_model(
     }
     // Match the physical cwd clients see (including macOS /var → /private/var).
     let files = paths(&dirs::home_dir()?, &workspace.canonicalize().ok()?, false).ok()?;
-    let mut defaults = CopyDefaults::default();
+    let mut defaults = ModelDefaults::default();
     read_layers(files, &inline_config().ok()?, |_, doc| {
         defaults.collect(doc).context(INVALID)
     })
@@ -212,19 +224,30 @@ fn origin(value: &Value) -> Option<String> {
         return None;
     }
     let url = url::Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host())
-        .then(|| url.origin().ascii_serialization())
+    (matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|h| !crate::privacy::possible_credential(h)))
+    .then(|| url.origin().ascii_serialization())
 }
 
 impl Review {
     pub fn capture(workspace: &Path, v2: bool) -> Result<Self> {
         let home = dirs::home_dir().context(INVALID)?;
         let files = paths(&home, workspace, v2)?;
-        Self::read(files, &inline_config()?, v2)
+        let mut review = Self::read(files, &inline_config()?, v2)?;
+        // The stamp still covers all candidate files, but a disabled project
+        // layer must not supply an apparent route to a launch preview.
+        if std::env::var_os("OPENCODE_DISABLE_PROJECT_CONFIG").is_some() {
+            review.default = None;
+            review.origins.clear();
+        }
+        Ok(review)
     }
 
     fn read(files: BTreeSet<PathBuf>, inline: &str, v2: bool) -> Result<Self> {
         let mut origins = BTreeMap::new();
+        let mut defaults = Some(ModelDefaults::default());
         let mut vars = BTreeSet::from(
             [
                 "OPENCODE_CONFIG",
@@ -250,6 +273,11 @@ impl Review {
             ("provider", "options")
         };
         let layers = read_layers(files, inline, |text, doc| {
+            if let Some(d) = &mut defaults {
+                if d.collect(doc).is_none() {
+                    defaults = None;
+                }
+            }
             for token in text.split("{env:").skip(1) {
                 if let Some((name, _)) = token.split_once('}') {
                     if name.len() <= 256
@@ -287,15 +315,30 @@ impl Review {
             digest(Some(inline)),
             env,
         ))?));
-        Ok(Self { stamp, origins })
+        let default = defaults.and_then(|d| d.resolve(|| None));
+        Ok(Self {
+            stamp,
+            origins,
+            default,
+        })
+    }
+
+    pub fn default_hint(&self) -> Option<ModelHint> {
+        let (provider, model) = self.default.as_ref()?;
+        self.model_hint(provider, model)
+    }
+
+    pub fn model_hint(&self, provider: &str, model: &str) -> Option<ModelHint> {
+        safe_model(provider, model).then(|| ModelHint {
+            model: format!("{provider}/{model}"),
+            origin: self.origins.get(provider).cloned().flatten(),
+        })
     }
 
     // Use the model recorded by the client. A default model from another
     // layer is not evidence of the route of a resumed session.
     pub fn hint(&self, selected: Option<&(String, String)>, session: bool) -> Value {
-        let Some((provider, model)) = selected.filter(|(p, m)| {
-            model_id(p) && model_id(m) && !p.contains(['/', '@', ':']) && !m.contains('@')
-        }) else {
+        let Some(hint) = selected.and_then(|(p, m)| self.model_hint(p, m)) else {
             return json!({});
         };
         let key = if session {
@@ -303,7 +346,7 @@ impl Review {
         } else {
             "last_model"
         };
-        json!({key: format!("{provider}/{model}"), "origin": self.origins.get(provider)})
+        json!({key: hint.model, "origin": hint.origin})
     }
 }
 

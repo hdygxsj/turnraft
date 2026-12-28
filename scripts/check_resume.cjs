@@ -4,6 +4,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
+const { DatabaseSync } = require("node:sqlite");
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -20,8 +21,8 @@ async function check(browser, en) {
   const bin = join(home, ".local/bin");
   const client = join(bin, "codex");
   const log = join(home, "client-log");
-  const id = randomUUID(),
-    key = "codex:" + id;
+  const id = randomUUID();
+  let key = "codex:" + id;
   const file = join(sessions, "rollout-sample-" + id + ".jsonl");
   for (const path of [home, project, sessions, bin]) fs.mkdirSync(path, { recursive: true });
   const script =
@@ -162,11 +163,74 @@ async function check(browser, en) {
   );
   assert(!fs.existsSync(log));
   assert.equal(attempts.length, 2);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  fs.renameSync(project + "-gone", project);
+  const store = join(home, ".local/share/opencode");
+  fs.mkdirSync(store, { recursive: true });
+  const db = new DatabaseSync(join(store, "opencode.db"));
+  db.exec(fs.readFileSync("tests/fixtures/opencode.sql", "utf8"));
+  db.exec(fs.readFileSync("tests/fixtures/opencode-v2.sql", "utf8"));
+  db.prepare("INSERT INTO project(id,worktree) VALUES('p',?)").run(project);
+  fs.writeFileSync(join(bin, "opencode"), script.replace("CODEX_HOME", "XDG_DATA_HOME"), { mode: 0o700 });
+  const settings = join(project, "opencode.jsonc");
+  const config = (path) => JSON.stringify({
+    model: "cloud/review",
+    providers: {
+      cloud: { settings: { baseURL: "https://api.example/v1" } },
+      local: { settings: {
+        baseURL: "http://fake-user:fake-pass@localhost:8000/" + path + "?key=private-query",
+        apiKey: "private-value",
+      } },
+    },
+  });
+  fs.writeFileSync(settings, config("first-path"));
+  const copy = read("copy", key, "--to", "opencode");
+  key = "opencode:" + copy.id;
+  db.prepare("UPDATE session_v2 SET model=? WHERE id=?")
+    .run(JSON.stringify({ providerID: "local", id: "coder" }), copy.id);
+  await page.reload();
+  await open();
+  await confirm.waitFor();
+  const routes = dialog.locator(".resume-models");
+  assert.deepEqual(await routes.locator("dd").allTextContents(), [
+    "local/coderhttp://localhost:8000", "cloud/reviewhttps://api.example",
+  ]);
+  assert.doesNotMatch(await dialog.innerText(), /fake-user|fake-pass|private-|first-path|turnraft\/imported/);
+  assert(await dialog.evaluate((d) => d.getBoundingClientRect().bottom <= innerHeight &&
+    d.querySelector(".resume-notice").getBoundingClientRect().bottom <= d.querySelector("button").getBoundingClientRect().top &&
+    d.querySelector(".resume-models").getBoundingClientRect().bottom <= d.querySelector(".desk-body").getBoundingClientRect().bottom &&
+    [...d.querySelectorAll("dd, .desk-body")].every((n) => n.scrollWidth <= n.clientWidth)));
+  if (process.env.RESUME_SCREENSHOTS) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({
+      path: "target/resume-opencode-" + (en ? "en" : "zh") + ".png",
+      animations: "disabled",
+    });
+  }
+  fs.writeFileSync(settings, config("second-path"));
+  await confirm.click();
+  await again.waitFor();
+  assert.match(await dialog.locator("[role=alert]").innerText(), en ? /settings changed/ : /配置已变化/);
+  assert.equal(await routes.count(), 0);
+  assert(!fs.existsSync(log));
+  fs.writeFileSync(settings, "{");
+  await again.click();
+  await dialog.getByText(en ? /Cannot verify OpenCode/ : /无法读取 OpenCode/).waitFor();
+  assert(!fs.existsSync(log));
+  fs.writeFileSync(settings, "{}");
+  db.exec("UPDATE session_v2 SET model=NULL");
+  db.close();
+  await again.click();
+  await routes.locator(".resume-unknown").waitFor();
+  await confirm.click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(fs.readFileSync(log, "utf8"), [project, join(home, ".local/share"), "--session", copy.id, ""].join("\n"));
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
     en ? "en" : "zh",
-    "terminal review, cancel, stale source, retry, missing workspace and exact launch passed",
+    "terminal review, cancellation, stale source and provider, model hints, retry and exact launch passed",
   );
 }
 (async () => {
