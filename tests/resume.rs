@@ -409,3 +409,184 @@ fn opencode_v2_distinguishes_session_recorded_and_default_models_in_a_mixed_stor
         "OpenCode workspace is not local",
     );
 }
+
+#[test]
+fn codex_one_off_profile_binds_provider_layers_and_env_without_changing_defaults() {
+    let f = Fixture::new();
+    let home = f.home.join("custom codex");
+    let config = home.join("config.toml");
+    let office = home.join("office.config.toml");
+    let base = r#"model_provider="personal"
+[model_providers.personal]
+base_url="https://home.example/v1"
+[model_providers.work]
+name="shared"
+env_key="WORK_KEY"
+[model_providers.work.env_http_headers]
+X-Test="WORK_HEADER"
+"#;
+    let named = r#"model_provider="work"
+[model_providers.work]
+base_url="https://fake:user@api.example:8443/route-one?token=private-key#fragment"
+experimental_bearer_token="hidden-marker"
+"#;
+    fs::write(&config, base).unwrap();
+    fs::write(&office, named).unwrap();
+    fs::write(home.join("second.config.toml"), named).unwrap();
+    let original = fs::read_to_string(&f.file).unwrap().replacen(
+        r#""cwd":"#,
+        r#""model_provider":"work","cwd":"#,
+        1,
+    );
+    fs::write(&f.file, &original).unwrap();
+    let plain = f.json(&["resume", &f.key]);
+    assert_eq!(plain["codex"]["recorded_provider"], "work");
+    assert_eq!(plain["codex"]["configured_provider"], "personal");
+    assert_eq!(plain["codex"]["configured_origin"], "https://home.example");
+    assert!(plain["codex"]["recorded_origin"].is_null());
+    let review = ["resume", &f.key, "--profile", "office"];
+    let plan = f.json(&review);
+    let route = &plan["codex"];
+    assert_eq!(route["profile"], "office");
+    assert_eq!(route["recorded_origin"], "https://api.example:8443");
+    assert_eq!(route["configured_provider"], "work");
+    assert_eq!(route["provider_missing"], false);
+    let raw = f.command().args(review).output().unwrap();
+    let summary = String::from_utf8(raw.stdout).unwrap();
+    assert!(summary.contains("--profile office --review "));
+    for private in [
+        "fake",
+        "route-one",
+        "private-key",
+        "hidden-marker",
+        "fragment",
+        "WORK_HEADER",
+        "WORK_KEY",
+    ] {
+        assert!(!summary.contains(private) && !plan.to_string().contains(private));
+    }
+    let token = plan["token"].as_str().unwrap();
+    let launch = ["resume", &f.key, "--profile", "office", "--review", token];
+    let stale = "Resume review expired";
+    for cmd in [
+        vec!["resume", &f.key, "--review", token],
+        vec!["resume", &f.key, "--profile", "second", "--review", token],
+    ] {
+        f.denied(f.command().args(cmd).output().unwrap(), stale);
+    }
+    for name in ["WORK_KEY", "WORK_HEADER", "OPENAI_BASE_URL"] {
+        f.denied(
+            f.command()
+                .env(name, "changed")
+                .args(launch)
+                .output()
+                .unwrap(),
+            stale,
+        );
+    }
+    fs::write(&office, named.replace("route-one", "route-two")).unwrap();
+    assert_eq!(f.json(&review)["codex"], *route);
+    f.denied(f.command().args(launch).output().unwrap(), stale);
+    fs::write(&office, named).unwrap();
+    fs::write(&config, base.replace("shared", "changed")).unwrap();
+    f.denied(f.command().args(launch).output().unwrap(), stale);
+    fs::write(&config, base).unwrap();
+    fs::create_dir(f.project.join(".codex")).unwrap();
+    let local = f.project.join(".codex/config.toml");
+    fs::write(&local, "model_provider='private-project'").unwrap();
+    let altered = f.json(&review);
+    assert_eq!(altered["codex"]["project_config"], true);
+    assert!(!altered.to_string().contains("private-project"));
+    f.denied(f.command().args(launch).output().unwrap(), stale);
+    fs::remove_file(&local).unwrap();
+    let out = f.command().args(launch).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(f.home.join("called")).unwrap(),
+        format!(
+            "{}\n{}\n{}\n--profile\noffice\nresume\n{}\n",
+            f.project.display(),
+            home.display(),
+            f.bin.join("codex").display(),
+            &f.key[6..]
+        )
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), base);
+    assert_eq!(fs::read_to_string(office).unwrap(), named);
+    assert_eq!(fs::read_to_string(f.file).unwrap(), original);
+}
+
+#[test]
+fn codex_profile_names_are_local_plain_files_and_do_not_supply_shell_fragments() {
+    let f = Fixture::new();
+    let home = f.home.join("custom codex");
+    let good = home.join("safe-1.config.toml");
+    fs::write(&good, "model_provider='work'").unwrap();
+    std::os::unix::fs::symlink(&good, home.join("link.config.toml")).unwrap();
+    fs::create_dir(home.join("folder.config.toml")).unwrap();
+    for name in [
+        "name.ext",
+        "-help",
+        "bad name",
+        "$(echo)",
+        "ghp_doNotShowThis",
+    ] {
+        fs::write(home.join(format!("{name}.config.toml")), "").unwrap();
+    }
+    let p = f.json(&["resume", &f.key, "--profile", "safe-1"]);
+    assert_eq!(p["codex"]["profiles"], json!(["safe-1"]));
+    for name in [
+        "../safe-1",
+        "name.ext",
+        "link",
+        "folder",
+        "other",
+        "bad name",
+        "$(echo)",
+        "ghp_doNotShowThis",
+        "",
+    ] {
+        f.denied(
+            f.command()
+                .args(["resume", &f.key, "--profile", name])
+                .output()
+                .unwrap(),
+            "Codex profile unavailable",
+        );
+    }
+    f.denied(
+        f.command()
+            .args(["resume", "claude:other", "--profile", "safe-1"])
+            .output()
+            .unwrap(),
+        "Only Codex",
+    );
+    fs::remove_file(&good).unwrap();
+    std::os::unix::fs::symlink(&f.file, &good).unwrap();
+    f.denied(
+        f.command()
+            .args([
+                "resume",
+                &f.key,
+                "--profile",
+                "safe-1",
+                "--review",
+                p["token"].as_str().unwrap(),
+            ])
+            .output()
+            .unwrap(),
+        "Codex profile unavailable",
+    );
+    fs::write(
+        home.join("config.toml"),
+        "model_provider='secret-value'\nbroken",
+    )
+    .unwrap();
+    let out = f.command().args(["resume", &f.key]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("secret-value"));
+    f.denied(out, "Cannot verify Codex settings");
+}

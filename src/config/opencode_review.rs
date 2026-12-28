@@ -219,16 +219,7 @@ fn read_layers(
 }
 
 fn origin(value: &Value) -> Option<String> {
-    let raw = value.as_str()?;
-    if raw.contains(['{', '}', '$', '\\']) || raw.chars().any(char::is_control) {
-        return None;
-    }
-    let url = url::Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url
-            .host_str()
-            .is_some_and(|h| !crate::privacy::possible_credential(h)))
-    .then(|| url.origin().ascii_serialization())
+    configured_origin(value.as_str()?)
 }
 
 impl Review {

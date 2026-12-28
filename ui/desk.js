@@ -376,6 +376,43 @@ function resumeModels(route) {
   }
   return list;
 }
+function resumeCodex(route, choose) {
+  const panel = el("div", "resume-codex");
+  const list = el("dl", "resume-paths resume-models");
+  if (route.profiles.length) {
+    const label = txt("本次配置", "Launch profile");
+    const field = picker(
+      [["", "config.toml"], ...route.profiles.map((name) => [name, name + ".config.toml"])],
+      route.profile || "", choose, { label },
+    );
+    const row = el("dd");
+    row.append(field);
+    list.append(el("dt", "", label), row);
+  }
+  const same = route.recorded_provider && route.recorded_provider === route.configured_provider;
+  const add = (label, id, origin) => {
+    const value = el("dd");
+    value.append(el("strong", "", id || txt("未知", "Unknown")));
+    if (origin) value.append(el("span", "", origin));
+    list.append(el("dt", "", label), value);
+  };
+  add(same ? txt("会话与默认", "Session & default") : txt("会话服务商", "Session provider"),
+    route.recorded_provider, route.recorded_origin);
+  if (!same)
+    add(txt("配置默认值", "Config default"), route.configured_provider, route.configured_origin);
+  panel.append(list);
+  const warn = (zh, en) => panel.append(el("p", "resume-notice", txt(zh, en)));
+  if (route.provider_missing && !route.profiles.length)
+    warn("当前配置中找不到会话服务商，请先恢复原配置。", "Session provider missing. Restore its settings first.");
+  else if (route.provider_missing)
+    warn("当前配置中找不到会话服务商。请选择包含该服务商的配置，或先恢复原配置。",
+      "Session provider missing. Choose a profile that includes it or restore its settings.");
+  else if (route.recorded_provider && route.configured_provider && !same)
+    warn("此会话可能继续使用原服务商。", "This session can keep its original provider.");
+  if (route.project_config)
+    warn("检测到项目配置，请在 Codex 内核对。", "Project settings found. Check them in Codex.");
+  return panel;
+}
 function launchChat(r) {
   const x = sheet(t("resumeChat"));
   x.d.classList.add("resume-review");
@@ -384,6 +421,7 @@ function launchChat(r) {
   const header = el("div", "resume-source");
   header.append(badge(r.app), el("strong", "", r.title || t("untitled")));
   const retry = txt("重新核对", "Check again");
+  let profile = "";
   const notice = el("p", "resume-notice", txt(
     "仅在信任此项目和程序时继续。终端的服务商设置可能不同，发送消息前请先核对。",
     "Continue only if you trust this project and program. Check the provider in Terminal before sending a message.",
@@ -398,6 +436,17 @@ function launchChat(r) {
       x.error.textContent = txt(
         "找不到 " + names[r.app] + " 的命令行程序。请检查安装位置或打开「环境诊断」。",
         "Cannot find the " + names[r.app] + " CLI. Check its installation or open Diagnostics.",
+      );
+    else if (reason.includes("Codex profile unavailable") || reason.includes("Cannot verify Codex settings")) {
+      profile = "";
+      x.error.textContent = txt(
+        "无法读取 Codex 配置。请检查配置文件和目录，重新核对时将从默认配置开始。",
+        "Cannot read the Codex profile. Check the files and folder. A new review starts with the default configuration.",
+      );
+    } else if (r.app === "codex" && reason.includes("Resume review expired"))
+      x.error.textContent = txt(
+        "会话、启动环境或 Codex 配置已变化。请重新核对服务商。",
+        "The session, launcher or Codex settings changed. Review the provider again.",
       );
     else if (reason.includes("Cannot verify OpenCode settings"))
       x.error.textContent = txt(
@@ -438,9 +487,12 @@ function launchChat(r) {
   }
   async function check() {
     x.error.textContent = "";
+    x.actions();
+    notice.remove();
+    const request = profile ? { key: r.key, profile } : { key: r.key };
     x.body.replaceChildren(header, el("span", "desk-path", txt("正在核对…", "Checking…")));
     try {
-      const plan = await invoke("review_resume", { key: r.key });
+      const plan = await invoke("review_resume", request);
       if (!x.d.open) return;
       if (!plan?.token || !plan.project || !plan.storage || !plan.program)
         throw Error("Incomplete review");
@@ -455,13 +507,17 @@ function launchChat(r) {
         locations.append(el("dt", "", label), path);
       }
       x.body.replaceChildren(header);
-      if (plan.opencode) {
-        x.body.append(resumeModels(plan.opencode), locations);
+      if (plan.codex || plan.opencode) {
+        const route = plan.codex ? resumeCodex(plan.codex, (name) => {
+          profile = name;
+          check();
+        }) : resumeModels(plan.opencode);
+        x.body.append(route, locations);
         x.body.after(notice);
       } else x.body.append(locations, notice);
       x.actions(t("resumeChat"), async () => {
         try {
-          await invoke("resume_session", { key: r.key, token: plan.token });
+          await invoke("resume_session", { ...request, token: plan.token });
           x.close();
         } catch (error) { problem(error); }
       });

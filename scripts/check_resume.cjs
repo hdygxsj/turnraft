@@ -24,12 +24,12 @@ async function check(browser, en) {
   const id = randomUUID();
   let key = "codex:" + id;
   const file = join(sessions, "rollout-sample-" + id + ".jsonl");
-  for (const path of [home, project, sessions, bin]) fs.mkdirSync(path, { recursive: true });
+  for (const path of [home, project, sessions, bin, join(home, ".claude")]) fs.mkdirSync(path, { recursive: true });
   const script =
     '#!/bin/sh\nset -eu\nprintf "%s\\n" "$PWD" "$CODEX_HOME" "$@" > "$HOME/client-log"\n';
   fs.writeFileSync(client, script, { mode: 0o700 });
   const records = [
-    { type: "session_meta", payload: { id, cwd: project } },
+    { type: "session_meta", payload: { id, cwd: project, model_provider: "work" } },
     {
       type: "event_msg",
       payload: { type: "user_message", message: en ? "Check the order total" : "核对订单合计" },
@@ -46,6 +46,14 @@ async function check(browser, en) {
     fs.writeFileSync(file, records.map((x) => JSON.stringify(x)).join("\n") + "\n");
   }
   save();
+  const primary = join(profile, "config.toml");
+  const office = join(profile, "office.config.toml");
+  const codexConfig = (provider, host, suffix) =>
+    `model_provider="${provider}"\n[model_providers.${provider}]\n` +
+    `base_url="https://${host}/${suffix}?key=private-query"\nexperimental_bearer_token="private-token"\n`;
+  const original = codexConfig("home", "home.example", "personal");
+  fs.writeFileSync(primary, original);
+  fs.writeFileSync(office, codexConfig("work", "office.example", "internal"));
   const cli = (...args) => {
     try {
       return execFileSync(binary, args, {
@@ -75,9 +83,10 @@ async function check(browser, en) {
   await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return read("list");
     if (cmd === "preview") return read("preview", args.key);
+    const flags = args?.profile ? ["--profile", args.profile] : [];
     if (cmd === "review_resume") {
-      assert.deepEqual(args, { key });
-      const preview = read("resume", key);
+      assert.deepEqual(args, flags.length ? { key, profile: "office" } : { key });
+      const preview = read("resume", key, ...flags);
       if (delay)
         await new Promise((resolve) => {
           release = resolve;
@@ -86,10 +95,10 @@ async function check(browser, en) {
       return preview;
     }
     if (cmd === "resume_session") {
-      assert.deepEqual(Object.keys(args).sort(), ["key", "token"]);
+      assert.deepEqual(Object.keys(args).sort(), flags.length ? ["key", "profile", "token"] : ["key", "token"]);
       assert.equal(args.key, key);
       attempts.push(args.token);
-      cli("resume", key, "--review", args.token);
+      cli("resume", key, ...flags, "--review", args.token);
       return null;
     }
     return {};
@@ -111,7 +120,12 @@ async function check(browser, en) {
   const again = dialog.getByRole("button", { name: en ? "Check again" : "重新核对" });
   await open();
   await confirm.waitFor();
-  assert.deepEqual(await dialog.locator("dd").allTextContents(), [project, profile, client]);
+  assert.deepEqual(await dialog.locator(".resume-paths:not(.resume-models) dd").allTextContents(), [project, profile, client]);
+  assert.match(await dialog.innerText(), en ? /provider missing/ : /找不到会话服务商/);
+  assert.match(await dialog.innerText(), /https:\/\/home.example/);
+  assert.doesNotMatch(await dialog.innerText(), /private-|personal/);
+  const choose = dialog.getByRole("combobox", { name: en ? "Launch profile" : "本次配置" });
+  assert.equal(await dialog.locator("select").count(), 0);
   assert(
     await dialog.evaluate(
       (d) =>
@@ -131,6 +145,42 @@ async function check(browser, en) {
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   assert.equal(attempts.length, 0);
+  await open();
+  if (en) {
+    // Simulate the delayed scroll event of a small dialog with long paths.
+    await choose.evaluate((field) => {
+      const body = field.closest(".desk-body");
+      body.style.maxHeight = "165px";
+      body.scrollTop = 10;
+      field.click();
+      body.dispatchEvent(new Event("scroll"));
+    });
+    await dialog.getByRole("option", { name: "office.config.toml" }).waitFor();
+    await choose.evaluate((field) => {
+      const body = field.closest(".desk-body");
+      body.scrollTop = 0;
+      body.dispatchEvent(new Event("scroll"));
+      body.style.maxHeight = "";
+    });
+    await dialog.getByRole("listbox").waitFor({ state: "detached" });
+  }
+  await choose.click();
+  await dialog.getByRole("option", { name: "office.config.toml" }).click();
+  await dialog.getByText("https://office.example", { exact: true }).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /private-|internal|home.example|provider missing|找不到会话服务商/);
+  assert(!fs.existsSync(log));
+  fs.writeFileSync(office, codexConfig("work", "office.example", "changed"));
+  await confirm.click();
+  await again.waitFor();
+  assert(!fs.existsSync(log));
+  await again.click();
+  await dialog.getByText("https://office.example", { exact: true }).waitFor();
+  await confirm.click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(fs.readFileSync(log, "utf8"), [project, profile, "--profile", "office", "resume", id, ""].join("\n"));
+  assert.equal(fs.readFileSync(primary, "utf8"), original);
+  fs.unlinkSync(log);
+  attempts.length = 0;
   await open();
   await confirm.waitFor();
   records.push({ type: "event_msg", payload: { type: "user_message", message: "Changed" } });

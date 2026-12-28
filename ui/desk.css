@@ -1101,6 +1101,10 @@ body:has(#workspace:not([hidden])) {
   font-weight: 600;
 }
 .resume-models dd span { color: var(--muted); }
+.resume-codex { display: grid; gap: 8px; }
+.resume-codex .resume-models { align-items: center; }
+.resume-codex .desk-picker { width: 100%; min-width: 0; }
+.resume-codex .resume-notice { color: var(--hint); }
 .resume-models .resume-unknown {
   font: 13px/1.55 var(--font, system-ui);
 }

@@ -20,6 +20,7 @@ pub use copies::check::{CopyAdditions, CopyCheck, CopyCounts, CopyStatus};
 pub use copies::review::{CopyGain, CopyReview, Related};
 mod privacy;
 mod resume;
+pub use config::codex_terminal::CodexResume;
 pub use config::opencode_review::ModelHint;
 pub use privacy::Privacy;
 pub use resume::{OpenCodeResume, ResumeReview};

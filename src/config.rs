@@ -1,5 +1,6 @@
 //! Per-agent local profiles. Only public fields cross the outgoing IPC boundary.
 pub(crate) mod codex_resume;
+pub(crate) mod codex_terminal;
 mod impact;
 mod opencode;
 pub(crate) mod opencode_review;
@@ -159,6 +160,18 @@ pub(crate) fn write_file(p: &Path, bytes: &[u8], guard: Option<&str>) -> Result<
     File::open(dir)?.sync_all()?;
     Ok(())
 }
+fn configured_origin(raw: &str) -> Option<String> {
+    if raw.contains(['{', '}', '$', '\\']) || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|h| !crate::privacy::possible_credential(h)))
+    .then(|| url.origin().ascii_serialization())
+}
+
 fn model_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256

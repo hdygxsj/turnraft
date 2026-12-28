@@ -335,7 +335,10 @@ enum Command {
     /// Review a native terminal session. Only --review launches the interactive client
     Resume {
         session: String,
-        /// Confirm the current session, project, storage, CLI and reviewed OpenCode settings
+        /// Use an existing CODEX_HOME/<NAME>.config.toml for this launch only
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        /// Confirm the current session, project, storage, CLI and reviewed settings
         #[arg(long, value_name = "TOKEN", conflicts_with = "json")]
         review: Option<String>,
     },
@@ -453,9 +456,13 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Command::Resume { session, review } => {
+        Command::Resume {
+            session,
+            review,
+            profile,
+        } => {
             if let Some(token) = review {
-                let mut client = lib.resume_command(&session, &token)?;
+                let mut client = lib.resume_with_profile(&session, &token, profile.as_deref())?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::CommandExt;
@@ -464,13 +471,50 @@ fn main() -> Result<()> {
                 #[cfg(not(unix))]
                 ensure!(client.status()?.success(), "Native client failed");
             } else {
-                let plan = lib.review_resume(&session)?;
+                let plan = lib.review_resume_with_profile(&session, profile.as_deref())?;
                 if args.json {
                     println!("{}", serde_json::to_string(&plan)?);
                 } else {
                     println!("Project: {}", plan.project.display());
                     println!("Storage: {}", plan.storage.display());
                     println!("Client: {}", plan.program.display());
+                    if let Some(route) = &plan.codex {
+                        if !route.profiles.is_empty() {
+                            println!("Available Codex profiles: {}", route.profiles.join(", "));
+                            println!(
+                                "Selected: {}",
+                                route.profile.as_deref().unwrap_or("config.toml")
+                            );
+                        }
+                        for (label, provider, origin) in [
+                            (
+                                "Session provider",
+                                &route.recorded_provider,
+                                &route.recorded_origin,
+                            ),
+                            (
+                                "Configured default",
+                                &route.configured_provider,
+                                &route.configured_origin,
+                            ),
+                        ] {
+                            println!(
+                                "{label}: {} (configured origin: {})",
+                                provider.as_deref().unwrap_or("unknown"),
+                                origin.as_deref().unwrap_or("unknown")
+                            );
+                        }
+                        if route.provider_missing {
+                            println!("Session provider absent from the reviewed files. Select a matching --profile or restore its settings.");
+                        } else if route.recorded_provider.is_some()
+                            && route.recorded_provider != route.configured_provider
+                        {
+                            println!("This session can keep its original provider after a default switch.");
+                        }
+                        if route.project_config {
+                            println!("Project settings found. Check their effect in Codex.");
+                        }
+                    }
                     if let Some(route) = &plan.opencode {
                         for (label, hint) in [
                             ("Session model", &route.session_model),
@@ -492,7 +536,13 @@ fn main() -> Result<()> {
                         }
                     }
                     println!("Only continue in trusted projects. Check the client's provider before sending.");
-                    println!("turnraft resume {session} --review {}", plan.token);
+                    let selection = profile
+                        .map(|p| format!(" --profile {p}"))
+                        .unwrap_or_default();
+                    println!(
+                        "turnraft resume {session}{selection} --review {}",
+                        plan.token
+                    );
                 }
             }
         }

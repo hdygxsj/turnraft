@@ -6,13 +6,17 @@ use tauri::WebviewWindow;
 use turnraft::{Library, ResumeReview};
 
 #[tauri::command]
-pub async fn review_resume(window: WebviewWindow, key: String) -> Result<ResumeReview, String> {
+pub async fn review_resume(
+    window: WebviewWindow,
+    key: String,
+    profile: Option<String>,
+) -> Result<ResumeReview, String> {
     if window.label() != "main" {
         return Err("unavailable".into());
     }
     work(move || {
         Library::local()
-            .and_then(|lib| lib.review_resume(&key))
+            .and_then(|lib| lib.review_resume_with_profile(&key, profile.as_deref()))
             .map_err(|e| e.to_string())
     })
     .await
@@ -23,13 +27,14 @@ pub async fn resume_session(
     window: WebviewWindow,
     key: String,
     token: String,
+    profile: Option<String>,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("unavailable".into());
     }
     work(move || {
         let command = Library::local()
-            .and_then(|lib| lib.resume_command(&key, &token))
+            .and_then(|lib| lib.resume_with_profile(&key, &token, profile.as_deref()))
             .map_err(|e| e.to_string())?;
         let args = terminal_args(&command)?;
         let script = format!(

@@ -16,6 +16,7 @@ function picker(options, val, fn, { id, label, symbol, display } = {}) {
 
   let items,
     list,
+    anchor,
     selected,
     active,
     prefix = "",
@@ -65,6 +66,7 @@ function picker(options, val, fn, { id, label, symbol, display } = {}) {
   }
   function place() {
     const rect = field.getBoundingClientRect();
+    anchor = rect;
     const gap = 5,
       edge = 12;
     const below = innerHeight - rect.bottom - gap - edge;
@@ -84,7 +86,11 @@ function picker(options, val, fn, { id, label, symbol, display } = {}) {
     if (!field.contains(e.target) && !list.contains(e.target)) close();
   }
   function scrolled(e) {
-    if (e.target !== list) close();
+    // A scroll that brought the trigger into view can be delivered after
+    // the click. Dismiss the popup only if its trigger actually moved.
+    if (!list || e.target === list) return;
+    const rect = field.getBoundingClientRect();
+    if (rect.top !== anchor.top || rect.left !== anchor.left) close();
   }
   const observer = new MutationObserver(() => {
     if (

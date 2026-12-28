@@ -173,6 +173,24 @@ def check(cli, root, agent):
         ).strip()
     )
     inspect_tui([str(cli), "resume", key, "--review", review["token"]], home, env, agent)
+    if agent == "codex":
+        config = profile / "config.toml"
+        original_config = config.read_text(encoding="utf8")
+        other = original_config.replace("loopback", "other").replace("127.0.0.1:1/", "127.0.0.1:2/")
+        config.write_text(other, encoding="utf8")
+        named = profile / "office.config.toml"
+        named.write_text(original_config, encoding="utf8")
+        missing = run("resume", key)["codex"]
+        assert missing["provider_missing"] and missing["recorded_provider"] == "loopback"
+        args = ["resume", key, "--profile", "office"]
+        plan = run(*args)
+        route = plan["codex"]
+        assert route["recorded_provider"] == route["configured_provider"] == "loopback"
+        assert not route["provider_missing"] and route["recorded_origin"] == "http://127.0.0.1:1"
+        inspect_tui([str(cli), *args, "--review", plan["token"]], home, env, agent)
+        assert config.read_text(encoding="utf8") == other
+        assert named.read_text(encoding="utf8") == original_config
+        print("Codex TUI recovered the original provider via a one-off named profile")
     if source.read_bytes() != original:
         raise RuntimeError("Source conversation changed")
     print(f"{agent} TUI displayed both copied turns from the selected non-default profile")

@@ -12,6 +12,8 @@ pub struct ResumeReview {
     pub program: PathBuf,
     pub variable: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexResume>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode: Option<OpenCodeResume>,
     pub token: String,
 }
@@ -103,11 +105,28 @@ fn identity(path: &Path) -> Result<(PathBuf, u64, u64)> {
 
 impl Library {
     pub fn review_resume(&self, key: &str) -> Result<ResumeReview> {
-        Ok(self.resume_plan(key)?.0)
+        self.review_resume_with_profile(key, None)
+    }
+
+    pub fn review_resume_with_profile(
+        &self,
+        key: &str,
+        profile: Option<&str>,
+    ) -> Result<ResumeReview> {
+        Ok(self.resume_plan(key, profile)?.0)
     }
 
     pub fn resume_command(&self, key: &str, token: &str) -> Result<Command> {
-        let (review, command) = self.resume_plan(key)?;
+        self.resume_with_profile(key, token, None)
+    }
+
+    pub fn resume_with_profile(
+        &self,
+        key: &str,
+        token: &str,
+        profile: Option<&str>,
+    ) -> Result<Command> {
+        let (review, command) = self.resume_plan(key, profile)?;
         ensure!(
             review.token == token,
             "Resume review expired. Check the session again."
@@ -115,8 +134,12 @@ impl Library {
         Ok(command)
     }
 
-    fn resume_plan(&self, key: &str) -> Result<(ResumeReview, Command)> {
+    fn resume_plan(&self, key: &str, profile: Option<&str>) -> Result<(ResumeReview, Command)> {
         let (app, id) = key.split_once(':').context("Invalid session key")?;
+        ensure!(
+            profile.is_none() || app == "codex",
+            "Only Codex supports --profile on resume"
+        );
         ensure!(
             !id.is_empty()
                 && !id.starts_with('-')
@@ -142,6 +165,7 @@ impl Library {
         };
         let (program, path) = teams::locate(app)?;
         valid_path(&program)?;
+        let mut recorded_provider = None;
         let (project, version, opencode) = if app == "opencode" {
             opencode_plan(&storage, id)?
         } else {
@@ -150,6 +174,9 @@ impl Library {
                 if app == "codex" && identity_matches.is_none() {
                     identity_matches =
                         Some(record["type"] == "session_meta" && record["payload"]["id"] == id);
+                    recorded_provider = record["payload"]["model_provider"]
+                        .as_str()
+                        .map(str::to_owned);
                 } else if matches!(app, "claude" | "qoder-cli")
                     && record["isSidechain"] != true
                     && matches!(record["type"].as_str(), Some("user" | "assistant"))
@@ -172,11 +199,23 @@ impl Library {
             "Project unavailable"
         );
         valid_path(&project)?;
+        let (codex, version) = if app == "codex" {
+            let (route, stamp) = config::codex_terminal::capture(
+                &storage,
+                &project,
+                recorded_provider.as_deref(),
+                profile,
+            )?;
+            (Some(route), format!("{version}:{stamp}"))
+        } else {
+            (None, version)
+        };
         let mut review = ResumeReview {
             project,
             storage,
             program,
             variable,
+            codex,
             opencode,
             token: String::new(),
         };
@@ -198,6 +237,9 @@ impl Library {
             ))?)
         );
         let mut command = Command::new(&review.program);
+        if let Some(name) = review.codex.as_ref().and_then(|c| c.profile.as_deref()) {
+            command.args(["--profile", name]);
+        }
         command
             .current_dir(&review.project)
             .env(variable, location)

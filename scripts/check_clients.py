@@ -437,6 +437,37 @@ def main(root, cli):
     assert path.read_bytes() == original
     print("Provider change and Codex archive detected without an index refresh")
 
+    # Capture the native CLI's actual provider choice for an independent copy.
+    # Both endpoints are loopback-only and reject generation after observing it.
+    with capture_requests() as (work, work_url), capture_requests() as (other, other_url):
+        def settings(name, url):
+            return (f'model="gpt-5.4"\nmodel_provider="{name}"\n'
+                    f'[model_providers.{name}]\nname="Local"\nwire_api="responses"\n'
+                    f'base_url="{url}/v1"\n')
+
+        office = config.with_name("office.config.toml")
+        office.write_text(settings("work", work_url), encoding="utf8")
+        config.write_bytes(office.read_bytes())
+        new_id = migrate("claude:" + claude["id"], "codex")["id"]
+        config.write_text(settings("other", other_url), encoding="utf8")
+        preview = [cli, "resume", "codex:" + new_id, "--json"]
+        assert json.loads(subprocess.check_output(preview, **options, timeout=15))["codex"]["provider_missing"]
+        plan = json.loads(subprocess.check_output(
+            [*preview, "--profile", "office"], **options, timeout=15
+        ))["codex"]
+        assert plan["recorded_origin"] == plan["configured_origin"] == work_url
+        assert not work and not other
+        subprocess.run(
+            ["codex", "--profile", plan["profile"], "exec", "resume",
+             "--skip-git-repo-check", new_id, "Profile follow-up"],
+            **options, capture_output=True, timeout=40, check=False,
+        )
+        check_order(next(r["input"] for r in work if "Profile follow-up" in json.dumps(r)))
+        assert not other
+        assert config.read_text(encoding="utf8") == settings("other", other_url)
+        assert office.read_text(encoding="utf8") == settings("work", work_url)
+        print("Only the selected Codex profile received the two copied turns and follow-up")
+
 
 
 if __name__ == "__main__":
