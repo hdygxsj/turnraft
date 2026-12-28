@@ -43,7 +43,10 @@ elif grep -q '^TURNRAFT FINAL' "$HOME/request"; then
 elif [ "$name" = claude ]; then
     grep -q code-review "$HOME/request"
     if [ -e "$HOME/fail" ]; then echo "failure" >&2; exit 2; fi
-    if [ -e "$HOME/wait" ]; then sleep 30; fi
+    if [ -e "$HOME/wait" ]; then
+        : > "$HOME/member-ready"
+        sleep 30
+    fi
     echo "reviewed"
 elif [ "$name" = qodercli ]; then
     grep -q reviewed "$HOME/request"
@@ -242,28 +245,40 @@ fn interrupt_stops_dispatch_and_frees_workspace() {
     let f = Fixture::new();
     let team = f.team();
     fs::write(f.home.join("wait"), "").unwrap();
-    let child = f
+    let mut child = f
         .cmd()
         .args(["plan", &team, "fixture", "--auto"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut started = false;
-    for _ in 0..100 {
-        if fs::read_to_string(f.home.join("log")).is_ok_and(|s| s.lines().count() >= 2) {
-            started = true;
-            break;
+    // Wait for the member to have consumed and validated its assignment,
+    // not just the second log write. Keep startup separate from cancellation.
+    let ready = f.home.join("member-ready");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            panic!(
+                "plan exited before the member was ready: {:?}",
+                child.wait_with_output().unwrap()
+            );
         }
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(started);
+    let started = ready.exists();
     // SAFETY: this is the live, unreaped test child. Send SIGINT directly
     // so the test works on minimal Linux systems without a kill executable.
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     assert!(pid > 0);
     assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
     let result = child.wait_with_output().unwrap();
+    assert!(started, "timed out waiting for member startup: {result:?}");
+    let log = fs::read_to_string(f.home.join("log")).unwrap();
+    assert_eq!(
+        log.lines().count(),
+        2,
+        "dispatch continued after SIGINT: {log}"
+    );
     assert_eq!(
         serde_json::from_slice::<Value>(&result.stdout).unwrap()["state"],
         "cancelled"
