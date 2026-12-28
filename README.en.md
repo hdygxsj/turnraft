@@ -82,7 +82,9 @@ If a newly eligible chat enters the selection or a selected source or repeat des
 
 ### Stop a batch and review the rest
 
-Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. After a restart, open the project’s batch view and choose [Review](docs/batch-pending-en.png) next to the original destination. Only pending sessions in the current list enter the preview. Check the agent and archive filters if any are missing. Clear removes the pending entries and image choices for that destination, including hidden entries. It leaves chats and copies intact.
+Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. After a restart, open [Pending](docs/pending-list-en.png) at the bottom of the Projects sidebar to see all unfinished copies, even when a search or agent filter hides the source. Choose **Review** or **Review archived** for the project and destination you want. Each source counts once per pending destination. Missing sources are counted separately and stay out of the preview.
+
+For a single project, choose [Review](docs/batch-pending-en.png) in its batch view to keep the current agent and archive filters. Refreshing the list keeps your selection and leaves new sessions unchecked. Clear removes the pending entries and image choices for that destination, including hidden entries. It leaves chats and copies intact.
 
 Image exclusions carry over for unchanged sources. A new batch that includes the same sessions combines exclusions across pending destinations. Changed or flagged sessions require individual selection. Turnraft saves pending entries locally once it receives the results. A forced exit before the report may leave no record of unfinished work. Nothing resumes automatically.
 

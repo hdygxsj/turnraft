@@ -29,6 +29,10 @@ function renderViews() {
   $("search").setAttribute("aria-label", t("search"));
 }
 function initProjects() {
+  $("pending-list").onclick = showPendingList;
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key.startsWith("turnraft.pending.v1.")) refreshPendingList();
+  });
   $("view-projects").onclick = () => {
     if (!state.busy && toolPage) setTool(null);
   };
@@ -71,13 +75,13 @@ function openBatch(path) {
     .scoped(state.rows, state.filter)
     .filter((r) => r.project === path)
     .sort(sessionFilters.pinnedFirst);
-  const scope = JSON.stringify([
-    path,
-    state.filter,
-    currentMatches.map((r) => r.key).sort(),
-  ]);
-  if (scope !== selectionScope)
-    checkedKeys = new Set(currentMatches.map((r) => r.key));
+  // A refresh can change the catalog without changing the user's selection.
+  // Explicit search, filter and archive navigation reset selectionScope.
+  const scope = JSON.stringify([path, state.filter, state.archived]);
+  checkedKeys = new Set(
+    (scope === selectionScope ? all.filter((r) => checkedKeys.has(r.key)) : currentMatches)
+      .map((r) => r.key),
+  );
   selectionScope = scope;
   showProject(path, all, path === activeProject);
 }
@@ -128,7 +132,10 @@ function projectList(rows, preferred = state.key) {
     projects.get(activeProject)?.[0] ||
     projects.values().next().value[0];
   const query = $("search").value.trim();
-  if (!batchMode || !projects.has(activeProject)) activeProject = first.project;
+  // A project disappearing during refresh must not put another folder into
+  // batch mode with all of its sessions selected.
+  if (batchMode && !projects.has(activeProject)) batchMode = false;
+  if (!batchMode) activeProject = first.project;
   expanded.add(activeProject);
   const duplicates = new Map();
   for (const path of projects.keys())
@@ -353,8 +360,8 @@ async function reviewProject(retry = null) {
   try {
     plans = await invoke("preview_project", { project, keys });
     if (!retry) {
-      const { groups } = await pendingCopies.read(project, keys);
-      retry = pendingFilters(groups);
+      const { groups, incomplete } = await pendingCopies.read(project, keys);
+      retry = { ...pendingFilters(groups), incomplete };
     }
   } catch (e) {
     projectError(e);
@@ -392,19 +399,24 @@ async function reviewProject(retry = null) {
   let repeatsReview;
   let hiding = retry?.hiding || false;
   const edits = imageEdits((to) => choose(to, true));
-  const changed = new Set();
+  const changed = new Map();
   if (retry) {
     for (const p of plans) {
       const old = retry.images.get(p.key);
+      if (retry.incomplete) changed.set(p.key, txt("需核对", "Check first"));
       if (!old) continue;
       // An image number is only meaningful in the exact reviewed source.
-      if (old.version !== p.version) changed.add(p.key);
+      if (old.version !== p.version) changed.set(p.key, txt("已变化", "Changed"));
       else for (const number of old.numbers) edits.toggle(p.key, number);
     }
     if (retry.images.size) $("description").textContent += txt(
       " · 待处理 " + retry.images.size + " 条", " · " + retry.images.size + " pending",
     );
-    if (changed.size) $("description").textContent += txt(
+    if (retry.incomplete) $("description").textContent += txt(
+      "。无法读取原有图片选择，请检查图片并逐条勾选。",
+      ". Saved exclusions could not be read. Review images and select each chat individually.",
+    );
+    else if (changed.size) $("description").textContent += txt(
       "。部分会话已变化，已取消勾选，请重新检查图片。",
       ". Changed chats were deselected. Review their images again.",
     );
@@ -662,6 +674,7 @@ async function reviewProject(retry = null) {
       });
       // A storage failure must never replace the native result report.
       const saved = await pendingCopies.record(project, to, results, images).catch(() => false);
+      refreshPendingList();
       const dropped = plans.length - successful.length - retryKeys.size;
       checkedKeys = new Set(retryKeys);
       $("report-title").textContent = pending.length
@@ -846,7 +859,7 @@ function copySelectionGroup({
     name.title = names[row.app] + " · " + name.textContent + " · " + row.key;
     if (changed.has(p.key)) {
       detail.open = true;
-      name.prepend(el("strong", "source-changed", txt("已变化", "Changed")));
+      name.prepend(el("strong", "source-changed", changed.get(p.key)));
     }
     const gain = p.improvements?.[to]?.gain;
     const label = tick(name, selected.has(p.key), (on) => {

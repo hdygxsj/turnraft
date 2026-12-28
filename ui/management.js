@@ -35,7 +35,14 @@ function feedback(message) {
   statusTimer = setTimeout(() => ($("item-status").textContent = ""), 2200);
 }
 
+function rememberLibraryScope() {
+  previousScope = {
+    filter: state.filter, folder: state.folder, query: $("search").value,
+    key: state.key, scroll: $("list").scrollTop,
+  };
+}
 function refreshLibrary(validateScope = true) {
+  refreshPendingList();
   const { rows, archiveCount } = sessionFilters.library(state.catalog, metadata, state.archived);
   state.rows = rows;
   const toggle = $("archives");
@@ -45,8 +52,10 @@ function refreshLibrary(validateScope = true) {
     state.archived ? t("backToList") : t("archives") + (archiveCount ? " " + archiveCount : ""),
   );
   if (!validateScope) return;
-  if (state.filter !== "all" && !rows.some((r) => r.app === state.filter))
+  if (state.filter !== "all" && !rows.some((r) => r.app === state.filter)) {
+    batchMode = false;
     state.filter = "all";
+  }
   const scope = sessionFilters.scoped(rows, state.filter);
   if (state.folder && !scope.some((r) => sessionFilters.matches(r.project, state.folder)))
     state.folder = null;
@@ -225,12 +234,7 @@ function initManagement() {
   }
   $("archives").onclick = () => {
     if (state.busy) return;
-    if (!state.archived) {
-      previousScope = {
-        filter: state.filter, folder: state.folder, query: $("search").value,
-        key: state.key, scroll: $("list").scrollTop,
-      };
-    }
+    if (!state.archived) rememberLibraryScope();
     state.archived = !state.archived;
     const previous = state.archived ? null : previousScope;
     state.filter = previous?.filter || "all";

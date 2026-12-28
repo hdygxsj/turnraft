@@ -237,6 +237,14 @@ async function check(browser, en, restart = false) {
     assert.match(await page.innerText("#losses"), en ? /1 image excluded/ : /1 张图片由你排除/);
     await page.keyboard.press("Escape");
     make(en ? "New session" : "新会话");
+    await page.click("#reload");
+    await page.waitForSelector("#reload:enabled");
+    assert.equal(await page.locator("#project-items input").count(), 8);
+    assert.equal(
+      await page.locator("#project-items input:checked").count(),
+      3,
+      "Refresh must not expand the pending selection",
+    );
   }
   if (en) {
     const path = join(dir, "rollout-sample-" + keys[4].split(":")[1] + ".jsonl");
@@ -272,7 +280,11 @@ async function check(browser, en, restart = false) {
     assert.equal(await page.locator(".pending-copy small").count(), 0);
     assert.equal(await page.locator(".pending-label").count(), 3);
     await shot("pending", page.locator("#project-panel"));
-    await page.click(".review-pending");
+    await page.click("#exit-batch");
+    await page.fill("#search", "not-in-this-catalog");
+    await page.click("#pending-list");
+    await page.click(".pending-overview .review-active");
+    assert.equal(await page.inputValue("#search"), "");
   } else await page.click("#retry-project");
   await page.waitForSelector("#confirm[open]");
   const checked = await page
@@ -296,6 +308,7 @@ async function check(browser, en, restart = false) {
       await page.click(".desk-sheet[open] .primary");
       await page.waitForSelector(".pending-copy", { state: "detached" });
       assert.deepEqual(await pendingStorage(), []);
+      assert(await page.locator("#pending-list").isHidden());
       assert.deepEqual(writes, keys.slice(0, 2));
       assert.equal(cli("list").sessions.length, 8);
     }

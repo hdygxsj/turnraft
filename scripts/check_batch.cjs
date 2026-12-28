@@ -276,8 +276,13 @@ async function check(browser, en) {
   assert.equal(opened.length, before);
   third = make(en ? "Check the inventory sync" : "核对库存同步结果");
   await page.click("#error button");
-  await page.waitForFunction(() => !document.getElementById("reload").disabled);
+  // Wait for the new catalog itself. The dialog close event starts the
+  // refresh asynchronously, so the reload button can still be enabled.
+  const newRow = page.locator('#project-items input[value="' + third + '"]');
+  await newRow.waitFor();
+  assert(!(await newRow.isChecked()));
   await page.locator("#check-all").check();
+  assert(await newRow.isChecked());
   await page.click("#move-project");
   await choose("claude");
   assert.equal(await page.locator(".copy-record small").count(), 1);

@@ -9,6 +9,10 @@ global.names = { claude: "Claude Code", opencode: "OpenCode" };
 function storage() {
   const data = new Map();
   global.localStorage = {
+    get length() {
+      return data.size;
+    },
+    key: (i) => [...data.keys()][i],
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => data.set(key, value),
     removeItem: (key) => data.delete(key),
@@ -87,4 +91,62 @@ test("corrupt local entries never become selections or get overwritten", async (
   assert.equal(groups.size, 0);
   assert.equal(await stop(store), false);
   assert.equal(data.get(id), broken);
+});
+
+test("overview joins full project paths and only resolves sessions in their own folder", async () => {
+  const data = storage();
+  const store = pendingStore();
+  await stop(store);
+  const other = "/other/library";
+  await store.record(
+    other,
+    "opencode",
+    [{ key: keys[0], not_started: true }],
+    new Map([[keys[0], { version, numbers: [], hiding: false }]]),
+  );
+  data.set("turnraft.library.v1", "other entries");
+  data.set("turnraft.pending.v1.not-an-id", "ignored");
+  const lists = store.inventory();
+  assert.equal(lists.length, 2);
+  const catalog = [
+    { project, key: keys[1] },
+    { project: other, key: keys[0] },
+  ];
+  const [a, b] = await store.locate(catalog, lists);
+  assert.equal(a.project, project);
+  assert.equal(b.project, other);
+  assert.deepEqual([...a.groups.get("claude").images.keys()], [keys[1]]);
+  assert.deepEqual([...b.groups.get("opencode").images.keys()], [keys[0]]);
+  assert.equal(a.groups.get("claude").total, 2);
+  const missing = (await store.locate([], lists))[0];
+  assert.equal(missing.project, undefined);
+  assert.equal(missing.groups.get("claude").images.size, 0);
+  await stop(store, "opencode");
+  assert.equal(store.discardStored(missing.data, "claude"), false);
+  assert.equal(store.discardStored(store.inventory()[0], "claude"), true);
+  assert.deepEqual([...(await store.read(project, keys)).groups.keys()], ["opencode"]);
+  assert.equal(data.get("turnraft.library.v1"), "other entries");
+  assert.equal(data.get("turnraft.pending.v1.not-an-id"), "ignored");
+});
+test("a damaged project list can be removed explicitly without touching valid lists", async () => {
+  const data = storage();
+  const store = pendingStore();
+  await stop(store);
+  data.set("turnraft.pending.v1." + "a".repeat(64), "{broken");
+  const broken = store.inventory().find((d) => d.damaged);
+  assert.equal(store.discardStored(broken, "claude"), false);
+  assert.equal(store.discardStored(broken), true);
+  assert.equal(store.inventory().length, 1);
+  assert.equal((await store.read(project, keys)).groups.get("claude").total, 2);
+});
+
+test("a failed clear leaves the original pending choices visible", async () => {
+  storage();
+  const store = pendingStore();
+  await stop(store);
+  global.localStorage.removeItem = () => {
+    throw Error("write blocked");
+  };
+  assert.equal(await store.forget(project, "claude"), false);
+  assert.equal((await store.read(project, keys)).groups.get("claude").total, 2);
 });

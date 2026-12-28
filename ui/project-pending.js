@@ -13,12 +13,15 @@ function pendingStore() {
   }
   function decode(raw) {
     const entries = new Map();
-    for (const { to, id, version, numbers, hiding } of JSON.parse(raw)) {
+    const rows = JSON.parse(raw);
+    if (!Array.isArray(rows)) throw Error("Invalid pending list");
+    for (const { to, id, version, numbers, hiding } of rows) {
       if (
         typeof to !== "string" ||
         !Object.hasOwn(names, to) ||
         typeof id !== "string" ||
         !digest.test(id) ||
+        entries.has(to + ":" + id) ||
         typeof version !== "string" ||
         !digest.test(version) ||
         typeof hiding !== "boolean" ||
@@ -44,9 +47,17 @@ function pendingStore() {
       return { entries: new Map(), unavailable: true, storageKey };
     }
   }
+  // Limit concurrent Web Crypto requests for large session libraries.
+  async function hashes(values, parts) {
+    const refs = [];
+    for (let i = 0; i < values.length; i += 128) {
+      refs.push(...(await Promise.all(values.slice(i, i + 128).map((v) => fingerprint(parts(v))))));
+    }
+    return refs;
+  }
   async function ids(project, keys, data) {
     if (!data.storageKey) return keys;
-    return Promise.all(keys.map((key) => fingerprint([project, key])));
+    return hashes(keys, (key) => [project, key]);
   }
   function commit(project, data) {
     const { entries, storageKey } = data;
@@ -84,8 +95,7 @@ function pendingStore() {
     return commit(project, data);
   }
 
-  async function read(project, keys) {
-    const data = await open(project);
+  async function groupEntries(project, keys, data) {
     const groups = new Map();
     if (data.entries.size) {
       const refs = await ids(project, keys, data);
@@ -101,15 +111,116 @@ function pendingStore() {
         group.hiding ||= item.hiding;
       }
     }
-    return { groups, unavailable: data.unavailable || memory.has(project) };
+    return groups;
+  }
+  async function read(project, keys) {
+    const data = await open(project);
+    const groups = await groupEntries(project, keys, data);
+    return {
+      groups,
+      incomplete: !!data.unavailable,
+      unavailable: data.unavailable || memory.has(project),
+    };
+  }
+
+  // Enumerate only our namespace. No directory or session ID is added to
+  // storage to make an entry discoverable, even for a missing project.
+  function inventory() {
+    const lists = new Map();
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const storageKey = localStorage.key(i);
+        if (!storageKey?.startsWith(prefix) || !digest.test(storageKey.slice(prefix.length)))
+          continue;
+        const raw = localStorage.getItem(storageKey);
+        if (raw === null) continue;
+        try {
+          lists.set(storageKey, { storageKey, raw, entries: decode(raw) });
+        } catch {
+          lists.set(storageKey, { storageKey, raw, damaged: true });
+        }
+      }
+    } catch {
+      /* Session-only outcomes are still available below. */
+    }
+    for (const [project, data] of memory) {
+      if (data.storageKey && lists.get(data.storageKey)?.damaged) continue;
+      lists.set(data.storageKey || project, { ...data, project, volatile: true });
+    }
+    return [...lists.values()].filter((data) => data.damaged || data.entries.size);
+  }
+  async function locate(catalog, lists) {
+    const projects = new Map();
+    for (const { project, key } of catalog) {
+      if (!project) continue;
+      if (!projects.has(project)) projects.set(project, []);
+      projects.get(project).push(key);
+    }
+    const paths = [...projects.keys()];
+    const lookup = new Map();
+    if (lists.some((data) => data.storageKey)) {
+      const refs = await hashes(paths, (path) => [path]);
+      refs.forEach((ref, i) => lookup.set(prefix + ref, paths[i]));
+    }
+    const found = [];
+    for (const data of lists) {
+      const project = data.project || lookup.get(data.storageKey);
+      const groups = data.damaged
+        ? new Map()
+        : await groupEntries(project, projects.get(project) || [], data);
+      found.push({ data, project, groups });
+    }
+    return found;
+  }
+  // When a folder is gone, the user may still clear its saved selection.
+  // The snapshot must match so a stale dialog cannot clear newer outcomes.
+  function discardStored(data, to) {
+    const { storageKey, raw, damaged } = data;
+    if (
+      !storageKey ||
+      typeof raw !== "string" ||
+      !storageKey.startsWith(prefix) ||
+      !digest.test(storageKey.slice(prefix.length))
+    )
+      return false;
+    try {
+      if (localStorage.getItem(storageKey) !== raw) return false;
+      if (damaged) {
+        if (to !== undefined) return false;
+        localStorage.removeItem(storageKey);
+      } else {
+        const remaining = [...decode(raw).values()].filter((item) => item.to !== to);
+        if (remaining.length) localStorage.setItem(storageKey, JSON.stringify(remaining));
+        else localStorage.removeItem(storageKey);
+      }
+      for (const [path, cached] of memory)
+        if (cached.storageKey === storageKey) memory.delete(path);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function forget(project, to) {
     const data = await open(project);
-    for (const [index, item] of data.entries) if (item.to === to) data.entries.delete(index);
-    return commit(project, data);
+    const entries = new Map(data.entries);
+    for (const [index, item] of entries) if (item.to === to) entries.delete(index);
+    // A failed clear must not hide entries that will return on restart.
+    if (!data.storageKey || data.unavailable) {
+      memory.set(project, { ...data, entries });
+      return true;
+    }
+    try {
+      if (entries.size)
+        localStorage.setItem(data.storageKey, JSON.stringify([...entries.values()]));
+      else localStorage.removeItem(data.storageKey);
+      memory.delete(project);
+      return true;
+    } catch {
+      return false;
+    }
   }
-  return { record, read, forget };
+  return { record, read, forget, inventory, locate, discardStored };
 }
 const pendingCopies = pendingStore();
 
@@ -182,28 +293,8 @@ async function showPendingCopies(project, rows) {
     });
     review.disabled = !n;
     const clear = action(txt("清除", "Clear"), "clear-pending", () => {
-      const x = sheet(txt("清除待处理记录？", "Clear pending copies?"));
-      x.body.append(
-        badge(to),
-        el(
-          "p",
-          "",
-          txt(
-            "清除本项目的 " +
-              group.total +
-              " 条待处理记录和图片排除选择，包括当前列表外的记录。原会话和副本都会保留。",
-            "Clear all " +
-              group.total +
-              " pending entries and image choices for this project, including hidden entries. Sessions and copies are kept.",
-          ),
-        ),
-      );
-      x.actions(txt("清除记录", "Clear entries"), async () => {
-        const saved = await pendingCopies.forget(project, to);
-        x.close();
-        if (current()) await showPendingCopies(project, rows);
-        if (!saved) feedback(t("localError"));
-      });
+      if (current() && !state.busy)
+        confirmPendingClear(project, to, group.total, () => pendingCopies.forget(project, to));
     });
     for (const b of [review, clear]) {
       b.setAttribute("aria-label", b.textContent + " · " + names[to] + " · " + label);
