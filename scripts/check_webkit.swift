@@ -31,12 +31,17 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
       ...Array.from({length:250},(_,i)=>({type:"reply",text:"Later reply "+i}))
     ]}};
   }
-  if (cmd === "desk_request" && args.req.op === "search")
-    return {items: [1375, 1400].map(index => ({
+  if (cmd === "desk_request" && args.req.op === "search") {
+    const {page = 1, kind = null, snapshot} = args.req;
+    if (page > 1 && snapshot !== "fixture") throw new Error("Missing search snapshot");
+    const indexes = [1375, 1400].filter(i => !kind || kind === (i === 1375 ? "result" : "assistant"));
+    return {page, pages:indexes.length, page_size:1, chats:1, total:indexes.length, kind, snapshot:"fixture",
+      counts:{assistant:1, result:1}, items: indexes.slice(page - 1, page).map(index => ({
       row, index, kind: index === 1375 ? "result" : "assistant",
       snippet: messages[index].text, matched: "receipt", has_more: false,
       in_id: false, offset_utf16: messages[index].text.indexOf("receipt")
     }))};
+  }
   if (cmd === "sessions") return {sessions: [row], unreadable: 0};
   if (cmd === "preview") return {key: row.key, targets: [], chat: {
     project: row.project, messages, skipped: {}
@@ -87,15 +92,22 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   search.value = "receipt";
   key(search, "Enter");
   await wait();
-  const hits = document.querySelectorAll(".desk-hit");
-  require(hits.length === 2, "Global result list");
-  hits[0].click();
+  const hits = () => document.querySelectorAll(".desk-hit");
+  require(hits().length === 1 && document.querySelector(".search-pager .next:enabled"), "Global result list");
+  document.querySelector(".search-kinds [data-kind=assistant]").click();
+  await wait();
+  require(hits().length === 1 && hits()[0].textContent.includes("Last") &&
+    !document.querySelector(".search-pager"), "Filter by reply");
+  document.querySelector(".search-kinds [data-kind=all]").click();
+  await wait();
+  hits()[0].click();
   await wait();
   require(document.querySelector(".activity-record[open] pre mark"), "Global tool result");
   get("results-next").click();
+  await wait();
   require(document.querySelector("#stream article strong mark"), "Next global result");
   key(get("stream"), "[", true);
-  require(!get("workspace").hidden && document.activeElement === hits[1], "Return to result");
+  require(!get("workspace").hidden && document.activeElement === hits()[0] && document.querySelector(".search-pager input").value === "2", "Return to result");
   get("view-teams").click();
   await wait();
   document.querySelector(".team-task").click();

@@ -220,6 +220,18 @@ enum Command {
         /// Search only an exact, absolute project path
         #[arg(long)]
         project: Option<std::path::PathBuf>,
+        /// Filter matching records before pagination
+        #[arg(long, value_enum)]
+        kind: Option<turnraft::desk::SearchKind>,
+        /// One-based result page
+        #[arg(long, default_value_t = 1)]
+        page: usize,
+        /// Records per page (1 to 500)
+        #[arg(long, default_value_t = 500)]
+        page_size: usize,
+        /// Fail if the ordered results differ from a previous search
+        #[arg(long)]
+        snapshot: Option<String>,
     },
     /// List local Skill and MCP hits by session as JSON
     Activity,
@@ -428,9 +440,23 @@ fn main() -> Result<()> {
             query,
             agent,
             project,
+            kind,
+            page,
+            page_size,
+            snapshot,
         } => println!(
             "{}",
-            lib.search(&query, agent.as_deref(), project.as_deref())?
+            lib.search_page(
+                &query,
+                agent.as_deref(),
+                project.as_deref(),
+                turnraft::desk::SearchPage {
+                    kind,
+                    page,
+                    page_size,
+                    snapshot
+                }
+            )?
         ),
         Command::Activity => println!("{}", lib.activity()?),
         Command::Storage => println!("{}", lib.explore(None)?),

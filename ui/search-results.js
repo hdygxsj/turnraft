@@ -41,6 +41,7 @@ function initSearchResults() {
     generation++;
     current = null;
     bar.hidden = true;
+    bar.removeAttribute("aria-busy");
     $("desk-caption").hidden = false;
     $("results-term").textContent = "";
     $("results-term").title = "";
@@ -71,14 +72,15 @@ function initSearchResults() {
     backButton.replaceChildren(icon("back"), label);
     backButton.title = label + (/Mac/.test(navigator.platform) ? " (⌘ [)" : " (Alt ←)");
     $("results-term").title = $("results-term").textContent = term || txt("最近会话", "Recent chats");
-    $("results-count").hidden = entries.length < 2;
-    $("results-count").textContent = (index + 1) + " / " + entries.length;
+    const total = context.paging?.total ?? entries.length;
+    $("results-count").hidden = total < 2;
+    $("results-count").textContent = ((context.paging?.offset || 0) + index + 1) + " / " + total;
     for (const [button, symbol, title] of [
       [prev, "back", txt("上一条结果", "Previous result")],
       [next, "right", txt("下一条结果", "Next result")],
     ]) {
       button.replaceChildren(icon(symbol));
-      button.hidden = entries.length < 2;
+      button.hidden = total < 2;
       button.setAttribute("aria-label", title);
       button.title = title;
     }
@@ -88,11 +90,12 @@ function initSearchResults() {
 
   async function open(context) {
     if (state.busy || document.querySelector("dialog[open]")) return;
+    bar.removeAttribute("aria-busy");
     const { button, hit } = context.entries[context.index];
     const { key, project, app } = hit.row;
     const id = ++generation, request = toolRequest, epoch = state.epoch;
     const valid = () => id === generation && request === toolRequest && epoch === state.epoch &&
-      button.isConnected && !state.busy && !document.querySelector("dialog[open]");
+      (context.mount ? context.paging.list : button).isConnected && !state.busy && !document.querySelector("dialog[open]");
     const matches = (row) => row.key === key && row.project === project && row.app === app;
     // A jump within the current preview needs no disk I/O. On entry or
     // crossing chats, read a fresh preview before replacing the previous view.
@@ -111,6 +114,10 @@ function initSearchResults() {
       button.removeAttribute("aria-busy");
     }
     if (!valid()) return;
+    if (context.mount) {
+      context.mount();
+      delete context.mount;
+    }
     const parts = hit.index == null ? [] : searchHitParts(plan?.chat.messages[hit.index], hit);
     if (!parts || plan?.key !== key || plan.chat.project !== project ||
         !(catalog?.sessions || state.catalog).some(matches)) {
@@ -152,15 +159,38 @@ function initSearchResults() {
     if (!bar.contains(document.activeElement)) $("stream").focus({ preventScroll: true });
   }
 
-  function move(by) {
-    if (!current) return;
-    const count = current.entries.length;
-    open({ ...current, index: (current.index + by + count) % count });
+  async function move(by) {
+    if (!current || state.busy || document.querySelector("dialog[open]")) return;
+    const { entries, paging } = current;
+    const index = current.index + by;
+    if (!paging || paging.pages < 2 || (index >= 0 && index < entries.length)) {
+      return open({ ...current, index: (index + entries.length) % entries.length });
+    }
+    // Build the next list off screen. Back must still restore the current
+    // result if the user leaves before the new page and preview are ready.
+    const id = ++generation, request = toolRequest, epoch = state.epoch;
+    const valid = () => id === generation && request === toolRequest && epoch === state.epoch &&
+      paging.list.isConnected && !state.busy && !document.querySelector("dialog[open]");
+    const target = (paging.page - 1 + by + paging.pages) % paging.pages + 1;
+    bar.setAttribute("aria-busy", "true");
+    try {
+      const loaded = await paging.load(target);
+      if (!valid()) return;
+      return open({ ...loaded, index: by < 0 ? loaded.entries.length - 1 : 0, scroll: 0 });
+    } catch (error) {
+      if (!valid()) return;
+      restore(current);
+      searchPageError(paging.list, error);
+    } finally {
+      if (id === generation || !current) bar.removeAttribute("aria-busy");
+    }
   }
-  function bind(entries, term) {
+  function bind(entries, term, paging) {
+    const group = { entries, term, paging };
     entries.forEach(({ button }, index) => {
-      button.onclick = () => open({ entries, index, term, scroll: area().scrollTop });
+      button.onclick = () => open({ ...group, index, scroll: area().scrollTop });
     });
+    return group;
   }
 
   prev.onclick = () => move(-1);

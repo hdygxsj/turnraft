@@ -35,144 +35,44 @@ pub fn redact(input: &str) -> String {
         masked.into_owned()
     }
 }
+mod search;
+pub use search::{SearchKind, SearchPage};
+
 impl Library {
     pub fn explore(&self, query: Option<&str>) -> Result<Value> {
-        self.explore_scoped(query, None, None)
-    }
-
-    pub fn search(
-        &self,
-        query: &str,
-        agent: Option<&str>,
-        project: Option<&Path>,
-    ) -> Result<Value> {
-        ensure!(
-            agent.is_none_or(|name| self.homes.contains_key(name)),
-            "Unknown agent"
-        );
-        ensure!(
-            project.is_none_or(Path::is_absolute),
-            "Choose an absolute project folder"
-        );
-        self.explore_scoped(Some(query), agent, project)
-    }
-
-    fn explore_scoped(
-        &self,
-        query: Option<&str>,
-        agent: Option<&str>,
-        project: Option<&Path>,
-    ) -> Result<Value> {
-        // Match against the original text. Lowercasing the whole string can
-        // change offsets and hide the actual hit in the excerpt.
-        let pattern = if let Some(q) = query.map(str::trim) {
-            ensure!(
-                !q.is_empty() && q.len() <= 512,
-                "Enter a search term (up to 512 bytes)"
-            );
-            Some(
-                regex::RegexBuilder::new(&regex::escape(q))
-                    .case_insensitive(true)
-                    .build()?,
-            )
-        } else {
-            None
-        };
+        if let Some(q) = query {
+            return self.search(q, None, None);
+        }
         let mut unseen = 0;
         let mut hits = vec![];
         let mut seen = HashMap::new();
         let mut scan = Scan::new(self);
-        let catalog = scan.catalog(agent);
-        let mut truncated = false;
+        let catalog = scan.catalog(None);
         for row in catalog.sessions {
-            if project.is_some_and(|path| path != row.project) {
-                continue;
-            }
             let Ok((chat, physical)) = scan.inspect(&row.key, |_| {}) else {
                 unseen += 1;
                 continue;
             };
-            if project.is_some_and(|path| path != chat.project) {
-                unseen += 1;
-                continue;
+            let mut hash = Sha256::new();
+            let mut bytes = 0;
+            for m in &chat.messages {
+                bytes += m.text.len();
+                hash.update([m.role as u8]);
+                hash.update(m.text.len().to_le_bytes());
+                hash.update(m.text.as_bytes());
+                hash.update(serde_json::to_vec(&m.detail)?);
             }
-            if let Some(pattern) = &pattern {
-                for (index, m) in chat.messages.iter().enumerate() {
-                    let call;
-                    let text = if let Some(Detail::Call { name, .. }) = &m.detail {
-                        call = format!("{name} {}", m.text);
-                        call.as_str()
-                    } else {
-                        m.text.as_str()
-                    };
-                    // Keep one hit per record. Prefer the visible body or tool
-                    // name, then look up a call and its result by their shared ID.
-                    let hit = pattern.find(text).map(|m| (text, m, false)).or_else(|| {
-                        let id = match &m.detail {
-                            Some(Detail::Call { id, .. } | Detail::Result { id, .. }) => {
-                                id.as_str()
-                            }
-                            _ => return None,
-                        };
-                        pattern.find(id).map(|m| (id, m, true))
-                    });
-                    if let Some((text, found, in_id)) = hit {
-                        if hits.len() >= 500 {
-                            truncated = true;
-                            break;
-                        }
-                        let start = text[..found.start()]
-                            .char_indices()
-                            .rev()
-                            .nth(39)
-                            .map_or(0, |(i, _)| i);
-                        let end = text[found.end()..]
-                            .char_indices()
-                            .nth(120)
-                            .map_or(text.len(), |(i, _)| found.end() + i);
-                        let kind = match &m.detail {
-                            Some(Detail::Call { .. }) => "call",
-                            Some(Detail::Result { .. }) => "result",
-                            Some(Detail::Summary) => "summary",
-                            Some(Detail::Attachment | Detail::Image { .. }) => "attachment",
-                            None if m.role == Role::User => "user",
-                            None => "assistant",
-                        };
-                        hits.push(json!({
-                            "row":row,"index":index,"kind":kind,"snippet":&text[start..end],
-                            "matched":found.as_str(),"tool":m.detail.is_some(),
-                            "in_id":in_id, "offset_utf16":text[..found.start()].encode_utf16().count(),
-                            "has_more":end < text.len()
-                        }));
-                    }
-                }
-                if truncated {
-                    break;
-                }
+            let duplicate = if bytes == 0 || chat.messages.iter().any(|m| m.image_count() > 0) {
+                None
             } else {
-                let mut hash = Sha256::new();
-                let mut bytes = 0;
-                for m in &chat.messages {
-                    bytes += m.text.len();
-                    hash.update([m.role as u8]);
-                    hash.update(m.text.len().to_le_bytes());
-                    hash.update(m.text.as_bytes());
-                    hash.update(serde_json::to_vec(&m.detail)?);
-                }
-                let duplicate = if bytes == 0 || chat.messages.iter().any(|m| m.image_count() > 0) {
-                    None
-                } else {
-                    let id = hash.finalize();
-                    let old = seen.get(&id).cloned();
-                    seen.entry(id).or_insert_with(|| row.key.clone());
-                    old
-                };
-                hits.push(
-                    json!({"row":row,"bytes":bytes,"physical":physical,"duplicate":duplicate}),
-                );
-            }
+                let id = hash.finalize();
+                let old = seen.get(&id).cloned();
+                seen.entry(id).or_insert_with(|| row.key.clone());
+                old
+            };
+            hits.push(json!({"row":row,"bytes":bytes,"physical":physical,"duplicate":duplicate}));
         }
-        Ok(json!({"items":hits,"unreadable":unseen+catalog.unreadable,"truncated":truncated}))
+        Ok(json!({"items":hits,"unreadable":unseen+catalog.unreadable,"truncated":false}))
     }
     pub fn completed(&self, since: u64) -> Result<Value> {
         use std::io::{Seek, SeekFrom};
@@ -225,10 +125,11 @@ pub fn run(req: Value) -> Result<Value> {
                     s(key).map(Some)
                 }
             };
-            Library::local()?.search(
+            Library::local()?.search_page(
                 s("query")?,
                 optional("agent")?,
                 optional("project")?.map(Path::new),
+                serde_json::from_value(req.clone())?,
             )
         }
         "activity" => Library::local()?.activity(),

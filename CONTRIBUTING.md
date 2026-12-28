@@ -87,7 +87,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 ## 长会话与性能检查
 
-运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。
+运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。比较 0.73 及以后的版本时可加 `--pages`，核实高频词按用户消息筛选后的总数和末页内容，并测量带 `--snapshot` 的翻页耗时。
 
 检查已有副本的项目预览时，运行 `python3 scripts/bench_copies.py target/release/turnraft`。脚本会在临时主目录中创建 60 条各含 80 对工具调用的 Codex 会话，分别复制到 Claude Code 和 Qoder CLI。样例还包含一个未列出的副本和一条经中转丢失图片的会话。脚本核对预演结果、确认预演未改动复制记录，再报告多次运行的中位数。
 
@@ -99,7 +99,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用本地回环模型，验证两个 Claude 实例的指派、文件读取、原生续聊、记录校验和主对话隔离。还会模拟 API 失败、重派后取消和中止追问，检查两个原始 ID、历史隔离与中止标记。界面测试中的 macOS 终端调用由桩函数接收。
 
-在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮、跨消息跳转后的焦点恢复，以及协作报告的定位和节选引用。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
+在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮、搜索类型筛选、跨页跳转后的焦点恢复，以及协作报告的定位和节选引用。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
 
 其余界面测试使用 Chrome 和锁定版本的 Playwright Core。协作查找脚本用 8,000 条合成消息检查分页、成员筛选、折叠指派、草稿和来自 Codex 的续聊。设置 `TEAM_HISTORY_SCREENSHOTS=1` 可以生成查找及跳转截图。
 

@@ -578,6 +578,23 @@ fn search_caps_matching_messages_after_filtering_and_keeps_tool_metadata() {
     let all = s.lib.search("example", None, None).unwrap();
     assert_eq!(all["items"].as_array().unwrap().len(), 500);
     assert_eq!(all["truncated"], true);
+    assert_eq!(all["total"], 501);
+    let last = s
+        .lib
+        .search_page(
+            "example",
+            None,
+            None,
+            turnraft::desk::SearchPage {
+                page: 2,
+                snapshot: Some(all["snapshot"].as_str().unwrap().into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["index"], 501);
+    assert_eq!(last["truncated"], false);
     s.add("codex",vec![
         json!({"type":"session_meta","payload":{"cwd":s.codex}}),
         item("user","start"),
@@ -608,6 +625,93 @@ fn search_caps_matching_messages_after_filtering_and_keeps_tool_metadata() {
         assert_eq!(hit["snippet"], "tool-id");
         assert_eq!(hit["matched"], "tool-id");
     }
+}
+
+#[test]
+fn search_paging_is_stable_filters_before_slicing_and_rejects_stale_snapshots() {
+    use turnraft::desk::{SearchKind, SearchPage};
+    let s = Store::new();
+    let mut files = Vec::new();
+    let time = std::time::SystemTime::now();
+    for i in 0..3 {
+        let (key,path)=s.add("codex",vec![
+            s.meta(),item("user",&format!("📘 match {i}")),item("assistant","match reply"),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"read","call_id":"match-id","arguments":"{}"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"match-id","output":"done"}})
+        ]);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        files.push((key, path));
+    }
+    files.sort();
+    let query = |page, kind, snapshot| {
+        s.lib.search_page(
+            "match",
+            Some("codex"),
+            Some(s.root.path()),
+            SearchPage {
+                page,
+                page_size: 2,
+                kind,
+                snapshot,
+            },
+        )
+    };
+    let first = query(1, None, None).unwrap();
+    assert_eq!(
+        first["counts"],
+        json!({"user":3,"assistant":3,"call":3,"result":3})
+    );
+    assert_eq!(first["total"], 12);
+    assert_eq!(first["chats"], 3);
+    assert_eq!(first["pages"], 6);
+    assert_eq!(first["items"][0]["offset_utf16"], 3);
+    let snapshot = || Some(first["snapshot"].as_str().unwrap().to_owned());
+    let mut actual = vec![];
+    for page in 1..=6 {
+        let result = query(page, None, snapshot()).unwrap();
+        for hit in result["items"].as_array().unwrap() {
+            actual.push((
+                hit["row"]["key"].as_str().unwrap().to_owned(),
+                hit["index"].as_u64().unwrap(),
+            ));
+        }
+    }
+    let expected = files
+        .iter()
+        .flat_map(|(key, _)| (0..4).map(|i| (key.clone(), i)))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    assert!(query(7, None, snapshot()).is_err());
+    assert!(query(usize::MAX, None, None).is_err());
+    assert!(query(1, Some(SearchKind::Result), snapshot()).is_err());
+    let results = query(2, Some(SearchKind::Result), None).unwrap();
+    assert_eq!(results["counts"], first["counts"]);
+    assert_eq!(results["total"], 3);
+    assert_eq!(results["items"].as_array().unwrap().len(), 1);
+    assert_eq!(results["items"][0]["row"]["key"], files[2].0);
+    assert_eq!(results["items"][0]["in_id"], true);
+    // Even when the timestamp, title, match counts and current page are unchanged.
+    let path = &files[2].1;
+    let changed = fs::read_to_string(path)
+        .unwrap()
+        .replace("match reply", "match later");
+    fs::write(path, changed).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(query(1, None, None).unwrap()["items"], first["items"]);
+    assert!(query(2, None, snapshot())
+        .unwrap_err()
+        .to_string()
+        .contains("results changed"));
 }
 
 #[test]

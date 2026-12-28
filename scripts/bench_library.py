@@ -88,6 +88,31 @@ def run(binary, home, options):
         print(f"{binary} {label}: {statistics.median(timings):.1f} ms", flush=True)
 
 
+    if options.pages:
+        # Common-term queries must also reach matches beyond the first page.
+        size = 50
+        users = (options.messages + 1) // 2 + options.count - 1
+        last = (users + size - 1) // size
+        args = [binary, "search", "render", "--agent", "codex", "--kind", "user",
+                "--page-size", str(size)]
+        first = json.loads(subprocess.check_output(args, env=env, cwd=home, timeout=180))
+        if first["total"] != users or first["pages"] != last:
+            raise ValueError("Search counts did not cover the entire library")
+        timings = []
+        for _ in range(options.runs):
+            start = time.perf_counter()
+            result = json.loads(subprocess.check_output(
+                [*args, "--snapshot", first["snapshot"], "--page", str(last)],
+                env=env, cwd=home, timeout=180,
+            ))
+            timings.append((time.perf_counter() - start) * 1000)
+            if (result["page"] != last or result["truncated"] or result["unreadable"]
+                    or len(result["items"]) != users - size * (last - 1)
+                    or any(hit["kind"] != "user" for hit in result["items"])):
+                raise ValueError("Incorrect filtered last page")
+        print(f"{binary} search page {last}: {statistics.median(timings):.1f} ms", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", type=Path)
@@ -95,6 +120,7 @@ def main():
     parser.add_argument("--cursor", type=int, default=150)
     parser.add_argument("--messages", type=int, default=8000)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--pages", action="store_true", help="Check filtered, paginated searches (0.73+)")
     args = parser.parse_args()
     if min(args.count, args.messages, args.runs) < 1 or args.cursor < 0:
         parser.error("Invalid fixture size")

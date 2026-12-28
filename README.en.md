@@ -24,7 +24,9 @@ After copying, select **Verify copy** or right-click the destination session lat
 
 For a verified copy with new turns, select [View additions](docs/copy-additions-en.png) to search only the new records and inspect their images. **Export additions** saves just this part as Markdown, HTML or JSON. The CLI supports `preview claude:UUID --added-only` (unmasked text) and `export claude:UUID --added-only` (masked by default). This requires an intact history and a receipt from 0.71 or later. Exports omit embedded image data.
 
-Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations. Search by a tool call ID to find its request and response. Select [Back to results](docs/search-return-en.png) to return to the same row with your filters intact.
+Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations. Search by a tool call ID to find its request and response. [Filter by record type](docs/search-page-en.png) to see just your messages, replies or tool results. Enter a page number to jump past the first 500 matches. The reader arrows also move between pages. Select [Back to results](docs/search-return-en.png) to return to the same row with your filters intact.
+
+From the CLI, `turnraft search "checkout" --agent codex --kind result --page-size 50` returns matching tool results and counts for all record types. Use `--page 2 --snapshot SNAPSHOT` with the same options and the returned `snapshot` to reject changed results. Each page scans the local library again. No search index is stored. Results include unmasked excerpts.
 
 ## Upgrading from 0.6.0
 

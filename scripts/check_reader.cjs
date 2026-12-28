@@ -195,12 +195,19 @@ async function main() {
         }
         if (cmd === "desk_request" && args.req.op === "search") {
           searches++;
-          const { query, agent, project } = args.req;
+          if (args.req.snapshot && changed === "stale-page") throw new Error("Search results changed");
+          if (args.req.snapshot && changed === "late-page")
+            await new Promise((done) => { release = done; });
+          const { query, agent, project, page: number, kind, snapshot, page_size } = args.req;
           return cli(
             "search",
             query,
             ...(agent ? ["--agent", agent] : []),
             ...(project ? ["--project", project] : []),
+            ...(number ? ["--page", String(number)] : []),
+            ...(kind ? ["--kind", kind] : []),
+            ...(page_size ? ["--page-size", String(page_size)] : []),
+            ...(snapshot ? ["--snapshot", snapshot] : []),
           );
         }
         return {};
@@ -281,17 +288,87 @@ async function main() {
       const before = [searches, previews, lists];
       await deep.click();
       await page.locator("#search-context").waitFor();
-      assert.equal(await page.textContent("#results-count"), "248 / 500");
+      assert.equal(await page.textContent("#results-count"), "248 / 7996");
       await page.click("#results-next");
-      assert.equal(await page.textContent("#results-count"), "249 / 500");
+      assert.equal(await page.textContent("#results-count"), "249 / 7996");
       await page.click("#results-prev");
       await page.keyboard.press(en ? "Alt+ArrowLeft" : "Meta+[");
       await deep.waitFor();
       assert.ok(await deep.evaluate((b) => document.activeElement === b));
       assert.ok(Math.abs(await scroll() - offset) <= 1);
       assert.deepEqual([searches, previews, lists], [before[0], before[1] + 1, before[2]]);
+      const pager = page.locator(".search-info .search-pager");
+      const atPage = (n) => page.waitForFunction(
+        n => document.querySelector(".search-info .search-pager input")?.value === String(n)
+          && !document.querySelector("#workspace [aria-busy=true]"), n,
+      );
+      const currentHit = (n) => page.waitForFunction(
+        n => document.getElementById("results-count").textContent === n + " / 7996"
+          && !document.getElementById("search-context").hidden, n,
+      );
+      await pager.locator(".next").click();
+      await atPage(2);
+      assert.match(await page.locator(".match-line").first().innerText(), /示例消息 501/);
+      await page.locator(".match-line").first().click();
+      await currentHit(501);
+      await page.click("#results-prev");
+      await currentHit(500);
+      await page.click("#results-next");
+      await currentHit(501);
+      await page.click("#results-back");
+      await atPage(2);
+      assert(await page.locator(".match-line").first().evaluate(n=>document.activeElement===n));
+      await pager.locator(".last").click();
+      await atPage(16);
+      assert.equal(await page.locator(".match-line").count(),496);
+      await page.locator(".match-line").last().click();
+      await currentHit(7996);
+      await page.click("#results-next");
+      await currentHit(1);
+      await page.click("#results-back");
+      await atPage(1);
+      // A hidden result list cannot replace the active one after Back.
+      await page.locator(".match-line").first().click();
+      await currentHit(1);
+      changed="late-page";
+      await page.click("#results-prev");
+      await page.waitForSelector("#search-context[aria-busy=true]");
+      await page.click("#results-back");
+      changed="";
+      release();
+      await atPage(1);
+      const chooseKind = async (key) => {
+        await page.click('.search-kinds [data-kind="'+key+'"]');
+        await page.waitForSelector('.search-kinds [data-kind="'+key+'"][aria-pressed=true]');
+      };
+      await chooseKind("user");
+      assert.equal(await page.locator('.search-kinds [data-kind=user] span').innerText(),"3998");
+      await pager.locator("input").fill("3");
+      await pager.locator("input").press("Enter");
+      await page.waitForFunction(()=>document.querySelector(".match-line")?.innerText.includes("示例消息 2002"));
+      assert.equal(await page.locator(".match-line").count(),500);
+      assert.deepEqual([...new Set(await page.locator(".match-line small").allTextContents())],[en?"You":"你"]);
+      assert(await page.locator("#workspace").evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      assert(await page.locator(".search-kinds").evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      if(process.env.READER_SCREENSHOTS) {
+        await page.mouse.move(0,0);
+        await page.screenshot({path:join("target","search-page-"+(en?"en":"zh")+".png")});
+      }
+      changed="stale-page";
+      await page.locator(".search-pager .next").last().click();
+      await page.waitForSelector(".stale-search [role=alert]");
+      assert.equal(await pager.locator("input").inputValue(),"3");
+      assert(await page.locator(".stale-search button").evaluate(n=>document.activeElement===n));
+      changed="";
+      await page.click(".stale-search button");
+      await atPage(1);
+      assert.equal(await page.locator('.search-kinds [aria-pressed=true]').getAttribute("data-kind"),"user");
       await search("call-2321");
       assert.equal(await page.locator(".desk-hit").count(), 2);
+      await chooseKind("result");
+      assert.equal(await page.locator(".match-line small").innerText(),en?"Result":"结果");
+      await chooseKind("all");
+      assert.equal(await page.locator(".match-line").count(),2);
       await page.locator(".desk-hit").first().click();
       await page.locator(".activity-record.hit summary code mark").waitFor();
       assert.match(await page.textContent(".activity-record.hit summary"), /check_price/);

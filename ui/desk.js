@@ -236,6 +236,7 @@ function initDesk() {
     if (page === "usage") { usageMode = "tokens"; usageFilter.range = 1; }
     if (page === "recent") {
       findText = findAgent = findProject = "";
+      findKind = null;
       scan(state.key).then(() => {
         if (toolPage === "find" && !findText) refreshPage();
       });
@@ -589,62 +590,11 @@ async function jumpTo(key, index) {
     renderStream(messages, key.split(":")[0], index);
   }
 }
-let findText = "",
+let findKind = null,
+  findText = "",
   findAgent = "",
   findProject = "",
   storageView = "all";
-function showMatches(list, { items, unreadable, truncated }) {
-  const kinds = {
-    user: t("user"), assistant: txt("回复", "Reply"), call: txt("调用", "Call"),
-    result: txt("结果", "Result"), summary: txt("推理摘要", "Summary"),
-    attachment: txt("附件", "Attachment"),
-  };
-  const grouped = new Map();
-  for (const hit of items) {
-    if (!grouped.has(hit.row.key)) grouped.set(hit.row.key, []);
-    grouped.get(hit.row.key).push(hit);
-  }
-  const n = items.length;
-  const chats = grouped.size;
-  let summary = truncated
-    ? txt("已显示前 500 处匹配，请缩小范围查看更多", "Showing the first 500 matches. Narrow the search for more.")
-    : n ? txt(`${chats} 条会话，${n} 处匹配`, `${n} ${n === 1 ? "match" : "matches"} in ${chats} ${chats === 1 ? "chat" : "chats"}`)
-    : txt("没有找到匹配内容，试试其他关键词或筛选条件。", "No matches. Try another term or change the filters.");
-  if (unreadable) summary += " · " + unreadable + t("unreadable");
-  const status = el("p", "desk-meta", summary);
-  status.setAttribute("role", "status");
-  list.append(status);
-  const entries = [];
-  for (const hits of grouped.values()) {
-    const r = hits[0].row;
-    const section = el("section", "search-thread");
-    const title = metadata.get(r.key)?.title || r.title || t("untitled");
-    const heading = el("h2");
-    const name = el("strong", "", title);
-    name.title = title;
-    const info = el("span", "", basename(r.project) + " · " + date(r.updated));
-    info.title = r.project;
-    heading.append(badge(r.app), name, info);
-    section.append(heading);
-    for (const hit of hits) {
-      const b = el("button", "desk-hit match-line");
-      entries.push({ button: b, hit });
-      const excerpt = el("span", "search-excerpt");
-      const at = hit.matched ? hit.snippet.indexOf(hit.matched) : -1;
-      if (at < 0) excerpt.textContent = hit.snippet;
-      else excerpt.append(
-        (hit.offset_utf16 > at ? "…" : "") + hit.snippet.slice(0, at),
-        el("mark", "", hit.matched),
-        hit.snippet.slice(at + hit.matched.length) + (hit.has_more ? "…" : ""),
-      );
-      b.append(el("small", "", kinds[hit.kind] || ""), excerpt, icon("right"));
-      section.append(b);
-    }
-    list.append(section);
-  }
-  searchResults.bind(entries, findText);
-}
-
 async function browse(request, storage) {
   const a = area(), list = el("div");
   let data;
@@ -660,6 +610,7 @@ async function browse(request, storage) {
     search.setAttribute("aria-label", search.placeholder);
     const run = () => {
       findText = search.value.trim();
+      findKind = null;
       refreshPage();
     };
     search.onkeydown = (e) => {
@@ -701,17 +652,16 @@ async function browse(request, storage) {
     a.replaceChildren(bar, list);
     search.focus();
   }
+  const criteria = {
+    op: "search", query: findText, kind: findKind,
+    agent: findAgent || null, project: findProject || null,
+  };
   if (storage || findText) {
     list.append(el("p", "blank", t("loading")));
     try {
       if (!storage && new TextEncoder().encode(findText).length > 512)
         throw new Error(txt("关键词过长，请缩短到 512 字节以内。", "Shorten the search term to 512 bytes or fewer."));
-      data = await desk(
-        storage ? { op: "storage" } : {
-          op: "search", query: findText,
-          agent: findAgent || null, project: findProject || null,
-        },
-      );
+      data = await desk(storage ? { op: "storage" } : criteria);
     } catch (error) {
       if (storage) throw error;
       if (request !== toolRequest) return;
@@ -749,7 +699,7 @@ async function browse(request, storage) {
       .sort((a, b) => b.bytes - a.bytes);
   }
   list.replaceChildren();
-  if (!storage && findText) return showMatches(list, data);
+  if (!storage && findText) return searchPage(list, data, criteria).mount();
   const size = (n) => (n / 1024 / 1024).toFixed(2) + " MB";
   let summary = !storage
     ? txt("最近会话", "Recent chats") + " · " + data.items.length

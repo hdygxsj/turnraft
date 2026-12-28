@@ -22,7 +22,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 在 macOS 启动桌面版只需运行 `cargo run --locked -p turnraft-desktop`。首次编译需要下载依赖，前端使用本地静态资源。构建可分发的本机应用包请看[打包步骤](CONTRIBUTING.md#macos-打包)。
 
-打开会话后按 ⌘ F，可在[当前会话中查找](docs/guide.md#搜索继续和导出)，包括还没滚动到的消息、折叠的工具调用和结果。长会话可用标题旁的箭头直接跳到开头或末尾。按 ⌘ ⇧ F 可跨会话搜索，包括按调用 ID 查找工具调用和返回结果。打开原文后，点[返回搜索结果](docs/search-return.png)回到刚才那一行。
+打开会话后按 ⌘ F，可在[当前会话中查找](docs/guide.md#搜索继续和导出)，包括还没滚动到的消息、折叠的工具调用和结果。长会话可用标题旁的箭头直接跳到开头或末尾。按 ⌘ ⇧ F 可跨会话搜索。用调用 ID 找到一组请求和结果，或[按类型筛选并翻页](docs/search-page-zh.png)，只看自己的消息、Agent 回复或工具结果。打开原文后，点[返回搜索结果](docs/search-return.png)回到刚才那一行。
 
 ## 从 0.6.0 升级
 
@@ -87,7 +87,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 ## 更多功能
 
 - [导出会话](docs/guide.md#导出会话)。保存为 Markdown、JSON 或[离线 HTML](docs/export-file.png)。默认隐藏敏感记录和关联工具，保存前可核对隐藏数量与文件大小。
-- [搜索会话和工具记录](docs/guide.md#搜索继续和导出)，按 Agent 和项目筛选，点击命中即可跳转到原文。
+- [搜索会话和工具记录](docs/guide.md#搜索继续和导出)，按 Agent、项目和记录类型筛选，点击命中即可跳转到原文。
 - [管理技能](docs/guide.md#管理技能)、[打包插件](docs/guide.md#把技能打包为插件)、[同步项目环境](docs/guide.md#复制项目环境)。
 - [查看 Skill 与 MCP 命中记录](docs/guide.md#skill-与-mcp-热力图)、[统计 Token 与估算费用](docs/guide.md#token-用量)。
 - [切换和恢复 API 配置](docs/guide.md#api-配置)，可按项目[预览 Codex 列表变化](docs/guide.md#切换前查看-codex-会话)，支持在[保留 MCP 和权限改动](docs/guide.md#保留外部改动)的同时恢复 API 字段。

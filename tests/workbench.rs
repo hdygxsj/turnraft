@@ -165,6 +165,26 @@ fn indexed_messages_exports_and_project_boundaries() {
     );
     let hits = run(json!({"op":"search","query":"searchABLE"})).unwrap();
     assert_eq!(hits["items"][0]["index"], 0);
+    assert_eq!(hits["counts"]["user"], 1);
+    let empty =
+        run(json!({"op":"search","query":"searchABLE","kind":"call","page_size":5})).unwrap();
+    assert_eq!(empty["counts"], hits["counts"]);
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["items"], json!([]));
+    for arg in [
+        json!({"kind":"typo"}),
+        json!({"page":0}),
+        json!({"page_size":501}),
+        json!({"page_size":"5"}),
+        json!({"snapshot":"wrong"}),
+    ] {
+        let mut request = json!({"op":"search","query":"searchABLE"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(arg.as_object().unwrap().clone());
+        assert!(run(request).is_err());
+    }
     let completed = run(json!({"op":"completed","since":0})).unwrap();
     assert_eq!(completed["keys"].as_array().unwrap().len(), 1);
     let p = turnraft::Library::local()

@@ -303,11 +303,15 @@ turnraft teams remove TEAM_ID
 
 按 ⌘ ⇧ F 打开「搜索」。先选 Agent，再选该 Agent 下的项目。项目按完整目录区分，切换 Agent 时清除项目筛选。留空关键词可查看筛选范围内最近的 100 条会话。
 
-输入关键词并按回车，可搜索消息、代码、工具名、参数、输出和调用 ID。输入同一个调用 ID 可以找到关联的调用和返回结果。搜索按字面内容匹配，忽略大小写。每条消息或记录显示首次匹配，最多显示 500 条。工具名或正文和 ID 同时命中时，优先显示工具名或正文。搜索不保存全文索引。
+输入关键词并按回车，可搜索消息、代码、工具名、参数、输出和调用 ID。输入同一个调用 ID 可以找到关联的调用和返回结果。搜索按字面内容匹配，忽略大小写。每条消息或记录显示首次匹配，每页最多 500 条。工具名或正文和 ID 同时命中时，优先显示工具名或正文。搜索不保存全文索引。
 
 ![按 Codex 和项目筛选，打开同一会话中的三处匹配。使用隔离目录中的虚构记录](scoped-search.png)
 
-点击结果会展开工具记录并高亮匹配文字。顶栏左右箭头按结果列表顺序切换，可以跨会话。点「返回搜索结果」、左侧「搜索」或按 ⌘ [（Alt ←）回到刚查看的那一行。关键词、Agent、项目筛选和滚动位置都会保留。按 ⌘ ⇧ F 则会重新加载搜索页。
+搜索框下方按记录类型显示整个搜索范围内的命中数。点击「我的消息」「Agent 回复」「工具调用」「工具结果」「推理摘要」或「附件」可以单独查看一类，点「全部」恢复。列表顶部和底部都有翻页按钮，也可以在页码框输入数字后按回车。翻页时会重新扫描，结果发生变化时点「重新搜索」从第一页继续，保留类型筛选。
+
+![在第 3 页查看自己的提问，类型计数覆盖全部 7,996 条匹配记录](search-page-zh.png)
+
+点击结果会展开工具记录并高亮匹配文字。顶栏左右箭头按结果列表顺序切换，可以跨页、跨会话。点「返回搜索结果」、左侧「搜索」或按 ⌘ [（Alt ←）回到刚查看的那一行。关键词、Agent、项目、记录类型和当前页都会保留。按 ⌘ ⇧ F 则会重新加载搜索页。
 
 ![从第 2 条搜索结果定位到工具输出，顶栏可返回或切换结果](search-return.png)
 
@@ -872,12 +876,16 @@ Codex 切换或恢复预览中的 `codex_history` 默认仅给出统计。用 `t
 ```sh
 turnraft search "release"
 turnraft search "release" --agent codex --project "$HOME/Projects/bookstore"
+turnraft search "release" --kind result --page-size 50
+turnraft search "release" --kind result --page-size 50 --page 2 --snapshot SNAPSHOT
 turnraft storage
 turnraft export codex:SESSION_ID --format html --dry-run --json
 turnraft export codex:SESSION_ID --format html --review TOKEN --output chat.html
 ```
 
-搜索和存储命令输出 JSON。导出时，第一条命令返回摘要，不打印正文。用摘要里的 `token` 替换第二条命令的 `TOKEN`。预演和写入必须使用相同的会话、格式和脱敏选项。省略 `--dry-run` 与 `--output` 会直接把正文写入标准输出。默认脱敏，显式加上 `--unmasked` 会保留原文。
+搜索和存储命令输出 JSON。`search` 的 `--kind` 接受 `user`、`assistant`、`call`、`result`、`summary` 或 `attachment`。`counts` 统计应用类型筛选前各类记录的命中数，`total` 和 `chats` 是筛选后的记录数与会话数。`page` 从 1 开始，`page_size` 取 1 到 500，默认 500。`pages` 为总页数，空结果也有第 1 页。`truncated` 表示还有下一页。用上一页返回的 `snapshot` 替换 `SNAPSHOT`，保持其余查询条件一致。匹配结果变化会报错，重新查第一页即可。不指定 `--snapshot` 时，按最新结果取指定页。
+
+导出时，第一条命令返回摘要，不打印正文。用摘要里的 `token` 替换第二条命令的 `TOKEN`。预演和写入必须使用相同的会话、格式和脱敏选项。省略 `--dry-run` 与 `--output` 会直接把正文写入标准输出。默认脱敏，显式加上 `--unmasked` 会保留原文。
 
 运行 `turnraft list`，从第一列复制完整会话标识，替换下方示例中的 `codex:UUID`。工作区和项目参数使用列表中对应的绝对路径。
 
