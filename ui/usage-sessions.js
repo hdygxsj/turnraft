@@ -45,6 +45,7 @@ function rankSessions(rows, order) {
       items.set(key, {
         key,
         data: totals.get(key),
+        sources: new Set(),
         models: new Set(),
         projects: new Set(),
         app: row.app,
@@ -52,6 +53,7 @@ function rankSessions(rows, order) {
       });
     }
     const item = items.get(key);
+    item.sources.add(row.source || "standard");
     item.models.add(row.model);
     item.projects.add(row.project);
     item.rows.push(row);
@@ -66,6 +68,11 @@ function rankSessions(rows, order) {
 
 function usageName(key, value) {
   if (key === "app") return names[value] || value;
+  if (key === "source") {
+    if (value === "archived") return txt("Codex 归档", "Codex archive");
+    if (value === "subagent") return txt("子 Agent", "Subagent");
+    return txt("常规日志", "Standard logs");
+  }
   if (key === "project") return value ? basename(value) : t("unknown");
   return value || t(key === "provider" ? "unknownProvider" : "unknownModel");
 }
@@ -107,11 +114,15 @@ function usageDetail(item) {
     fields.append(pair);
   }
   body.append(fields);
-  if (item.models.size > 1) {
-    for (const [model, sum] of aggregate(item.rows, "model")) {
-      const row = el("div", "usage-model");
+  for (const [field, entries] of [
+    ["source", item.sources],
+    ["model", item.models],
+  ]) {
+    if (entries.size < 2) continue;
+    for (const [value, sum] of aggregate(item.rows, field)) {
+      const row = el("div", "usage-" + field);
       row.append(
-        el("span", "", model || t("unknownModel")),
+        el("span", "", usageName(field, value)),
         number(sum.total),
         el("strong", "", money(sum) + (sum.unpriced_tokens && sum.cost_usd != null ? " *" : "")),
       );
@@ -164,9 +175,12 @@ function sessionUsage(rows) {
       more.remove();
       for (; shown < end; shown++) {
         const item = sessions[shown];
-        const { key, app, projects, models, data } = item;
+        const { key, app, projects, models, data, sources } = item;
         const row = catalog.get(key);
-        const available = row && row.app === app && projects.has(row.project);
+        const archived = sources.size === 1 && sources.has("archived");
+        const child = sources.has("subagent");
+        // A refresh of usage can see a native archive before the project tree does.
+        const available = !archived && row && row.app === app && projects.has(row.project);
         const title = available
           ? metadata.get(key)?.title || row.title || t("untitled")
           : key || t("unknown");
@@ -179,14 +193,26 @@ function sessionUsage(rows) {
           : el("strong", "usage-missing", title);
         open.title = [title, ...projects, ...models, key].join("\n");
         if (available) {
-          open.setAttribute("aria-label", txt("打开会话", "Open chat") + " · " + title);
+          const label =
+            child && app === "claude" && sources.size === 1
+              ? txt("打开主会话", "Open parent chat")
+              : txt("打开会话", "Open chat");
+          open.setAttribute("aria-label", label + " · " + title);
           entries.push({ button: open, hit: { row } });
         } else {
           line.tabIndex = -1;
         }
         const model = [...models].map((name) => name || t("unknownModel")).join(" / ");
         const detail = [names[app] || app, ...[...projects].map(basename), model];
-        if (!available) detail.unshift(txt("未在项目列表中", "Not listed"));
+        if (archived) detail[0] = usageName("source", "archived");
+        else if (!available) detail.unshift(txt("未在项目列表中", "Not listed"));
+        if (child) {
+          detail.unshift(
+            sources.size > 1
+              ? txt("含子 Agent", "Includes subagents")
+              : usageName("source", "subagent"),
+          );
+        }
         info.append(open, el("small", "", detail.join(" · ")));
         const toggle = action("", "usage-expand", () => {
           const detail = line.querySelector(".usage-detail");
@@ -211,9 +237,7 @@ function sessionUsage(rows) {
         const price = el("span", "usage-amount usage-price");
         price.append(el("strong", "", money(data)));
         if (data.unpriced_tokens && data.cost_usd != null) {
-          price.append(
-            el("small", "unpriced", number(data.unpriced_tokens) + " " + t("unpriced")),
-          );
+          price.append(el("small", "unpriced", number(data.unpriced_tokens) + " " + t("unpriced")));
         }
         if (data.cost_usd == null) price.classList.add("unpriced");
         toggle.append(counts, price, icon("chevron"));

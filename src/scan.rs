@@ -8,7 +8,47 @@ use std::collections::{hash_map::Entry, BTreeMap};
 #[serde(transparent)]
 pub struct ScanIssues(BTreeMap<&'static str, BTreeMap<&'static str, usize>>);
 
+impl Source {
+    pub(super) fn from_file(app: &'static dyn Adapter, path: &Path) -> Option<Self> {
+        let stem = path.file_stem()?.to_str()?;
+        let id = Uuid::parse_str(stem.get(stem.len().checked_sub(36)?..)?).ok()?;
+        Some(Self {
+            app,
+            key: format!("{}:{id}", app.name()),
+            path: path.to_owned(),
+        })
+    }
+}
+
 impl ScanIssues {
+    pub(super) fn visit_jsonl(
+        &mut self,
+        app: &'static str,
+        root: &Path,
+        depth: usize,
+        mut visit: impl FnMut(&Path, &Path),
+    ) {
+        if !self.available(app, root, true) {
+            return;
+        }
+        for entry in WalkDir::new(root)
+            .follow_links(false)
+            .follow_root_links(false)
+            .max_depth(depth)
+        {
+            let Ok(e) = entry else {
+                self.record(app, "inaccessible");
+                continue;
+            };
+            let path = e.path();
+            if e.file_type().is_file() && path.extension().is_some_and(|x| x == "jsonl") {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    visit(relative, path);
+                }
+            }
+        }
+    }
+
     pub(super) fn record(&mut self, app: &'static str, reason: &'static str) {
         *self.0.entry(app).or_default().entry(reason).or_default() += 1;
     }

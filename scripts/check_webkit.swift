@@ -66,8 +66,12 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
   };
   if (cmd === "usage") return {rows:[{
     session:args.bySession?row.key:undefined, app:row.app, project:row.project, day:localDay(new Date()),
-    model:"fixture", provider:"example", input:10, output:6, read:4, write:0, other:0,
+    source:"standard", model:"fixture", provider:"example", input:10, output:6, read:4, write:0, other:0,
     total:20, cost_usd:0.00025, unpriced_tokens:0
+  }, {
+    session:"codex:archive", app:"codex", project:row.project, day:localDay(new Date()),
+    source:"archived", model:"archive-model", provider:"example", input:3, output:2, read:0, write:0,
+    other:0, total:5, cost_usd:null, unpriced_tokens:5
   }],unreadable:0,pricing:{models:[]}};
   if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
   if (cmd === "preview") return {key: row.key, version:"fixture", targets: [], chat: {
@@ -217,6 +221,11 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   get("results-back").click();
   require(document.querySelector(".usage-detail") && document.querySelector(".usage-scope").textContent==="fixture",
     "Preserve usage scope and expanded details");
+  document.querySelector(".usage-scope").click();
+  document.querySelector(".breakdown button:last-child").click();
+  Array.from(document.querySelectorAll(".usage-drill")).find(b => b.textContent.includes("Codex")).click();
+  require(!document.querySelector(".usage-open") && document.querySelector(".usage-missing") &&
+    get("workspace").scrollWidth <= get("workspace").clientWidth + 1, "Archived usage is read-only");
   document.querySelector(".usage-tabs button:last-child").click();
   await wait();
   require(get("heat-exclude").getAttribute("aria-pressed")==="true" &&

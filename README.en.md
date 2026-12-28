@@ -32,6 +32,8 @@ From the CLI, `turnraft search "checkout" --agent codex --kind result --page-siz
 
 To investigate a spike in **Usage**, select a bar in the chart or a row label in the breakdown. In [Chats](docs/usage-detail-en.png), sort by tokens, estimated cost or unpriced tokens. Expand the amount for input, output and cache details. Open the title to read the chat, then select **Back to usage** to restore your filters. The CLI equivalent is `turnraft usage --by-session --json`. It includes local session IDs, project paths and provider names. Unknown prices remain unpriced.
 
+Choose **Usage → Token → Log source** to isolate subagent work or usage from native Codex archives. Expand [a chat with subagents](docs/usage-source-en.png) to compare tokens and estimated costs. Claude Code child logs count toward the parent chat. An archived Codex chat stays out of Projects. In `usage --by-session --json`, each row also includes a `source` of `standard`, `subagent` or `archived`. Sum all rows with the same session key for the chat total. The default summary omits both fields.
+
 In **Usage**, open the [Skill or MCP heatmap](docs/activity-en.png). The default view excludes verified copied history and counts new calls made after the copy. Filter by day, open a hit and use the arrows to follow calls across chats. **Back to heatmap** restores the filters. Run `turnraft activity --history exclude-copied --json` for the same scope across all dates. The CLI defaults to all hits for compatibility.
 
 ## Upgrading from 0.6.0

@@ -199,3 +199,173 @@ fn streaming_metadata_can_arrive_after_the_first_usage_update() {
         "qoder-cli:00000000-0000-4000-8000-000000000001"
     );
 }
+
+#[test]
+fn claude_subagent_usage_is_separate_from_replayed_parent_context() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join(".claude/projects/bookstore");
+    let id = "00000000-0000-4000-8000-000000000001";
+    let sub = project.join(id).join("subagents");
+    fs::create_dir_all(&sub).unwrap();
+    let event = |name: &str, n| {
+        json!({"type":"assistant","timestamp":"2026-05-22T00:00:00Z",
+        "cwd":"/books","requestId":name,"message":{"id":name,"model":"claude-sonnet-4-6",
+        "usage":{"input_tokens":100,"output_tokens":n},"content":"sensitive child text"}})
+    };
+    let parent = event("parent", 10);
+    fs::write(project.join(format!("{id}.jsonl")), parent.to_string()).unwrap();
+    fs::write(
+        sub.join("agent-a.jsonl"),
+        format!("{parent}\n{}\n{}\n", event("first", 1), event("first", 10)),
+    )
+    .unwrap();
+    fs::write(
+        sub.join("agent-b.jsonl"),
+        format!(
+            "{{bad json\n{}\n{}",
+            event("first", 10),
+            event("second", 10)
+        ),
+    )
+    .unwrap();
+    for path in [
+        sub.join("notes.jsonl"),
+        project.join("agent-stray.jsonl"),
+        project.join("other/subagents/agent-x.jsonl"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, event("ignore", 999).to_string()).unwrap();
+    }
+    let summary = usage(home.path(), false);
+    let detail = usage(home.path(), true);
+    assert_eq!(summary["total"], 330);
+    assert_eq!(summary["unreadable"], 1);
+    assert_eq!(summary["rows"].as_array().unwrap().len(), 1);
+    assert!(summary["rows"][0].get("source").is_none());
+    assert!(!summary.to_string().contains(id));
+    assert_eq!(detail["total"], summary["total"]);
+    assert_eq!(detail["cost_usd"], summary["cost_usd"]);
+    assert_eq!(detail["rows"].as_array().unwrap().len(), 2);
+    for row in detail["rows"].as_array().unwrap() {
+        assert_eq!(row["session"], format!("claude:{id}"));
+        match row["source"].as_str().unwrap() {
+            "standard" => assert_eq!(row["total"], 110),
+            "subagent" => assert_eq!(row["total"], 220),
+            _ => panic!("unexpected source"),
+        }
+    }
+    for s in ["sensitive child text", "agent-a", "first", "second"] {
+        assert!(!detail.to_string().contains(s));
+    }
+}
+
+#[test]
+fn native_codex_archive_preserves_cost_without_adding_a_copyable_session() {
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path().join(".codex");
+    let dir = store.join("sessions/2026/05/01");
+    let archive = store.join("archived_sessions");
+    for folder in [&dir, &archive] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let id = "00000000-0000-4000-8000-000000000001";
+    let path = dir.join(format!("rollout-demo-{id}.jsonl"));
+    let mut data = String::new();
+    for record in [
+        json!({"type":"session_meta","payload":{"id":id,"cwd":"/books","model_provider":"openai"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"private archive text"}}),
+        json!({"type":"turn_context","payload":{"model":"gpt-5.4","turn_id":"original-turn"}}),
+        json!({"type":"event_msg","timestamp":"2026-05-01T00:00:00Z","payload":{"type":"token_count",
+            "info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}}),
+    ] {
+        data.push_str(&format!("{record}\n"));
+    }
+    fs::write(&path, &data).unwrap();
+    let before = usage(home.path(), true);
+    let archived = archive.join(path.file_name().unwrap());
+    fs::copy(&path, &archived).unwrap();
+    fs::write(
+        archive.join(format!("debug-{id}.jsonl")),
+        data.replace("original-turn", "ignore"),
+    )
+    .unwrap();
+    assert_eq!(usage(home.path(), true), before);
+    fs::remove_file(path).unwrap();
+    let after = usage(home.path(), true);
+    assert_eq!(after["total"], 110);
+    assert_eq!(after["rows"][0]["source"], "archived");
+    assert_eq!(after["cost_usd"], 0.00031);
+    assert_eq!(after["cost_usd"], before["cost_usd"]);
+    assert!(!after.to_string().contains("private archive text"));
+    let lib = turnraft::Library::new(home.path().join(".claude"), store);
+    assert!(lib.list().sessions.is_empty());
+    assert!(lib.preview(&format!("codex:{id}")).is_err());
+    assert_eq!(fs::read_to_string(archived).unwrap(), data);
+}
+
+#[cfg(unix)]
+#[test]
+fn supplementary_usage_never_follows_directory_or_file_links() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let outside = home.path().join("unrelated");
+    let id = "00000000-0000-4000-8000-000000000001";
+    let folder = home
+        .path()
+        .join(".claude/projects/p")
+        .join(id)
+        .join("subagents");
+    for p in [&outside, &folder, &home.path().join(".codex")] {
+        fs::create_dir_all(p).unwrap();
+    }
+    let record = outside.join(format!("rollout-test-{id}.jsonl"));
+    fs::write(&record,r#"{"timestamp":"2026-05-01T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":321}}}}
+{"timestamp":"2026-05-01T00:00:00Z","type":"assistant","message":{"usage":{"input_tokens":123}}}"#).unwrap();
+    symlink(&outside, home.path().join(".codex/archived_sessions")).unwrap();
+    symlink(record, folder.join("agent-private.jsonl")).unwrap();
+    let result = usage(home.path(), true);
+    assert_eq!(result["total"], 0);
+    assert_eq!(result["unreadable"], 1);
+}
+
+#[test]
+fn codex_turns_without_ids_from_unrelated_sessions_are_not_replays() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/05/01");
+    fs::create_dir_all(&dir).unwrap();
+    for (index, source) in [json!("cli"), json!({"subagent":"review"})]
+        .iter()
+        .enumerate()
+    {
+        let id = format!("00000000-0000-4000-8000-{index:012}");
+        let meta =
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/books","source":source}});
+        let event = json!({"type":"event_msg","timestamp":"2026-05-01T00:00:00Z","payload":{"type":"token_count",
+                "info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}}});
+        fs::write(
+            dir.join(format!("rollout-demo-{id}.jsonl")),
+            format!("{meta}\n{event}\n{event}\n"),
+        )
+        .unwrap();
+    }
+    let report = usage(home.path(), true);
+    assert_eq!(report["total"], 220);
+    assert_eq!(report["rows"][0]["source"], "standard");
+    assert_eq!(report["rows"][1]["source"], "subagent");
+}
+
+#[test]
+fn corrupt_bytes_inside_a_child_log_do_not_discard_later_requests() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home
+        .path()
+        .join(".claude/projects/bookstore/00000000-0000-4000-8000-000000000001/subagents");
+    fs::create_dir_all(&folder).unwrap();
+    let mut lines = vec![0xFF, b'\n'];
+    lines.extend_from_slice(br#"{"timestamp":"2026-05-01T00:00:00Z","type":"assistant","message":{"usage":{"input_tokens":123}}}"#);
+    fs::write(folder.join("agent-worker.jsonl"), lines).unwrap();
+    let report = usage(home.path(), true);
+    assert_eq!(report["unreadable"], 1);
+    assert_eq!(report["total"], 123);
+    assert_eq!(report["rows"][0]["source"], "subagent");
+}

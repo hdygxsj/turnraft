@@ -28,6 +28,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 想找出哪次对话消耗最多？打开「用量」，点击趋势图中的某一天，或在表格里选择模型、供应商、Agent 或项目。切到[会话明细](docs/usage-detail-zh.png)后可以按 Token、预估费用或未计价数量排序，点标题查看原文。[命令行与统计口径](docs/guide.md#查看单条会话用量)
 
+在「用量 → Token → 日志来源」分开看常规日志、子 Agent 和 Codex 原生归档。展开[含子 Agent 的会话](docs/usage-source-zh.png)，可以核对各自的 Token 和费用。Claude Code 子 Agent 归入主会话，Codex 原生归档保留用量，归档内容不会重新出现在项目列表。
+
 在「用量」查看 [Skill 与 MCP 热力图](docs/activity-zh.png)。默认排除经核实的副本历史，续聊新增的调用照常统计。点某天的命中记录可打开原文，逐条查看后点「返回热力图」回到同一筛选。终端用 `turnraft activity --history exclude-copied --json` 查看同一统计范围的全部日期。
 
 ## 从 0.6.0 升级

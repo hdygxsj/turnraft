@@ -63,6 +63,9 @@ def sample(store, project):
             emit("response_item", type="message", role=role, content=[dict(type=block, text=text)])
             kind = "user_message" if role == "user" else "agent_message"
             emit("event_msg", type=kind, message=text)
+        emit("event_msg", type="token_count", info=dict(
+            total_token_usage=dict(input_tokens=100, cached_input_tokens=25, output_tokens=17,
+                                   reasoning_output_tokens=0, total_tokens=117)))
     return session, path
 
 
@@ -369,6 +372,22 @@ def main(root, cli):
     check_models(options, claude["id"], codex["id"])
     check_hosted(options, home, migrate)
 
+    def usage():
+        return json.loads(subprocess.check_output(
+            [cli, "usage", "--by-session", "--json"], **options, timeout=15
+        ))
+
+    # Copies must not charge the original usage a second time. Simulate a
+    # metered follow-up in the disposable copy, then let Codex archive it.
+    assert usage()["total"] == 117
+    counts = dict(input_tokens=150, cached_input_tokens=20, output_tokens=23,
+                  reasoning_output_tokens=5, total_tokens=173)
+    with copied.open("a", encoding="utf8") as output:
+        print(json.dumps(dict(timestamp=STAMP, type="event_msg", payload=dict(
+            type="token_count", info=dict(total_token_usage=counts, last_token_usage=counts)
+        ))), file=output)
+    before_archive = usage()
+    assert before_archive["total"] == 290
     # Only change the disposable provider and archive the synthetic copy.
     config = home / ".codex/config.toml"
     previous = config.read_text(encoding="utf8")
@@ -381,6 +400,12 @@ def main(root, cli):
     archived = check_index("--refresh")
     assert archived["status"] == "archived" and not archived["refresh_attempted"]
     assert not copied.exists()
+    after_archive = usage()
+    assert after_archive["total"] == 290, after_archive["total"]
+    assert after_archive["cost_usd"] == before_archive["cost_usd"]
+    assert sum(row["total"] for row in after_archive["rows"]
+               if row["session"] == "codex:" + session_id and row["source"] == "archived") == 173
+    print("Copied history was not billed twice and Codex archive retained follow-up usage")
     assert path.read_bytes() == original
     print("Provider change and Codex archive detected without an index refresh")
 

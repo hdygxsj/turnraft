@@ -24,6 +24,7 @@ function fixture(zh) {
         cwd: home,
         env: { HOME: home, TZ: "UTC", PATH: "/usr/bin:/bin" },
         timeout: 15000,
+        stdio: ["ignore", "pipe", "pipe"],
       }),
     );
   const write = (file, rows) =>
@@ -91,8 +92,25 @@ function fixture(zh) {
           },
         },
       });
+    if (i === 2) {
+      const sub = join(dir, uuid(i), "subagents");
+      fs.mkdirSync(sub, { recursive: true });
+      // One replayed parent message and one new subagent request.
+      write(join(sub, "agent-example.jsonl"), [records[1], records.pop()]);
+    }
     write(join(dir, uuid(i) + ".jsonl"), records);
   }
+  const archive = join(home, ".codex/archived_sessions");
+  fs.mkdirSync(archive, { recursive: true });
+  write(join(archive, "rollout-demo-" + uuid(6) + ".jsonl"), [
+    { type: "session_meta", payload: { id: uuid(6), cwd: project, model_provider: "openai" } },
+    { type: "turn_context", payload: { model: "gpt-5.4", turn_id: "archived" } },
+    {
+      type: "event_msg",
+      timestamp: stamp(10),
+      payload: { type: "token_count", info: { last_token_usage: { input_tokens: 4000 } } },
+    },
+  ]);
   return { cli, title, log, home };
 }
 
@@ -154,6 +172,30 @@ async function check(browser, zh, compact, data) {
     path: "target/usage-detail-" + (zh ? "zh" : "en") + (compact ? "-dark" : "") + ".png",
     animations: "disabled",
   });
+  await get(".usage-expand").first().click();
+  await get(".usage-expand").nth(1).click();
+  assert.match(await get(".usage-chat").nth(1).innerText(), /含子 Agent|Includes subagents/);
+  assert.equal(await get(".usage-source").count(), 2);
+  assert.match(
+    await get(".usage-source")
+      .filter({ hasText: /子 Agent|Subagent/ })
+      .innerText(),
+    /22,328/,
+  );
+  if (!compact) {
+    await page.setViewportSize({ width: 1150, height: 1020 });
+    await get("#workspace").evaluate((el) => {
+      el.scrollTop = 0;
+    });
+  } else {
+    await get(".usage-detail").scrollIntoViewIfNeeded();
+  }
+  await page.mouse.move(0, 0);
+  await page.screenshot({
+    path: "target/usage-source-" + (zh ? "zh" : "en") + (compact ? "-dark" : "") + ".png",
+    animations: "disabled",
+  });
+  if (!compact) await page.setViewportSize({ width: 1150, height: 795 });
   await get(".usage-sort button").last().click();
   assert.match(await get(".usage-chat").first().innerText(), /local-model/);
   await get(".usage-sort button").nth(1).click();
@@ -205,11 +247,34 @@ async function check(browser, zh, compact, data) {
     assert.equal(await total(), 191520);
   } finally {
     fs.writeFileSync(log, saved);
-    fs.rmSync(
-      join(home, ".claude/projects/bookstore/00000000-0000-4000-8000-000000000099.jsonl"),
-      { force: true },
-    );
+    fs.rmSync(join(home, ".claude/projects/bookstore/00000000-0000-4000-8000-000000000099.jsonl"), {
+      force: true,
+    });
   }
+  // An archive is usage-only, even if the project catalog hasn't refreshed.
+  await get(".tool-heading .segments button").last().click();
+  await get(".breakdown button").last().click();
+  assert.equal(await get(".usage-drill").count(), 3);
+  await get(".usage-drill")
+    .filter({ hasText: /子 Agent|Subagent/ })
+    .click();
+  assert.equal(await total(), 22328);
+  assert.match(await get(".usage-open").getAttribute("aria-label"), /打开主会话|Open parent chat/);
+  await get(".usage-open").click();
+  await get("#results-back").click();
+  assert.equal(await total(), 22328);
+  await get(".usage-scope").click();
+  await page.evaluate(() => {
+    const archive = usageData.rows.find((r) => r.source === "archived");
+    state.catalog.push({ ...archive, key: archive.session, title: "stale archived title" });
+  });
+  await get(".usage-drill")
+    .filter({ hasText: /Codex 归档|Codex archive/ })
+    .click();
+  assert.equal(await total(), 4000);
+  assert.equal(await get(".usage-open").count(), 0);
+  assert.match(await get(".usage-chat").innerText(), /Codex 归档|Codex archive/);
+  assert.doesNotMatch(await get(".usage-chat").innerText(), /stale archived title/);
   // Rows from archived or unlisted sessions still contribute to the total.
   await page.evaluate(() => {
     usageFilter.focus = null;

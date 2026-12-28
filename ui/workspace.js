@@ -55,6 +55,8 @@ const toolLabels = {
     "首次切换前没有此文件，恢复时会移除它。",
     "This file was created by the first switch and will be removed.",
   ],
+  usageLogs: ["日志来源", "Log source"],
+  usageAgent: ["Agent", "Agent"],
   usageSessions: ["会话", "Chats"],
   usageTitle: ["Token 用量", "Token usage"],
   today: ["今天", "Today"],
@@ -498,9 +500,10 @@ function showUsage() {
     [
       ["session", "usageSessions"],
       ["model", "model"], ["provider","vendor"],
-      ["app", "origin"],
+      ["app", "usageAgent"],
       ["project", "project"],
       ["day", "daily"],
+      ["source", "usageLogs"],
     ],
     "by",
   );
@@ -518,7 +521,7 @@ function showUsage() {
       "th",
       "",
       t(
-        { app: "origin", project: "project",provider:"vendor", model: "model", day: "daily" }[by],
+        { app: "origin", project: "project", provider: "vendor", model: "model", day: "daily", source: "usageLogs" }[by],
       ),
     ),
     ...cols.map((k) => el("th", "", t(measureLabels[k]))),

@@ -515,6 +515,8 @@ input::placeholder {
   right: auto;
 }
 .breakdown {
+  flex-wrap: wrap;
+  max-width: 100%;
   margin: 24px 0 14px;
 }
 .table-wrap {
@@ -1685,6 +1687,7 @@ button.slot {
 }
 .usage-detail dl,
 .usage-detail dt,
+.usage-source,
 .usage-model {
   display: flex;
   align-items: center;
@@ -1711,14 +1714,17 @@ button.slot {
   font-size: 14px;
   color: var(--ink);
 }
+.usage-source,
 .usage-model {
   font-size: 13px;
   padding: 10px 0 0;
 }
+.usage-source span,
 .usage-model span {
   margin-right: auto;
   overflow-wrap: anywhere;
 }
+.usage-source strong,
 .usage-model strong {
   min-width: 90px;
   text-align: right;

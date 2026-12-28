@@ -75,3 +75,23 @@ test("ranking and scope selection use full session keys and exact dates", () => 
   assert.equal(rankSessions(matching("month", "2026-03"), "cost_usd").length, 3);
   assert.equal(rows.filter((row) => usageMatches(row, null)).length, 5);
 });
+
+test("log-source filters separate child work without inflating the parent chat count", () => {
+  const logs = [
+    { ...rows[0], source: "standard" },
+    { ...rows[1], source: "subagent" },
+    { ...rows[2], source: "archived" },
+  ];
+  const ranked = rankSessions(logs, "total");
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[1].data.total, 30);
+  assert.equal(ranked[1].data.cost_usd, 0.3);
+  assert.deepEqual([...ranked[1].sources], ["standard", "subagent"]);
+  const source = { key: "source", value: "subagent" };
+  const month = { key: "month", value: "2026-03" };
+  assert.deepEqual(
+    logs.filter((r) => usageMatches(r, [source, month])),
+    [logs[1]],
+  );
+  assert.equal(aggregate(logs, "source").get("archived").total, 40);
+});

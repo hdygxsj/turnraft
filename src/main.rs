@@ -295,7 +295,7 @@ enum Command {
     Prices,
     /// Report local daily token counters and estimated USD costs
     Usage {
-        /// Split each daily usage row by local session ID and return JSON
+        /// Split daily usage by local session ID and log source, and return JSON
         #[arg(long)]
         by_session: bool,
     },

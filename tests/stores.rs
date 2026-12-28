@@ -1723,3 +1723,63 @@ fn structured_claude_mcp_never_upgrades_a_mixed_pair_or_untyped_content() {
     assert!(plan.to_string().contains("unlinked"));
     assert!(!plan.to_string().contains("hidden-marker"));
 }
+
+#[test]
+fn copy_chain_keeps_usage_at_its_origin_and_counts_new_work_once() {
+    let f = Fixture::new();
+    Connection::open(f.dir.path().join("qoder.db"))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE chat_session_messages ADD COLUMN turn_total_tokens INTEGER DEFAULT 500",
+        )
+        .unwrap();
+    let first = f.run(&["copy", "trae:demo", "--to", "claude"]);
+    let mut source = format!("claude:{}", first["id"].as_str().unwrap());
+    let path = PathBuf::from(first["path"].as_str().unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    let mut records = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let record = records
+        .iter_mut()
+        .rev()
+        .find(|r| r["type"] == "assistant")
+        .unwrap();
+    record["message"]["model"] = json!("claude-sonnet-4-6");
+    record["message"]["usage"] = json!({"input_tokens":200,"output_tokens":10});
+    let original = records.iter().map(|v| format!("{v}\n")).collect::<String>();
+    fs::write(&path, &original).unwrap();
+    let before = f.run(&["usage", "--by-session"]);
+    assert_eq!(before["total"], 210);
+    assert_eq!(before["unreadable"], 0);
+    let mut open_id = String::new();
+    for target in ["codex", "qoder-cli", "new-qoder", "opencode", "claude"] {
+        let copy = f.run(&["copy", &source, "--to", target]);
+        let id = copy["id"].as_str().unwrap();
+        if target == "opencode" {
+            open_id = id.to_owned();
+        }
+        source = format!("{target}:{id}");
+        assert_eq!(before, f.run(&["usage", "--by-session"]), "{target}");
+    }
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    db.execute(
+        "INSERT INTO message VALUES('next',?1,1781000000000,1781000000000,?2)",
+        [
+            open_id.clone(),
+            json!({"role":"assistant","modelID":"gpt-5.4","tokens":{"input":100,"output":20}})
+                .to_string(),
+        ],
+    )
+    .unwrap();
+    let after = f.run(&["usage", "--by-session"]);
+    assert_eq!(after["total"], 330);
+    assert_eq!(after["rows"].as_array().unwrap().len(), 2);
+    assert!(after["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["session"] == format!("opencode:{open_id}") && r["total"] == 120));
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}

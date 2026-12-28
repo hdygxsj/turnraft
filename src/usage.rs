@@ -27,6 +27,29 @@ impl Tokens {
         self.other += x.other;
     }
 }
+// Extra logs contribute counters only. They are never indexed as readable
+// or copyable sessions. Prefer a regular transcript for replayed requests.
+#[derive(Clone, Copy, Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "lowercase")]
+enum LogKind {
+    Standard,
+    Subagent,
+    Archived,
+}
+
+fn claude_parent(relative: &Path) -> Option<Uuid> {
+    let folder = relative.parent()?;
+    let parent = folder.parent()?;
+    if relative.components().count() != 4 || folder.file_name()? != "subagents" {
+        return None;
+    }
+    let name = relative.file_stem()?.to_str()?.strip_prefix("agent-")?;
+    if name.is_empty() {
+        return None;
+    }
+    Uuid::parse_str(parent.file_name()?.to_str()?).ok()
+}
+
 #[derive(Serialize, Eq, PartialEq, Ord, PartialOrd)]
 struct Group {
     day: String,
@@ -36,6 +59,8 @@ struct Group {
     provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<LogKind>,
 }
 #[derive(Serialize)]
 struct Row {
@@ -95,6 +120,7 @@ fn delta(info: &Value, prev: &mut Tokens) -> Tokens {
 struct MessageUsage {
     ms: i64,
     session: String,
+    kind: LogKind,
     project: String,
     model: String,
     provider: String,
@@ -135,7 +161,7 @@ impl Logs {
     fn record(
         &mut self,
         ms: i64,
-        (app, key): (&'static str, &str),
+        (app, key, kind): (&'static str, &str, LogKind),
         project: &str,
         model: &str,
         provider: &str,
@@ -152,13 +178,14 @@ impl Logs {
                 model: model.into(),
                 provider: provider.into(),
                 session: self.by_session.then(|| key.into()),
+                source: self.by_session.then_some(kind),
             };
             let (counts, cost) = self.groups.entry(group).or_default();
             counts.add(tokens);
             cost.add(pricing::estimate(model, tokens, date));
         }
     }
-    fn file(&mut self, source: &Source) -> Result<()> {
+    fn file(&mut self, source: &Source, mut kind: LogKind) -> Result<()> {
         let app = source.app.name();
         let (file, _) = open_transcript(&source.path)?;
         let mut turn_id = String::new();
@@ -168,13 +195,29 @@ impl Logs {
         let mut prev = Tokens::default();
         let mut partial = false;
         let mut input = BufReader::new(file);
-        let mut line = String::new();
+        const MAX_LINE: usize = 32 * 1024 * 1024;
+        let mut bytes = Vec::new();
         loop {
-            line.clear();
-            if input.by_ref().take(32 * 1024 * 1024).read_line(&mut line)? == 0 {
+            bytes.clear();
+            if input
+                .by_ref()
+                .take(MAX_LINE as u64)
+                .read_until(b'\n', &mut bytes)?
+                == 0
+            {
                 break;
             }
-            ensure!(line.len() < 32 * 1024 * 1024, "Oversize event");
+            // A damaged byte or very large attachment must not hide usage
+            // recorded later. Drain the remainder without growing the buffer.
+            if bytes.len() == MAX_LINE && !bytes.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+                partial = true;
+                continue;
+            }
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                partial = true;
+                continue;
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -185,7 +228,7 @@ impl Logs {
             {
                 continue;
             }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
                 partial = true;
                 continue;
             };
@@ -193,6 +236,9 @@ impl Logs {
                 let p = &v["payload"];
                 match v["type"].as_str() {
                     Some("session_meta" | "turn_context") => {
+                        if kind == LogKind::Standard && p["source"].get("subagent").is_some() {
+                            kind = LogKind::Subagent;
+                        }
                         turn_id = p["turn_id"].as_str().unwrap_or_default().into();
                         if let Some(s) = p["cwd"].as_str() {
                             project = s.into()
@@ -210,17 +256,33 @@ impl Logs {
                             continue;
                         };
                         let t = delta(&p["info"], &mut prev);
-                        // Forked sessions can replay the same cumulative snapshots.
+                        // Without a turn ID, matching totals and timestamps in two
+                        // different sessions do not establish a replay.
+                        let turn = p["turn_id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&turn_id);
                         if t.total() > 0
                             && self.events.insert((
-                                turn_id.clone(),
+                                if turn.is_empty() {
+                                    source.key.clone()
+                                } else {
+                                    format!("turn:{turn}")
+                                },
                                 ms,
                                 prev.input,
                                 prev.output,
                                 prev.read,
                             ))
                         {
-                            self.record(ms, (app, &source.key), &project, &model, &provider, t)
+                            self.record(
+                                ms,
+                                (app, &source.key, kind),
+                                &project,
+                                &model,
+                                &provider,
+                                t,
+                            )
                         }
                     }
                     _ => (),
@@ -286,11 +348,12 @@ impl Logs {
                         model: name.into(),
                         provider: provider.into(),
                         session: source.key.clone(),
+                        kind,
                         tokens: t,
                     });
                 entry.update(&project, name, provider, t);
             } else {
-                self.record(ms, (app, &source.key), &project, name, provider, t)
+                self.record(ms, (app, &source.key, kind), &project, name, provider, t)
             }
         }
         ensure!(!partial, "Incomplete log");
@@ -372,7 +435,7 @@ impl Logs {
         ensure!(!id.trim().is_empty(), "Missing session ID");
         self.record(
             ms,
-            (app, &format!("{app}:{id}")),
+            (app, &format!("{app}:{id}"), LogKind::Standard),
             &project,
             &model,
             &provider,
@@ -403,7 +466,7 @@ impl Logs {
             for msg in requests.into_values() {
                 self.record(
                     msg.ms,
-                    (app, &msg.session),
+                    (app, &msg.session, msg.kind),
                     &msg.project,
                     &msg.model,
                     &msg.provider,
@@ -449,10 +512,48 @@ impl Library {
     pub fn usage_by_session(&self) -> Usage {
         self.collect_usage(true)
     }
+    fn usage_sources(&self) -> (Vec<(LogKind, Source)>, usize) {
+        let mut files = Vec::new();
+        let mut issues = self.visit_logs(None, |app, relative, path| {
+            if app.matches(relative) {
+                if let Some(source) = Source::from_file(app, path) {
+                    files.push((LogKind::Standard, source));
+                }
+            } else if app.name() == "claude" {
+                if let Some(id) = claude_parent(relative) {
+                    files.push((
+                        LogKind::Subagent,
+                        Source {
+                            app,
+                            key: format!("claude:{id}"),
+                            path: path.to_owned(),
+                        },
+                    ));
+                }
+            }
+        });
+        if let (Some(home), Ok(app)) = (self.homes.get("codex"), adapter("codex")) {
+            issues.visit_jsonl("codex", &home.join("archived_sessions"), 1, |_, path| {
+                if path
+                    .file_name()
+                    .is_some_and(|f| f.to_string_lossy().starts_with("rollout-"))
+                {
+                    if let Some(source) = Source::from_file(app, path) {
+                        files.push((LogKind::Archived, source));
+                    }
+                }
+            });
+        }
+        files.sort_by(|(ka, a), (kb, b)| {
+            ka.cmp(kb)
+                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        (files, issues.total())
+    }
+
     fn collect_usage(&self, by_session: bool) -> Usage {
-        let (mut files, mut unreadable) = self.sources();
-        // Stable attribution for a request replayed in multiple branches.
-        files.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.path.cmp(&b.path)));
+        let (files, mut unreadable) = self.usage_sources();
         let mut logs = Logs {
             by_session,
             ..Default::default()
@@ -471,8 +572,12 @@ impl Library {
                 }
             }
         }
-        for source in files {
-            if logs.file(&source).is_err() {
+        for (kind, source) in files {
+            let home = &self.homes[source.app.name()];
+            if scan::check_directories(&source.path, home)
+                .and_then(|_| logs.file(&source, kind))
+                .is_err()
+            {
                 unreadable += 1
             }
         }
@@ -511,8 +616,8 @@ mod tests {
             app: adapter("codex").unwrap(),
         };
         let mut logs = Logs::default();
-        logs.file(&source).unwrap();
-        logs.file(&source).unwrap();
+        logs.file(&source, LogKind::Standard).unwrap();
+        logs.file(&source, LogKind::Standard).unwrap();
         let u = logs.finish(0);
         assert_eq!(u.total, 220);
         assert_eq!(u.rows[0].tokens.input, 160);
@@ -528,11 +633,14 @@ mod tests {
         }
         let mut logs = Logs::default();
         for app in ["claude", "qoder-cli"] {
-            logs.file(&Source {
-                path: path.clone(),
-                key: "test".into(),
-                app: adapter(app).unwrap(),
-            })
+            logs.file(
+                &Source {
+                    path: path.clone(),
+                    key: "test".into(),
+                    app: adapter(app).unwrap(),
+                },
+                LogKind::Standard,
+            )
             .unwrap();
         }
         let u = logs.finish(0);

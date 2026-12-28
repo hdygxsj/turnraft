@@ -229,47 +229,33 @@ impl Library {
 
     fn discover(&self, agent: Option<&str>) -> (Vec<Source>, ScanIssues) {
         let mut sources = vec![];
+        let issues = self.visit_logs(agent, |app, relative, path| {
+            if app.matches(relative) {
+                if let Some(source) = Source::from_file(app, path) {
+                    sources.push(source)
+                }
+            }
+        });
+        (sources, issues)
+    }
+
+    fn visit_logs(
+        &self,
+        agent: Option<&str>,
+        mut visit: impl FnMut(&'static dyn Adapter, &Path, &Path),
+    ) -> ScanIssues {
         let mut issues = ScanIssues::default();
         for &app in ADAPTERS {
             if agent.is_some_and(|name| name != app.name()) {
                 continue;
             }
-            let Some(home) = self.homes.get(app.name()) else {
-                continue;
-            };
-            let root = home.join(app.root());
-            if !issues.available(app.name(), &root, true) {
-                continue;
-            }
-            for entry in WalkDir::new(&root).follow_links(false).max_depth(4) {
-                let Ok(e) = entry else {
-                    issues.record(app.name(), "inaccessible");
-                    continue;
-                };
-                let p = e.path();
-                if !e.file_type().is_file()
-                    || p.extension().is_none_or(|x| x != "jsonl")
-                    || !app.matches(p.strip_prefix(&root).unwrap())
-                {
-                    continue;
-                }
-                let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
-                    continue;
-                };
-                let Some(id) = stem
-                    .get(stem.len().saturating_sub(36)..)
-                    .and_then(|v| Uuid::parse_str(v).ok())
-                else {
-                    continue;
-                };
-                sources.push(Source {
-                    app,
-                    key: format!("{}:{id}", app.name()),
-                    path: p.to_owned(),
+            if let Some(home) = self.homes.get(app.name()) {
+                issues.visit_jsonl(app.name(), &home.join(app.root()), 4, |relative, path| {
+                    visit(app, relative, path)
                 });
             }
         }
-        (sources, issues)
+        issues
     }
 
     /// A known agent can have no local data on a fresh installation.
