@@ -24,11 +24,15 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?ix)
         -----BEGIN\x20(?:[A-Z0-9]+\x20)*PRIVATE\x20KEY-----
       | \b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{8,}
-      | (?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://[^/@:\s]+:[^/@\s]+@
+      | (?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://[^/@:\s]*:[^/@\s]+@
       | \bbearer\s+[a-z0-9_+./=-]{8,}
-      | \b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|password|passwd|token|secret|authorization|cookie|private[_-]?key)
+      | \b_*(?:[a-z0-9]+[_-])*(?:api[_-]?key|(?:secret)?access[_-]?key(?:[_-]?id)?|password|passwd|(?:access|refresh|auth|session|id|bearer|api)?token|(?:client|app|oauth|api)?secret|authorization|cookie|private[_-]?key)
         (?:\\?["'])?\s*[:=]\s*(?:\\?["'])?[a-z0-9_+/.-][^\s"'\\,;\]\}]{3,}
-      | --(?:password|token|api-key|secret)\s+["']?[a-z0-9_+/.-][^\s"']{3,}
+      | --(?:password|token|api-key|secret|access-token|auth-token|client-secret|cookie)
+        (?:\s+|=|\\?["']\s*,\s*\\?["'])(?:\\?["'])?[^\s"'$\\][^\s"']{3,}
+      | (?:--(?:proxy-)?user|(?:^|[\s"'])-u)
+        (?:\s+|=|\\?["']\s*,\s*\\?["'])(?:\\?["'])?[^:\s"'\\]*:[^$\s"'\\]{3,}
+      | (?:^|[\s"'])-b(?:\s+|=|\\?["']\s*,\s*\\?["'])(?:\\?["'])?[\w.-]+=[^$\s"'\\]{3,}
     "#).expect("credential pattern")
 });
 
@@ -75,24 +79,39 @@ fn tool_id(record: &Message) -> Option<&str> {
 static KEY_BOUNDARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----").unwrap());
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaskReason {
+    Credential,
+    PrivateKey,
+    LinkedTool,
+}
+
 impl Chat {
-    pub(crate) fn sensitive_mask(&self, extra: impl Fn(&Message) -> bool) -> Vec<bool> {
+    pub(crate) fn sensitive_mask(
+        &self,
+        extra: impl Fn(&Message) -> bool,
+    ) -> Vec<Option<MaskReason>> {
         // The UI shows at most 32 positions. Always scan the complete stream,
         // including key bodies that span records and results before their call.
         let mut depth = 0usize;
         let mut ids = HashSet::new();
         let mut mask = Vec::with_capacity(self.messages.len());
         for m in &self.messages {
-            let mut hide = depth > 0 || kind(m).is_some() || extra(m);
+            let mut hide = if depth > 0 {
+                Some(MaskReason::PrivateKey)
+            } else {
+                (kind(m).is_some() || extra(m)).then_some(MaskReason::Credential)
+            };
             for boundary in KEY_BOUNDARY.captures_iter(&m.text) {
                 if boundary[1].eq_ignore_ascii_case("BEGIN") {
                     depth += 1;
-                    hide = true;
+                    hide = Some(MaskReason::PrivateKey);
                 } else {
                     depth = depth.saturating_sub(1);
                 }
             }
-            if hide {
+            if hide.is_some() {
                 if let Some(id) = tool_id(m) {
                     ids.insert(id.to_owned());
                 }
@@ -100,7 +119,9 @@ impl Chat {
             mask.push(hide);
         }
         for (m, hide) in self.messages.iter().zip(&mut mask) {
-            *hide |= tool_id(m).is_some_and(|id| ids.contains(id));
+            if hide.is_none() && tool_id(m).is_some_and(|id| ids.contains(id)) {
+                *hide = Some(MaskReason::LinkedTool);
+            }
         }
         mask
     }
@@ -109,7 +130,7 @@ impl Chat {
         let mask = self.sensitive_mask(|_| false);
         let mut count = 0;
         for (m, hide) in self.messages.iter_mut().zip(mask) {
-            if hide && !matches!(m.detail, Some(Detail::Image { .. })) {
+            if hide.is_some() && !matches!(m.detail, Some(Detail::Image { .. })) {
                 *m = Message::plain(m.role, "[Turnraft · record withheld]".into(), m.ts);
                 count += 1;
             }
@@ -162,11 +183,17 @@ mod tests {
             "postgres://name:fake-password@example.test",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
             "cmd --token sample-value",
+            "cmd --password '!example-only'",
+            "curl -b sid=sample-value",
+            "curl --user alice:sample-value",
+            "redis://:sample-value@example.test",
+            r#"["--api-key","sample-value"]"#,
             "sk-testvalue00",
             "github_pat_examplevalue",
             "x-api-key: placeholder",
         ] {
             assert!(CREDENTIAL.is_match(s), "{s}");
+            assert_ne!(crate::desk::redact(s), s);
         }
         for s in [
             "max_tokens=12345, token_count=12000, output_tokens: 9999",
@@ -174,6 +201,10 @@ mod tests {
             "password: [REDACTED]",
             "token: \"\"",
             "tokenizer: default",
+            "python -u script.py",
+            "git push -u origin main",
+            "git checkout -b release",
+            r#"["--token","$API_KEY"]"#,
             "task-111111111111 and basic commands",
             "普通中文消息",
         ] {

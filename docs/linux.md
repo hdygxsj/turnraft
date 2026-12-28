@@ -11,7 +11,7 @@ This preview contains a native command-line executable for the architecture in t
 
 If sessions are missing, run `./turnraft list --issues-only --json`. This scans session data and prints only issue counts by agent and reason. Add `--agent codex` to scan only Codex. Project and workspace filters cannot be used with this option. A failed database counts once, while two files with the same session ID count as two skipped entries. Back up your data before investigating duplicate files. Use `./turnraft doctor` for a metadata-only check.
 
-To export, run `./turnraft export codex:UUID --format html --dry-run --json` for a summary. Replace `--dry-run --json` with `--review TOKEN --output chat.html` using the returned `token`. This creates a private file without overwriting existing files. Without either option, export prints the transcript. Default masking may miss secrets. Check the file before sharing.
+To export, run `./turnraft export codex:UUID --format html --dry-run --json` for a summary. When masking finds matches, `hidden_records` counts all withheld records. The `withheld` list gives the first 32 positions, types and reasons without excerpts. Positions start at 1 in the full session, even with `--added-only`. Replace `--dry-run --json` with `--review TOKEN --output chat.html` using the returned `token`. This creates a private file without overwriting existing files. Without either option, export prints the transcript. Default masking may miss secrets. Check the file before sharing.
 
 To preview a copy, replace `codex:UUID` with an ID from the first column of the list. Initialize the destination client first.
 

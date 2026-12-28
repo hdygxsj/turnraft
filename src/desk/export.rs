@@ -1,7 +1,7 @@
-//! Build the reviewed file entirely in Rust. Reviews expose counts, never excerpts.
+//! Build the reviewed file entirely in Rust. Reviews expose counts and positions, never excerpts.
 use super::*;
 use crate::history::OutputPart;
-use crate::privacy::possible_credential;
+use crate::privacy::{possible_credential, MaskReason};
 use tempfile::NamedTempFile;
 
 #[derive(Clone, Copy)]
@@ -15,7 +15,29 @@ pub enum ExportScope<'a> {
 }
 
 #[derive(Serialize)]
+pub struct Withheld {
+    pub record: usize,
+    pub kind: &'static str,
+    reason: MaskReason,
+}
+
+impl std::fmt::Display for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self.reason {
+            MaskReason::Credential => "possible credential",
+            MaskReason::PrivateKey => "private key block",
+            MaskReason::LinkedTool => "linked tool record",
+        };
+        write!(f, "#{} {} · {reason}", self.record, self.kind)
+    }
+}
+
+#[derive(Serialize)]
 pub struct ExportReview {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
     pub token: String,
     pub records: usize,
     pub hidden_records: usize,
@@ -99,13 +121,19 @@ fn protected_message(
     })
 }
 
-fn document(chat: &Chat, format: &str, mask: bool, start: usize) -> Result<(String, usize)> {
+fn document(
+    chat: &Chat,
+    format: &str,
+    mask: bool,
+    start: usize,
+) -> Result<(String, usize, Vec<Withheld>)> {
     let first_record = (start > 0).then_some(start + 1);
     ensure!(matches!(format, "json" | "md" | "html"), "Invalid format");
     if !mask {
         return Ok((
             render(chat, &chat.messages[start..], format, &[], first_record)?,
             0,
+            Vec::new(),
         ));
     }
     let home = dirs::home_dir();
@@ -123,13 +151,25 @@ fn document(chat: &Chat, format: &str, mask: bool, start: usize) -> Result<(Stri
     // may share its ID with a later result. Compute the full mask first.
     let flags = chat.sensitive_mask(additional_match);
     let flags = &flags[start..];
-    let count = flags.iter().filter(|f| **f).count();
+    let count = flags.iter().flatten().count();
+    let withheld = flags
+        .iter()
+        .enumerate()
+        .filter_map(|(i, reason)| {
+            reason.map(|reason| Withheld {
+                record: start + i + 1,
+                kind: record_type(&chat.messages[start + i]),
+                reason,
+            })
+        })
+        .take(32)
+        .collect();
     let labels = chat
         .messages
         .iter()
         .skip(start)
         .zip(flags)
-        .map(|(m, &hide)| hide.then(|| record_type(m)))
+        .map(|(m, &hide)| hide.is_some().then(|| record_type(m)))
         .collect::<Vec<_>>();
     let safe = Chat {
         project,
@@ -139,12 +179,13 @@ fn document(chat: &Chat, format: &str, mask: bool, start: usize) -> Result<(Stri
             .iter()
             .skip(start)
             .zip(flags)
-            .map(|(m, &hide)| protected_message(m, hide, &protect))
+            .map(|(m, &hide)| protected_message(m, hide.is_some(), &protect))
             .collect::<Result<_>>()?,
     };
     Ok((
         render(&safe, &safe.messages, format, &labels, first_record)?,
         count,
+        withheld,
     ))
 }
 
@@ -174,7 +215,7 @@ impl Library {
                 (chat, version, saved.records)
             }
         };
-        let (mut content, hidden_records) = document(&chat, format, mask, start)?;
+        let (mut content, hidden_records, withheld) = document(&chat, format, mask, start)?;
         content.push('\n');
         let mut digest = Sha256::new();
         let first_record = (start > 0).then_some(start + 1);
@@ -193,6 +234,8 @@ impl Library {
                 first_record,
                 records: chat.messages.len() - start,
                 hidden_records,
+                withheld,
+                source_version: (hidden_records > 0).then_some(version),
                 images: chat.messages[start..]
                     .iter()
                     .map(Message::image_count)

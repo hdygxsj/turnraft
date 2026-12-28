@@ -154,6 +154,8 @@ Close the destination client and back up its database before experimental writes
 
 Right-click a session and choose **Export chat**. [Check the counts and size](docs/export-review-en.png), then save a new Markdown, JSON or [offline HTML file](docs/export-file-en.png). The default replaces entire records matching credential patterns, paired tool calls and results, and multiline private keys with `[REDACTED]`. Home paths are shortened to `~`. All formats omit embedded image bytes. Review files for missed secrets before sharing.
 
+Expand [Why records are hidden](docs/export-withheld-en.png) to see the first 32 affected records by number, type and reason. **View original** closes the dialog and opens the unmasked record in the local reader. If the session has changed, review it again. The CLI includes the same positions in `withheld` for masked exports with matches. Record numbers start at 1 in the full chat, even with `--added-only`. The 32-item display limit does not limit masking.
+
 ```sh
 turnraft export codex:UUID --format html --dry-run --json
 turnraft export codex:UUID --format html --review TOKEN --output chat.html

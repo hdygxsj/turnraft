@@ -189,6 +189,14 @@ async function check(browser, en) {
   await panel.locator(".primary").click();
   await dialog.locator(".export-counts strong").first().waitFor();
   assert.equal(await dialog.locator(".export-counts strong").first().innerText(), "93");
+  await dialog.locator(".export-withheld summary").click();
+  assert.doesNotMatch(await dialog.textContent(), /fake-key-only|original-only/);
+  await dialog.locator(".export-withheld button").last().click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.match(await stream.locator(".hit").innerText(), /fake-key-only/);
+  assert.doesNotMatch(await stream.innerText(), /original-only/);
+  await panel.locator(".primary").click();
+  await dialog.locator(".export-counts strong").first().waitFor();
   append("user", "Late message");
   fs.writeFileSync(dest.path, data);
   await save.click();

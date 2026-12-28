@@ -22,13 +22,16 @@ pub fn project(path: &Path) -> Result<()> {
 }
 
 mod export;
-pub use export::{export, ExportReview, ExportScope};
+pub use export::{export, ExportReview, ExportScope, Withheld};
 
 static KEYS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:[a-z0-9_-]*(?:api[_-]?key|password|passwd|token|secret|authorization|cookie|private_key)[a-z0-9_-]*["']?\s*[:=]\s*|bearer\s+)[^\r\n]*|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{8,}|-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----|https?://[^/\s]+:[^/\s]+@"#).unwrap()
 });
 pub fn redact(input: &str) -> String {
     let masked = KEYS.replace_all(input, "[REDACTED]");
+    if crate::privacy::possible_credential(&masked) {
+        return "[REDACTED]".into();
+    }
     if let Some(home) = dirs::home_dir() {
         masked.replace(home.to_string_lossy().as_ref(), "~")
     } else {

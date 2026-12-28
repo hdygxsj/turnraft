@@ -499,12 +499,12 @@ function renderReader(row, p, jump = -1) {
   button.onclick = () => review(row, p);
   $("choices").append(button);
 }
-async function select(row) {
+async function select(row, verified = null) {
   if (state.busy) return;
   for (const b of document.querySelectorAll(".session-row"))
     b.setAttribute("aria-current", String(b.dataset.key === row.key));
   // A local title or pin edit should not reset the reader's scroll or open details.
-  if (state.plan?.key === row.key && !$("reader").hidden) {
+  if (!verified && state.plan?.key === row.key && !$("reader").hidden) {
     $("title").textContent = row.title || t("untitled");
     $("title").title = row.title;
     return;
@@ -514,10 +514,10 @@ async function select(row) {
   state.plan = null;
   notice(t("reading"));
   try {
-    const p = await invoke("preview", { key: row.key });
+    const p = verified?.plan ?? await invoke("preview", { key: row.key });
     if (state.epoch !== n) return;
     state.plan = p;
-    renderReader(row, p);
+    renderReader(row, p, verified?.index ?? -1);
   } catch (e) {
     if (n === state.epoch) scanError(e);
   }

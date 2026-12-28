@@ -344,7 +344,7 @@ function sheet(title) {
   d.showModal();
   return { d, body, actions, close, error, run, bar };
 }
-function exportDialog(r, added = null) {
+function exportDialog(r, added = null, showAdded = null) {
   const scope = added ? { addedVersion: added.version } : {};
   const x = sheet(added ? txt("导出新增记录", "Export additions") : t("exportChat"));
   x.d.classList.add("export-review");
@@ -417,6 +417,76 @@ function exportDialog(r, added = null) {
     line.append(el("span", "", label), el("strong", "", value));
     summary.append(line);
   }
+  async function showOriginal(expected, record) {
+    if (!expected?.masked || expected !== review || !x.d.open) return;
+    const index = record - (expected.first_record ?? 1);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= expected.records) return;
+    if (added) {
+      // Only the verified suffix is available in the parent reader.
+      let latest;
+      try {
+        latest = await invoke("review_export", {
+          key: r.key, format: expected.format, mask: true, ...scope,
+        });
+      } catch {
+        return invalidate();
+      }
+      if (!x.d.open || review !== expected) return;
+      if (latest?.token !== expected.token) return invalidate();
+      x.close();
+      showAdded(index);
+      return;
+    }
+    let plan;
+    try {
+      plan = await invoke("preview", { key: r.key });
+    } catch {
+      if (x.d.open && review === expected) await refresh();
+      return;
+    }
+    if (!x.d.open || review !== expected) return;
+    if (!expected.source_version || plan?.key !== r.key ||
+        plan.version !== expected.source_version || !plan.chat?.messages?.[index]) {
+      await refresh();
+      if (review) x.error.textContent = txt(
+        "会话已变化，请重新核对后再查看原文。",
+        "The chat changed. Check the updated review before opening the original.",
+      );
+      return;
+    }
+    x.close();
+    await openSession(r, { plan, index });
+    $("stream").focus({ preventScroll: true });
+  }
+  function explain(expected) {
+    if (!expected.masked || !expected.withheld?.length) return;
+    const reasons = {
+      credential: txt("疑似凭据", "Possible credential"),
+      private_key: txt("私钥区段", "Private key block"),
+      linked_tool: txt("关联工具记录", "Linked tool record"),
+    };
+    const kinds = {
+      User: "用户", Assistant: "助手", "Tool call": "工具调用", "Tool result": "工具结果",
+      "Tool error": "工具错误", Summary: "摘要", Attachment: "附件", "Image metadata": "图片信息",
+    };
+    const details = el("details", "export-withheld");
+    details.append(el("summary", "", txt("查看隐藏原因", "Why records are hidden")));
+    for (const { record, reason, kind } of expected.withheld) {
+      const item = el("div");
+      const label = "#" + record + " · " + txt(kinds[kind] ?? kind, kind);
+      const info = el("span", "", label);
+      info.append(el("small", "", reasons[reason]));
+      const jump = button(txt("查看原文", "View original"), () => x.run(() => showOriginal(expected, record)));
+      jump.setAttribute("aria-label", jump.textContent + " · " + label);
+      item.append(info, jump);
+      details.append(item);
+    }
+    const extra = expected.hidden_records - expected.withheld.length;
+    if (extra > 0) details.append(el("small", "", txt(
+      "另有 " + extra + " 条记录也会被隐藏", extra + " more records will also be hidden",
+    )));
+    summary.append(details);
+  }
   async function refresh() {
     const current = task = Symbol();
     const mask = masked.checked;
@@ -445,6 +515,7 @@ function exportDialog(r, added = null) {
       if (mask) stat(txt("替换为占位符", "Records withheld"), review.hidden_records);
       if (review.images) stat(txt("图片（仅保留描述）", "Images (metadata only)"), review.images);
       stat(txt("文件大小", "File size"), backupSize(review.bytes));
+      explain(review);
       sync();
     } catch (error) {
       if (!x.d.open || current !== task) return;

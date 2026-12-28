@@ -36,7 +36,7 @@ async function check(browser, en) {
       type: "function_call",
       call_id: "check",
       name: "Run",
-      arguments: '{"command":"API_KEY=test-marker"}',
+      arguments: JSON.stringify({args: ["deploy", "--token", "test-marker"]}),
     },
     { type: "function_call_output", call_id: "check", output: "linked-marker" },
     message(
@@ -115,11 +115,14 @@ async function check(browser, en) {
     window.__TAURI__ = { core: { invoke: window.bridge } };
   });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
-  await page.locator(".session-row").first().click({ button: "right" });
-  await page
-    .locator("#item-menu button")
-    .filter({ hasText: en ? "Export chat" : "导出会话" })
-    .click();
+  const open = async () => {
+    await page.locator(".session-row").first().click({ button: "right" });
+    await page
+      .locator("#item-menu button")
+      .filter({ hasText: en ? "Export chat" : "导出会话" })
+      .click();
+  };
+  await open();
   const d = page.locator(".export-review[open]");
   const mask = d.locator(".desk-check input").first();
   const consent = d.locator(".export-consent input");
@@ -136,7 +139,42 @@ async function check(browser, en) {
     /test-marker|linked-marker|checkout tests|检查订单测试/,
   );
   assert.equal(await d.locator("select").count(), 0);
+  const expand = d.locator(".export-withheld summary");
+  const links = d.locator(".export-withheld button");
+  await expand.click();
+  assert.equal(await links.count(), 2);
+  assert.doesNotMatch(await d.textContent(), /test-marker|linked-marker/);
+  assert.match(await d.innerText(), en ? /Linked tool record/ : /关联工具记录/);
+  records[2].output = "changed-marker";
+  write();
+  await links.last().click();
+  await d.locator(".desk-error:not(:empty)").waitFor();
+  assert(!fs.existsSync(path));
+  assert.equal(await page.locator("#stream .hit").count(), 0);
+  assert.doesNotMatch(await d.textContent(), /changed-marker/);
+  fs.renameSync(source, source + ".gone");
+  await expand.click();
+  await links.first().click();
+  assert(await save.isDisabled());
+  assert.equal(await links.count(), 0);
+  assert.equal(await page.locator("#stream .hit").count(), 0);
+  records[2].output = "linked-marker";
+  write();
+  await page.keyboard.press("Escape");
+  await open();
+  await expand.click();
+  await links.last().click();
+  await d.waitFor({ state: "detached" });
+  const hit = page.locator("#stream .activity-record.hit");
+  await hit.waitFor();
+  assert.match(await hit.innerText(), /linked-marker/);
+  assert(await page.locator("#stream").evaluate(n => n === document.activeElement));
+  assert(!fs.existsSync(path));
+  await page.reload();
+  await open();
+  await ready();
   await mask.uncheck();
+  assert.equal(await links.count(), 0);
   assert(await save.isDisabled());
   await picker.click();
   await page.getByRole("option", { name: "HTML", exact: true }).click();
@@ -171,6 +209,10 @@ async function check(browser, en) {
       });
   };
   await shot("review");
+  await expand.click();
+  await page.mouse.move(0, 0);
+  assert(await d.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  await shot("withheld");
   await save.click();
   await d.waitFor({ state: "detached" });
   const html = fs.readFileSync(path, "utf8");

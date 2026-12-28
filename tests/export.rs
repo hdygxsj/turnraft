@@ -319,6 +319,14 @@ fn additions_only_read_verified_records_and_mask_across_the_boundary() {
         );
         assert_eq!(review["records"], 7);
         assert_eq!(review["hidden_records"], 3);
+        assert_eq!(
+            review["withheld"],
+            json!([
+                {"record":11,"kind":"Assistant","reason":"private_key"},
+                {"record":12,"kind":"Assistant","reason":"private_key"},
+                {"record":14,"kind":"Tool result","reason":"linked_tool"}
+            ])
+        );
         assert_eq!(review["images"], 1);
         assert_eq!(review["bytes"], body.len());
         assert_eq!(review["first_record"], first);
@@ -371,4 +379,155 @@ fn additions_review_binds_range_and_refuses_edits_even_at_identical_counts() {
     assert!(body.contains("Next request") && !body.contains("fake-body-marker"));
     assert!(!write(true, &review));
     assert_eq!(fs::read_to_string(output).unwrap(), body);
+}
+
+#[test]
+fn argument_lists_database_urls_and_auth_fields_are_masked_in_exports_and_copies() {
+    let s = Sample::new();
+    fs::create_dir(s.home.join(".claude")).unwrap();
+    let mut input = fs::read_to_string(&s.source)
+        .unwrap()
+        .lines()
+        .take(2)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let cases = [
+        json!({"args":["deploy","--token","fictional-marker"]}),
+        json!({"command":r#"["--password", "fictional-marker"]"#}),
+        json!({"clientSecret":"fictional-marker"}),
+        json!({"args":["--password","!fictional-marker"]}),
+        json!({"command":"curl -b sid=fictional-marker https://example.test"}),
+        json!({"refreshToken":"fictional-marker"}),
+        json!({"config":"//example.test/:_authToken=fictional-marker"}),
+        json!({"url":"postgres://:fictional-marker@example.test"}),
+        json!({"command":"curl -u 'alice:fictional-marker' https://example.test"}),
+        json!({"command":"curl --cookie 'sid=fictional-marker' https://example.test"}),
+        json!({"command":"curl -H 'X-API-Key: fictional-marker' https://example.test"}),
+    ];
+    let n = cases.len();
+    for (index, args) in cases.into_iter().enumerate() {
+        let id = format!("pair-{index}");
+        for payload in [
+            json!({"type":"function_call","call_id":id,"name":"Deploy","arguments":args.to_string()}),
+            json!({"type":"function_call_output","call_id":id,"output":"linked-marker"}),
+        ] {
+            input.push(json!({"type":"response_item","payload":payload}).to_string());
+        }
+    }
+    let body = input.join("\n");
+    fs::write(&s.source, &body).unwrap();
+    for format in ["md", "json", "html"] {
+        let report = s.review(format);
+        assert_eq!(report["hidden_records"], 2 * n);
+        assert_eq!(report["withheld"].as_array().unwrap().len(), 2 * n);
+        assert!(!report.to_string().contains("fictional-marker"));
+        assert!(!report.to_string().contains("pair-"));
+        let name = format!("safe.{format}");
+        let saved = s
+            .cli(format)
+            .args([
+                "--review",
+                report["token"].as_str().unwrap(),
+                "--output",
+                &name,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(saved.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved.stdout).unwrap(),
+            report
+        );
+        let safe = fs::read_to_string(s.home.join(name)).unwrap();
+        assert!(safe.contains("visible"));
+        assert_eq!(report["bytes"], safe.len());
+        for marker in ["fictional-marker", "linked-marker", "pair-", "Deploy"] {
+            assert!(!safe.contains(marker), "{format} exposed {marker}");
+        }
+        let raw = s.cli(format).arg("--unmasked").output().unwrap();
+        assert!(String::from_utf8(raw.stdout)
+            .unwrap()
+            .contains("fictional-marker"));
+    }
+    let review = run_json(
+        &s,
+        &[
+            "copy",
+            KEY,
+            "--to",
+            "claude",
+            "--dry-run",
+            "--hide-sensitive",
+        ],
+    );
+    assert_eq!(review["privacy"]["records"], n);
+    assert_eq!(review["review"]["preservation"]["hidden_records"], 2 * n);
+    assert!(!review.to_string().contains("fictional-marker"));
+    let skipped = run_json(&s, &["copy", KEY, "--to", "claude", "--skip-sensitive"]);
+    assert_eq!(skipped["reason"], "sensitive");
+    let copy = run_json(
+        &s,
+        &[
+            "copy",
+            KEY,
+            "--to",
+            "claude",
+            "--hide-sensitive",
+            "--review",
+            review["review"]["token"].as_str().unwrap(),
+        ],
+    );
+    let preview = run_json(
+        &s,
+        &[
+            "preview",
+            &format!("claude:{}", copy["id"].as_str().unwrap()),
+        ],
+    );
+    assert!(preview.to_string().contains("visible"));
+    for marker in ["fictional-marker", "linked-marker", "pair-", "Deploy"] {
+        assert!(!preview.to_string().contains(marker));
+    }
+    assert_eq!(fs::read_to_string(s.source).unwrap(), body);
+}
+
+#[test]
+fn export_review_bounds_locations_but_masks_all_and_omits_links_for_raw_mode() {
+    let sample = Sample::new();
+    let mut text = fs::read_to_string(&sample.source).unwrap();
+    for i in 0..45 {
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":format!("password=unique-marker-{i}")}});
+        text.push_str(&format!("\n{row}"));
+    }
+    fs::write(&sample.source, text).unwrap();
+    let review = sample.review("md");
+    assert_eq!(review["hidden_records"], 50);
+    assert_eq!(review["withheld"].as_array().unwrap().len(), 32);
+    assert_eq!(
+        review["withheld"][0],
+        json!({"record":2,"kind":"User","reason":"private_key"})
+    );
+    assert_eq!(
+        review["withheld"][3],
+        json!({"record":5,"kind":"Tool call","reason":"credential"})
+    );
+    assert_eq!(
+        review["withheld"][4],
+        json!({"record":6,"kind":"Tool result","reason":"linked_tool"})
+    );
+    assert!(!review.to_string().contains("unique-marker"));
+    let text = command(&sample, &["export", KEY, "--dry-run"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("#6 Tool result · linked tool record"));
+    assert!(text.contains("and 18 more"));
+    assert!(!text.contains("unique-marker"));
+    let raw = run_json(&sample, &["export", KEY, "--dry-run", "--unmasked"]);
+    assert_eq!(raw["hidden_records"], 0);
+    assert!(raw.get("withheld").is_none());
+    let body = String::from_utf8(sample.cli("md").output().unwrap().stdout).unwrap();
+    assert_eq!(body.matches("[REDACTED]").count(), 50);
+    assert!(!body.contains("unique-marker"));
 }

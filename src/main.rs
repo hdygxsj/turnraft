@@ -499,6 +499,15 @@ fn main() -> Result<()> {
                             "Unmasked export. May contain secrets."
                         }
                     );
+                    for item in &report.withheld {
+                        println!("  {item}");
+                    }
+                    if report.hidden_records > report.withheld.len() {
+                        println!(
+                            "  … and {} more",
+                            report.hidden_records - report.withheld.len()
+                        );
+                    }
                     println!("Review token: {}", report.token);
                 }
             } else if let Some(path) = output {

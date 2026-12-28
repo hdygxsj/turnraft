@@ -96,7 +96,12 @@ async function showCopyAdditions(row) {
     }
   };
   panel.bar.append(
-    button(txt("导出新增记录", "Export additions"), () => exportDialog(row, added), true),
+    button(txt("导出新增记录", "Export additions"), () => exportDialog(row, added, (index) => {
+      query.value = "";
+      reset();
+      renderHit(index);
+      stream.focus({ preventScroll: true });
+    }), true),
   );
   stream.focus({ preventScroll: true });
 }

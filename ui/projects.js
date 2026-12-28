@@ -57,7 +57,7 @@ function initProjects() {
   };
 }
 let lastPreview = null;
-function openSession(row) {
+function openSession(row, verified = null) {
   batchMode = false;
   lastPreview = row.key;
   activeProject = row.project;
@@ -65,7 +65,7 @@ function openSession(row) {
   $("back-project").hidden = !row.project;
   for (const b of document.querySelectorAll(".project-row"))
     b.classList.toggle("active-folder", b.dataset.path === activeProject);
-  return select(row);
+  return select(row, verified);
 }
 function openBatch(path) {
   if (state.busy || !path) return;

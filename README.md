@@ -89,7 +89,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 ## 更多功能
 
-- [导出会话](docs/guide.md#导出会话)。保存为 Markdown、JSON 或[离线 HTML](docs/export-file.png)。默认隐藏敏感记录和关联工具，保存前可核对隐藏数量与文件大小。
+- [导出会话](docs/guide.md#导出会话)。保存为 Markdown、JSON 或[离线 HTML](docs/export-file.png)。默认隐藏敏感记录和关联工具。保存前可[查看隐藏原因](docs/export-withheld.png)，并跳到原文核对。
 - [搜索会话和工具记录](docs/guide.md#搜索继续和导出)，按 Agent、项目和记录类型筛选，点击命中即可跳转到原文。
 - [管理技能](docs/guide.md#管理技能)、[打包插件](docs/guide.md#把技能打包为插件)、[同步项目环境](docs/guide.md#复制项目环境)。
 - [查看 Skill 与 MCP 命中记录](docs/guide.md#skill-与-mcp-热力图)、[统计 Token 与估算费用](docs/guide.md#token-用量)。
