@@ -139,6 +139,7 @@ node scripts/check_team_destination.cjs target/release/turnraft
 node scripts/check_claude_member.cjs target/release/turnraft
 node scripts/check_opencode_member.cjs target/release/turnraft
 node scripts/check_single.cjs target/release/turnraft
+node scripts/check_single_pending.cjs target/release/turnraft
 node scripts/check_privacy.cjs target/release/turnraft
 node scripts/check_tool_review.cjs target/release/turnraft
 node scripts/check_additions.cjs target/release/turnraft

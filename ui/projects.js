@@ -345,10 +345,13 @@ async function reviewProject(retry = null) {
       ));
       return;
     }
-    if (!retry) {
-      const { groups, incomplete } = await pendingCopies.read(project, keys);
-      retry = { ...pendingFilters(groups), incomplete };
+    if (!retry?.current) {
+      const { groups, incomplete, current } = await pendingCopies.read(project, keys);
+      // The result sheet may be the only surviving record after a failed save.
+      if (retry) groups.set(null, retry);
+      retry = { ...pendingFilters(groups), incomplete, current };
     }
+    if (!retry.current()) return projectError(pendingChanged());
   } catch (e) {
     projectError(e);
     return;
@@ -628,6 +631,7 @@ async function reviewProject(retry = null) {
     }
   }
   destinationPicker(targets, needsOpenCodeProject, choose, async (to) => {
+    if (!retry.current()) return projectError(pendingChanged());
     const ready = eligible(to);
     const items = ready.map((p) => ({
       key: p.key,
@@ -665,7 +669,7 @@ async function reviewProject(retry = null) {
         hiding,
       });
       // A storage failure must never replace the native result report.
-      const saved = await pendingCopies.record(project, to, results, images).catch(() => false);
+      const saved = await pendingCopies.record(project, to, results, images, retry.current).catch(() => false);
       refreshPendingList();
       const dropped = plans.length - successful.length - retryKeys.size;
       batchFilters.reviewKeys(retryKeys);

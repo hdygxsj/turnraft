@@ -110,6 +110,8 @@ For a single project, choose [Review](docs/batch-pending-en.png) in its batch vi
 
 Image exclusions carry over for unchanged sources. A new batch that includes the same sessions combines exclusions across pending destinations. Changed or flagged sessions require individual selection. Turnraft saves pending entries locally once it receives the results. A forced exit before the report may leave no record of unfinished work. Nothing resumes automatically.
 
+To [retry one chat](docs/single-pending-en.png), right-click it and choose **Copy to…**. Turnraft combines image exclusions across pending destinations and keeps the choice to withhold sensitive records. If versions differ or settings are unreadable, check the chat and select images to exclude again. A successful copy clears only that chat’s entry for the chosen destination.
+
 With `copy-project`, add `--progress` to print counts to stderr. The `checked` count covers all selected sources, including skipped chats. The `processed` count covers only the write queue. Progress also works with `--dry-run --json` and leaves the review token unchanged. On macOS and Linux, Ctrl+C during preview exits with a nonzero status and discards the partial plan. During writing, Ctrl+C stops at a session boundary. If any sessions remain unstarted, the command exits with a nonzero status. With `--json`, stdout includes those source IDs in `not_started` and the completed attempts in `results`. Review the remaining IDs with `--only` and `--dry-run` before retrying.
 
 ### Leave images out of a copy

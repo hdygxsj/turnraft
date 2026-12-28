@@ -577,7 +577,23 @@ async function scan(preferred, copy) {
     if (n === state.scan) $("reload").disabled = false;
   }
 }
-function review(row, plan) {
+async function review(row, plan) {
+  const epoch = state.epoch;
+  const project = plan.chat.project || row.project;
+  let pending;
+  try {
+    if (project) pending = await pendingCopies.read(project, [row.key]);
+  } catch {
+    pending = { groups: new Map(), incomplete: true };
+  }
+  if (epoch !== state.epoch || state.plan !== plan || state.busy || toolPage ||
+      batchMode || document.querySelector("dialog[open]")) return;
+  const { images, hiding } = pendingFilters(pending?.groups || new Map());
+  const prior = images.get(row.key);
+  const changed = !!pending?.incomplete || (!!prior && prior.version !== plan.version);
+  const edits = imageEdits(choose);
+  if (prior && prior.version === plan.version)
+    for (const number of prior.numbers) edits.toggle(row.key, number);
   $("project-scan-issues").hidden = true;
   $("description").removeAttribute("title");
   $("excluded").hidden = true;
@@ -589,8 +605,7 @@ function review(row, plan) {
     ? `从 ${names[row.app]} 复制 ${count} 条消息，保留原会话。`
     : `Copy ${count} ${count === 1 ? "message" : "messages"} from ${names[row.app]}. The original stays intact.`;
   const detail = skips(plan);
-  const check = singleCopyReview(row, plan, choose);
-  const edits = imageEdits(choose);
+  const check = singleCopyReview(row, plan, choose, { hiding, changed, pending });
   function choose(to) {
     const hiding = check.hiding();
     const excluded = hiding ? [] : edits.numbers(row.key);
@@ -605,7 +620,7 @@ function review(row, plan) {
       if (to) addToolReview($("losses"), [preview], to);
       if (to && !hiding) addImageReview($("losses"), [plan], to, {edits});
     }
-    if (hiding || excluded.length) {
+    if (to && (hiding || excluded.length)) {
       $("losses").hidden = false;
       $("losses").textContent = txt("正在核对…", "Checking…");
     } else summary();
@@ -617,6 +632,7 @@ function review(row, plan) {
     choose,
     async (target) => {
       if (!check.token()) return;
+      if (pending?.current && !pending.current()) return projectError(pendingChanged());
       state.busy = true;
       $("actions").inert = true;
       document.querySelector("aside").inert = true;
@@ -636,6 +652,16 @@ function review(row, plan) {
           zh ? "已复制到 " + app : "Copied to " + app,
         );
         $("result").textContent = basename(r.project) + " · " + messageCount(r.count);
+        if (pending?.groups.get(target)?.images.has(row.key)) {
+          const saved = await pendingCopies.record(
+            project, target, [{ key: row.key, receipt: r }], new Map(), pending.current,
+          ).catch(() => false);
+          refreshPendingList();
+          if (!saved) $("result").append(el("br"), txt(
+            "副本已创建，请核对待处理记录。",
+            "Copy created. Check the pending list.",
+          ));
+        }
         if (r.preservation?.hidden_records)
           $("result").append(el("br"), transferSummary([{ preservation: { [r.app]: r.preservation } }], r.app));
         if (r.app === "opencode") $("result").append(el("br"), t("chooseModel"));

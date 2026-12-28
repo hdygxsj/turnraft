@@ -193,6 +193,12 @@ async function check(browser, en) {
   await page.click(".desk-sheet:not(.pending-overview)[open] .primary");
   await damaged.waitFor({ state: "detached" });
   assert.equal(await page.evaluate((k) => localStorage.getItem(k), storageKey(b)), null);
+  await folder(c).locator(".review-active").click();
+  await page.waitForSelector("#write:enabled");
+  await page.evaluate((k) => localStorage.removeItem(k), storageKey(c));
+  await page.click("#write");
+  await page.waitForSelector("#error[open]");
+  assert.match(await page.innerText("#error-text"), /待处理记录已变化|Pending copies changed/);
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
   await page.close();

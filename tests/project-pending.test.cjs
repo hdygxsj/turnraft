@@ -150,3 +150,45 @@ test("a failed clear leaves the original pending choices visible", async () => {
   assert.equal(await store.forget(project, "claude"), false);
   assert.equal((await store.read(project, keys)).groups.get("claude").total, 2);
 });
+
+test("a stale review cannot remove later outcomes on completion or clear", async () => {
+  const data = storage();
+  const store = pendingStore();
+  const initial = await store.read(project, keys);
+  await stop(store);
+  assert.equal(initial.current(), false);
+  const review = await store.read(project, keys);
+  assert.equal(review.current(), true);
+  await stop(pendingStore(), "claude", [3]);
+  assert.equal(review.current(), false);
+  const latest = [...data];
+  assert.equal(await store.record(project, "claude", [{ key: keys[0], receipt: {} }],
+    new Map(), review.current), false);
+  assert.equal(await store.forget(project, "claude", review.current), false);
+  assert.deepEqual([...data], latest);
+});
+
+test("volatile outcomes invalidate old reviews even if nothing reached storage", async () => {
+  const disk = storage();
+  const store = pendingStore();
+  await stop(store);
+  const first = await store.read(project, keys);
+  const snapshot = store.inventory()[0];
+  const save = localStorage.setItem;
+  localStorage.setItem = () => { throw Error("full"); };
+  await stop(store, "claude", [3]);
+  assert.equal(first.current(), false);
+  assert.equal(store.discardStored(snapshot, "claude"), false);
+  const second = await store.read(project, keys);
+  assert.equal(second.current(), true);
+  await stop(store, "claude", [4]);
+  assert.equal(second.current(), false);
+  localStorage.setItem = save;
+  await stop(pendingStore(), "claude", [5]);
+  const latest = [...disk];
+  const conflict = await store.read(project, keys);
+  assert.equal(conflict.incomplete, true);
+  assert.equal(conflict.current(), true);
+  assert.equal(await stop(store), false);
+  assert.deepEqual([...disk], latest);
+});

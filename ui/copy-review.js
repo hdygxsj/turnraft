@@ -251,12 +251,12 @@ function copyGainText(gain) {
     parts.join(txt("、", " and "));
 }
 
-function singleCopyReview(row, plan, refresh) {
+function singleCopyReview(row, plan, refresh, { hiding: savedHiding, changed, pending }) {
   const modal = $("confirm"),
     records = $("copy-records"),
     write = $("write");
   let token = null;
-  let hiding = false;
+  let hiding = !!(savedHiding && plan.privacy?.records);
   function related(to, item, origin) {
     const label = origin
       ? txt("原会话", "Original")
@@ -349,7 +349,20 @@ function singleCopyReview(row, plan, refresh) {
     write.textContent = t("write");
     const repeat = !!(review.previous || review.original);
     const sensitive = !!plan.privacy?.records;
-    if (!repeat && !sensitive) {
+    if (changed) {
+      records.append(el("div", "pending-warning problem", pending.incomplete
+        ? txt("无法完整读取待处理记录，请重新核对内容和图片。",
+              "Pending choices could not be fully read. Check the chat and images again.")
+        : txt("会话版本已变化，之前排除的图片需要重新选择。",
+              "Chat versions differ. Select any images to exclude again.")));
+    } else if (pending?.groups.get(to)?.images.has(row.key)) {
+      records.append(el("div", "pending-resolution", txt(
+        "复制成功后，将从待处理列表中移除这条 " + names[to] + " 记录。",
+        "Copying will clear this pending entry for " + names[to] + ".",
+      )));
+    }
+    records.hidden = !records.childElementCount;
+    if (!repeat && !sensitive && !changed) {
       write.disabled = false;
       return;
     }
@@ -366,8 +379,10 @@ function singleCopyReview(row, plan, refresh) {
       records.querySelector(".hide-sensitive input").focus({ preventScroll: true });
       if (!repeat) {
         write.textContent = txt("复制处理后的会话", "Copy filtered chat");
-        write.disabled = false;
-        return;
+        if (!changed) {
+          write.disabled = false;
+          return;
+        }
       }
     }
     const label = sensitive && !hiding
@@ -380,6 +395,7 @@ function singleCopyReview(row, plan, refresh) {
             "按原文复制，保留疑似凭据",
             "Copy the original text including possible credentials",
           )
+      : !repeat ? txt("我已重新核对内容和图片", "I checked the current chat and images")
       : txt(
           "保留已有会话，另建一份副本",
           "Keep existing chats and create a separate copy",

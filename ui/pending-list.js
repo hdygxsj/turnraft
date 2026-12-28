@@ -68,7 +68,8 @@ async function showPendingList() {
   };
   async function reviewScope(project, to, group, keys, archived) {
     // A second window or scan can change a list while it is open.
-    const latest = (await pendingCopies.read(project, keys)).groups.get(to);
+    const { groups, current, incomplete } = await pendingCopies.read(project, keys);
+    const latest = groups.get(to);
     if (!x.d.open) return;
     if (
       stale() ||
@@ -91,7 +92,7 @@ async function showPendingList() {
     batchMode = true;
     renderList(null);
     batchFilters.reviewKeys(keys);
-    await reviewProject({ ...latest, to });
+    await reviewProject({ ...latest, to, current, incomplete });
   }
   async function draw() {
     const lists = pendingCopies.inventory();
@@ -128,7 +129,7 @@ async function showPendingList() {
         const clear = action(txt("清除", "Clear"), "clear-pending", () => {
           confirmPendingClear(title, to, total, async () => {
             const saved = data.volatile
-              ? await pendingCopies.forget(project, to)
+              ? await pendingCopies.forget(project, to, data.current)
               : pendingCopies.discardStored(data, to);
             if (saved && x.d.open) await draw();
             return saved;

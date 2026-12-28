@@ -36,16 +36,47 @@ function pendingStore() {
 
   async function open(project) {
     const fallback = memory.get(project);
-    if (fallback) return fallback;
-    let storageKey;
+    if (fallback) {
+      // If another window edited the disk copy, neither list can safely
+      // replace the other. Keep local choices and require manual inspection.
+      if (fallback.storageKey) {
+        let raw;
+        try {
+          raw = localStorage.getItem(fallback.storageKey);
+        } catch {
+          /* A blocked read is also a change from a previously readable list. */
+        }
+        if (raw !== fallback.raw) {
+          const conflict = { ...fallback, raw, unavailable: true };
+          memory.set(project, conflict);
+          return conflict;
+        }
+      }
+      return fallback;
+    }
+    let storageKey, raw;
     try {
       storageKey = prefix + (await fingerprint([project]));
-      const raw = localStorage.getItem(storageKey);
-      return { storageKey, entries: raw === null ? new Map() : decode(raw) };
+      raw = localStorage.getItem(storageKey);
+      return { storageKey, raw, entries: raw === null ? new Map() : decode(raw) };
     } catch {
       // Never serialize raw keys if Web Crypto or local storage is unavailable.
-      return { entries: new Map(), unavailable: true, storageKey };
+      return { entries: new Map(), unavailable: true, storageKey, raw };
     }
+  }
+  // Compare again after async work. A storage event can arrive after an open
+  // dialog has already been confirmed, and this window also has volatile edits.
+  function revision(project, data) {
+    const volatile = memory.get(project) === data ? data : undefined;
+    return () => {
+      if (memory.get(project) !== volatile) return false;
+      if (!data.storageKey) return true;
+      try {
+        return localStorage.getItem(data.storageKey) === data.raw;
+      } catch {
+        return data.raw === undefined;
+      }
+    };
   }
   // Limit concurrent Web Crypto requests for large session libraries.
   async function hashes(values, parts) {
@@ -75,24 +106,28 @@ function pendingStore() {
     return false;
   }
 
-  async function record(project, to, results, remaining) {
+  async function record(project, to, results, remaining, current) {
     const data = await open(project);
+    const unchanged = current || revision(project, data);
+    if (!unchanged()) return false;
     if (!remaining.size && !data.entries.size) return !data.unavailable;
     const refs = await ids(
       project,
       results.map((r) => r.key),
       data,
     );
+    if (!unchanged()) return false;
+    const entries = new Map(data.entries);
     results.forEach(({ key, receipt, previous }, i) => {
       const id = refs[i],
         index = to + ":" + id,
         old = remaining.get(key);
       if (old) {
         const { version, numbers, hiding } = old;
-        data.entries.set(index, { to, id, version, numbers, hiding });
-      } else if (receipt || previous) data.entries.delete(index);
+        entries.set(index, { to, id, version, numbers, hiding });
+      } else if (receipt || previous) entries.delete(index);
     });
-    return commit(project, data);
+    return commit(project, { ...data, entries });
   }
 
   async function groupEntries(project, keys, data) {
@@ -115,9 +150,11 @@ function pendingStore() {
   }
   async function read(project, keys) {
     const data = await open(project);
+    const current = revision(project, data);
     const groups = await groupEntries(project, keys, data);
     return {
       groups,
+      current,
       incomplete: !!data.unavailable,
       unavailable: data.unavailable || memory.has(project),
     };
@@ -144,8 +181,14 @@ function pendingStore() {
       /* Session-only outcomes are still available below. */
     }
     for (const [project, data] of memory) {
-      if (data.storageKey && lists.get(data.storageKey)?.damaged) continue;
-      lists.set(data.storageKey || project, { ...data, project, volatile: true });
+      const disk = lists.get(data.storageKey);
+      if (disk?.damaged) {
+        disk.cached = data;
+        continue;
+      }
+      lists.set(data.storageKey || project, {
+        ...data, project, volatile: true, current: revision(project, data),
+      });
     }
     return [...lists.values()].filter((data) => data.damaged || data.entries.size);
   }
@@ -185,6 +228,8 @@ function pendingStore() {
       return false;
     try {
       if (localStorage.getItem(storageKey) !== raw) return false;
+      for (const cached of memory.values())
+        if (cached.storageKey === storageKey && cached !== data.cached) return false;
       if (damaged) {
         if (to !== undefined) return false;
         localStorage.removeItem(storageKey);
@@ -201,8 +246,9 @@ function pendingStore() {
     }
   }
 
-  async function forget(project, to) {
+  async function forget(project, to, current) {
     const data = await open(project);
+    if (current && !current()) return false;
     const entries = new Map(data.entries);
     for (const [index, item] of entries) if (item.to === to) entries.delete(index);
     // A failed clear must not hide entries that will return on restart.
@@ -223,6 +269,13 @@ function pendingStore() {
   return { record, read, forget, inventory, locate, discardStored };
 }
 const pendingCopies = pendingStore();
+
+function pendingChanged() {
+  return txt(
+    "待处理记录已变化，请重新核对。未创建副本。",
+    "Pending copies changed. Review again. No copies were created.",
+  );
+}
 
 // For a new batch the user can still change destinations. Retain all prior
 // exclusions, and require inspection if even one version disagrees.
@@ -248,7 +301,7 @@ async function showPendingCopies(project, rows) {
   const panel = $("pending-copies");
   panel.replaceChildren();
   const current = () => batchMode && activeProject === project && projectRows === rows;
-  const { groups, unavailable } = await pendingCopies.read(
+  const { groups, unavailable, current: unchanged, incomplete } = await pendingCopies.read(
     project,
     rows.map((r) => r.key),
   );
@@ -280,12 +333,12 @@ async function showPendingCopies(project, rows) {
     const review = action(txt("重新核对", "Review"), "review-pending", () => {
       if (!current() || state.busy || !n) return;
       batchFilters.reviewKeys(group.images.keys());
-      reviewProject({ ...group, to });
+      reviewProject({ ...group, to, current: unchanged, incomplete });
     });
     review.disabled = !n;
     const clear = action(txt("清除", "Clear"), "clear-pending", () => {
       if (current() && !state.busy)
-        confirmPendingClear(project, to, group.total, () => pendingCopies.forget(project, to));
+        confirmPendingClear(project, to, group.total, () => pendingCopies.forget(project, to, unchanged));
     });
     for (const b of [review, clear]) {
       b.setAttribute("aria-label", b.textContent + " · " + names[to] + " · " + label);
