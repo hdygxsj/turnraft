@@ -68,6 +68,16 @@ async function check(browser, en) {
   make(en ? "Inspect delivery" : "检查物流", call("pending"));
   const risky = make("Sensitive", call("unsafe", '{"command":"API_KEY=private-marker-87"}'));
   const clean = make("Complete", call("ok"), result("ok"));
+  const changed = make(
+    en ? "Check payment" : "检查支付流程",
+    call("shared"),
+    result("shared"),
+    message("user", "retry"),
+    call("shared", '{"file":"second-round-marker"}'),
+    call("item:private-marker"),
+    result("item:private-marker"),
+    result("shared"),
+  );
   const page = await browser.newPage({
     locale: en ? "en-US" : "zh-CN",
     colorScheme: en ? "dark" : "light",
@@ -126,6 +136,18 @@ async function check(browser, en) {
   await select(clean);
   assert.equal(await open.count(), 0);
   await close();
+  await select(changed);
+  assert.match(await page.locator("#losses").innerText(), /2 对在副本中|2 pairs with new IDs/);
+  await open.click();
+  assert.equal(await panel.locator(".tool-reason").count(), 2);
+  assert.doesNotMatch(await panel.innerText(), /private-marker|second-round|shared|undefined/);
+  const reused = panel.locator(".tool-reason").filter({ hasText: en ? "reused" : "不同轮次" });
+  assert.match(await reused.innerText(), /1 对|1 pair/);
+  await reused.locator("button").click();
+  assert.match(
+    await page.locator("#stream .activity-record.hit .activity-content pre").innerText(),
+    /second-round-marker/,
+  );
   await select(risky);
   await open.waitFor();
   await page.locator(".hide-sensitive input").check();
@@ -157,10 +179,37 @@ async function check(browser, en) {
   await page.click("#move-project");
   await choose();
   await open.click();
+  assert.equal(await panel.locator("h3").count(), 2);
+  assert.equal(await panel.locator(".tool-reason").count(), 6);
+  assert.doesNotMatch(await panel.innerText(), /private-marker|second-round|shared|undefined/);
+  if (process.env.TOOL_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve("target/tool-changes-" + (en ? "en" : "zh") + ".png"),
+      animations: "disabled",
+    });
   const pending = panel
     .locator(".tool-reason")
     .filter({ hasText: en ? "Missing result" : "找不到对应的结果" });
   assert.match(await pending.innerText(), /2 条|2 records/);
+  const expand = pending.locator(".tool-disclosure");
+  await expand.click();
+  assert.equal(await pending.locator(".tool-example:visible").count(), 2);
+  assert(
+    await panel.evaluate((node) => {
+      const body = node.querySelector(".desk-body");
+      return body.scrollWidth <= body.clientWidth + 1;
+    }),
+  );
+  assert.doesNotMatch(await panel.innerText(), /private-marker|second-round|shared|undefined/);
+  await expand.click();
+  assert.equal(await pending.locator(".tool-example:visible").count(), 0);
+  await expand.click();
+  await pending.locator(".tool-example button").filter({ hasText: "#7" }).click();
+  assert.equal(await page.locator("#stream .activity-record.hit code").innerText(), "pending");
+  await page.click("#back-project");
+  await page.click("#move-project");
+  await choose();
+  await open.click();
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
   const second = page
@@ -169,12 +218,18 @@ async function check(browser, en) {
     .locator("input");
   if (!(await second.isVisible())) await page.click(".fresh-group:not(.sensitive-group) summary");
   await second.uncheck();
+  await page
+    .locator(".fresh-record")
+    .filter({ hasText: en ? "Check payment" : "检查支付流程" })
+    .locator("input")
+    .uncheck();
   await open.click();
+  assert.equal(await panel.locator("h3").count(), 0);
   assert.match(await pending.innerText(), /1 条|1 record/);
   await pending.locator("button").click();
   await hit.waitFor();
   assert.equal(await page.locator("#confirm[open]").count(), 0);
-  assert.equal(cli("list").sessions.length, 4);
+  assert.equal(cli("list").sessions.length, 5);
   assert.deepEqual(errors, []);
   console.log(en ? "en" : "zh", "tool reviews, filtering, batch selection and links passed");
 }

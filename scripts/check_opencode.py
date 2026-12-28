@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 
-from check_clients import IMAGE_URL, PNG, VISUAL, check_order, sample
+from check_clients import IMAGE_URL, PNG, SECOND_VISUAL, VISUAL, check_links, check_order, sample
 
 
 def check(home, cli):
@@ -63,9 +63,9 @@ def check(home, cli):
         assert proc.returncode == 0, proc.stderr[-500:]
         return proc.stdout
 
-    def copy(key, target):
+    def copy(key, target, images=1):
         result = json.loads(run(cli, "copy", key, "--to", target, "--json"))
-        assert result["preservation"]["images"] == 1
+        assert result["preservation"]["images"] == images
         assert result["preservation"]["omitted_images"] == 0
         return result
 
@@ -75,14 +75,14 @@ def check(home, cli):
         assert any(e["type"] == "text" and e["part"]["text"] == "Fixture response" for e in events)
         return events
 
-    def resume(session):
+    def resume(session, images=1):
         count = len(requests)
         events = turn("--session", session, "Follow-up-74")
         assert all(e["sessionID"] == session and e["type"] != "tool_use" for e in events)
         assert len(requests) == count + 1
         messages = requests[-1]
         assert "Follow-up-74" in str(messages[-1])
-        assert json.dumps(messages).count(IMAGE_URL) == 1
+        assert json.dumps(messages).count(IMAGE_URL) == images
         return messages
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Local) as server:
@@ -112,25 +112,29 @@ def check(home, cli):
             assert results[0]["content"] == tool["part"]["state"]["output"]
             print("Native read → Codex → OpenCode resumed with stored PNG, no file or replay")
 
-            parallel = copy("codex:" + source_id, "opencode")
-            assert parallel["preservation"]["native_pairs"] == 2
-            assert parallel["preservation"]["tool_attachments"] == 1
+            parallel = copy("codex:" + source_id, "opencode", images=2)
+            assert parallel["preservation"]["native_pairs"] == 4
+            assert parallel["preservation"]["tool_attachments"] == 2
             key = "opencode:" + parallel["id"]
             exported = json.loads(run("opencode", "export", parallel["id"]))
             parts = [p for m in exported["messages"] for p in m["parts"] if p["type"] == "tool"]
-            assert [p["callID"] for p in parts] == ["call_fixture74", "call_visual74"]
+            ids = [p["callID"] for p in parts]
+            assert len(set(ids)) == len(ids) == 4
             assert parts[0]["messageID"] == parts[1]["messageID"]
-            assert parts[1]["state"]["attachments"][0]["messageID"] == parts[1]["messageID"]
-            history = resume(parallel["id"])
+            assert parts[2]["messageID"] == parts[3]["messageID"] != parts[1]["messageID"]
+            for i in [1, 2]:
+                assert parts[i]["state"]["attachments"][0]["messageID"] == parts[i]["messageID"]
+            history = resume(parallel["id"], images=2)
             check_order(history)
             assert {m["tool_call_id"]: m["content"] for m in history if m["role"] == "tool"} == {
                 "call_fixture74": "TOOL-OUTPUT-74", "call_visual74": "BEFORE-74\nAFTER-74",
+                ids[2]: "SECOND-IMAGE-74", ids[3]: "SECOND-REPORT",
             }
-            final = copy(key, "codex")
+            final = copy(key, "codex", images=2)
             rows = [json.loads(line)["payload"] for line in Path(final["path"]).read_text().splitlines()]
             outputs = [p for p in rows if p.get("type") == "function_call_output"]
-            assert [p["call_id"] for p in outputs] == ["call_visual74", "call_fixture74"]
-            assert outputs[0]["output"] == VISUAL
+            check_links(ids, [p["call_id"] for p in outputs])
+            assert outputs[0]["output"] == VISUAL and outputs[3]["output"] == SECOND_VISUAL
             assert path.read_bytes() == original
             print("Parallel calls exported together, resumed, and returned in original image and result order")
         finally:

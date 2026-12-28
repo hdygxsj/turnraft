@@ -2134,3 +2134,102 @@ fn complete_inner_batch_keeps_parallel_images_without_moving_interrupted_records
     );
     assert_eq!(source, fs::read(&path).unwrap());
 }
+
+#[test]
+fn remapped_tools_respect_review_image_selection_and_credential_boundaries() {
+    let s = Store::new();
+    let call = |id: &str, args: &str| json!({"type":"response_item","payload":{"type":"function_call","name":"Read","call_id":id,"arguments":args}});
+    let result = |id: &str, output: Value| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":output}});
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let image = json!({"type":"input_image","image_url":format!("data:image/png;base64,{png}")});
+    let (key, source) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "one"),
+            call("same", "{}"),
+            result("same", json!("prior-marker")),
+            item("user", "two"),
+            call("same", r#"{"api_key":"secret-marker"}"#),
+            result(
+                "same",
+                json!([image,{"type":"input_text","text":"linked-marker"}]),
+            ),
+            call("local:example", "{}"),
+            result("local:example", json!("independent")),
+            item("assistant", "done"),
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    let p = s.lib.preview(&key).unwrap();
+    let report = &p.preservation["claude"];
+    assert_eq!(
+        (
+            report.native_pairs,
+            report.images,
+            report.tool_id_changes.len()
+        ),
+        (3, 1, 2)
+    );
+    assert_eq!(
+        s.lib
+            .inspect_image(&key, &p.version, 1, Some("claude"), false)
+            .unwrap()
+            .status,
+        turnraft::ImageStatus::Embedded
+    );
+    let full = s.lib.review_copy(&p, "claude").unwrap();
+    let excluded = s
+        .lib
+        .review_excluding(&key, "claude", &p.version, &[1])
+        .unwrap();
+    assert_eq!(
+        excluded.preservation.tool_id_changes,
+        report.tool_id_changes
+    );
+    assert_eq!(excluded.preservation.excluded_images, 1);
+    assert!(s
+        .lib
+        .copy_excluding(&key, "claude", &full.token, &[1])
+        .is_err());
+    let hidden = s
+        .lib
+        .review_filtered(&key, "claude", &p.version, &[], true)
+        .unwrap();
+    assert_eq!(hidden.preservation.hidden_records, 4);
+    assert_eq!(hidden.preservation.native_pairs, 1);
+    assert_eq!(
+        serde_json::to_value(&hidden.preservation.tool_id_changes).unwrap(),
+        json!({"non_portable":{"count":1,"first_index":6}})
+    );
+    let receipt = s
+        .lib
+        .copy_filtered(&key, "claude", &hidden.token, &[], true)
+        .unwrap();
+    assert_eq!(receipt.preservation, hidden.preservation);
+    let written = fs::read_to_string(receipt.path).unwrap();
+    assert!(written.contains("independent"));
+    for marker in [
+        "prior-marker",
+        "secret-marker",
+        "linked-marker",
+        png,
+        "local:example",
+    ] {
+        assert!(!written.contains(marker));
+    }
+    let cli = Command::new(env!("CARGO_BIN_EXE_turnraft"))
+        .env_clear()
+        .env("HOME", s.root.path())
+        .env("CODEX_HOME", &s.codex)
+        .env("CLAUDE_CONFIG_DIR", &s.claude)
+        .args(["copy", &key, "--to", "claude", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let summary = String::from_utf8(cli.stdout).unwrap();
+    assert!(summary.contains("ID reused across turns (1, first record #5)"));
+    assert!(summary.contains("non-portable ID (1, first record #7)"));
+    assert!(!summary.contains("secret-marker") && !summary.contains("local:example"));
+    assert_eq!(fs::read(source).unwrap(), original);
+}

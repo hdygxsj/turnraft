@@ -20,62 +20,100 @@ pub enum ToolReason {
     Interrupted,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolIdChange {
+    Reused,
+    NonPortable,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {
     Plain,
     Native,
+    Remap(ToolIdChange, usize),
     Text(ToolReason),
 }
 
-#[derive(Default)]
-struct Pair {
-    call: Option<(usize, usize)>,
-    result: Option<(usize, usize)>,
-    duplicate: bool,
+impl Mode {
+    pub(crate) fn is_native(self) -> bool {
+        matches!(self, Self::Native | Self::Remap(..))
+    }
+
+    pub(crate) fn apply_id(self, detail: &mut Option<Detail>) {
+        if let Self::Remap(_, number) = self {
+            let Some(Detail::Call { id, .. } | Detail::Result { id, .. }) = detail else {
+                unreachable!("only tool records can be remapped");
+            };
+            *id = portable_id(number);
+        }
+    }
 }
 
-impl Pair {
-    fn reason(&self, id: &str, chat: &Chat) -> ToolReason {
-        use ToolReason::*;
-        if id.is_empty() {
-            return MissingId;
+fn portable_id(number: usize) -> String {
+    format!("turnraft_call_{number}")
+}
+
+#[derive(Clone, Copy)]
+struct Occurrence {
+    index: usize,
+    turn: usize,
+    call: bool,
+}
+
+// Never guess which of two calls in one turn produced an output. An ID may
+// restart only when every occurrence forms a complete pair in a distinct turn.
+fn ambiguous(records: &[Occurrence]) -> Option<ToolReason> {
+    use ToolReason::*;
+    match records {
+        [one] => Some(if one.call { MissingResult } else { MissingCall }),
+        [a, b] if a.call == b.call => Some(DuplicateId),
+        [a, _] if !a.call => Some(Reversed),
+        [a, _] if a.turn == 0 => Some(OutsideTurn),
+        [a, b] if a.turn != b.turn => Some(DifferentTurns),
+        [_, _] => None,
+        _ => {
+            let mut previous = 0;
+            for chunk in records.chunks(2) {
+                let [a, b] = chunk else {
+                    return Some(DuplicateId);
+                };
+                if !a.call || b.call || a.turn != b.turn || a.turn <= previous {
+                    return Some(DuplicateId);
+                }
+                previous = a.turn;
+            }
+            None
         }
-        let Some((i, turn)) = self.call else {
-            return MissingCall;
-        };
-        let Some((j, other)) = self.result else {
-            return MissingResult;
-        };
-        if i >= j {
-            return Reversed;
-        }
-        if turn == 0 {
-            return OutsideTurn;
-        }
-        if turn != other {
-            return DifferentTurns;
-        }
-        if !valid_token(id) {
-            return InvalidId;
-        }
-        let message = &chat.messages[i];
-        let Some(Detail::Call { name, .. }) = &message.detail else {
-            unreachable!()
-        };
-        if !valid_token(name) {
-            return InvalidName;
-        }
-        if !serde_json::from_str::<serde_json::Value>(&message.text).is_ok_and(|v| v.is_object()) {
-            return InvalidArguments;
-        }
-        // Eligible only if both records belong to a complete adjacent batch.
-        Interrupted
     }
+}
+
+fn call_issue(id: &str, message: &crate::Message) -> Option<ToolReason> {
+    // Accept common namespaced IDs as opaque keys. Never infer a link by
+    // trimming, truncating, normalizing case or replacing punctuation.
+    if id.len() > 256
+        || (!valid_token(id) && !id.bytes().any(|c| c.is_ascii_alphanumeric()))
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.:/".contains(&c))
+    {
+        return Some(ToolReason::InvalidId);
+    }
+    let Some(Detail::Call { name, .. }) = &message.detail else {
+        unreachable!()
+    };
+    if !valid_token(name) {
+        return Some(ToolReason::InvalidName);
+    }
+    if !serde_json::from_str::<serde_json::Value>(&message.text).is_ok_and(|v| v.is_object()) {
+        return Some(ToolReason::InvalidArguments);
+    }
+    None
 }
 
 impl Chat {
     pub(crate) fn tool_modes(&self) -> Vec<Mode> {
-        let mut pairs = HashMap::<&str, Pair>::new();
+        let mut by_id = HashMap::<&str, Vec<Occurrence>>::new();
         let mut modes = vec![Mode::Plain; self.messages.len()];
         let mut turn = 0;
         for (index, message) in self.messages.iter().enumerate() {
@@ -87,33 +125,68 @@ impl Chat {
                 Some(Detail::Result { id, .. }) => (id, false),
                 _ => continue,
             };
-            // If this ID occurs more than once on either side, none of
-            // its records can be paired unambiguously.
-            modes[index] = Mode::Text(if id.is_empty() {
-                ToolReason::MissingId
-            } else {
-                ToolReason::DuplicateId
-            });
-            let pair = pairs.entry(id).or_default();
-            let slot = if call {
-                &mut pair.call
-            } else {
-                &mut pair.result
-            };
-            if slot.replace((index, turn)).is_some() {
-                pair.duplicate = true;
-            }
-        }
-        for (&id, pair) in &pairs {
-            if pair.duplicate {
+            if id.is_empty() {
+                modes[index] = Mode::Text(ToolReason::MissingId);
                 continue;
             }
-            let mode = Mode::Text(pair.reason(id, self));
-            for (index, _) in pair.call.into_iter().chain(pair.result) {
-                modes[index] = mode;
+            by_id
+                .entry(id)
+                .or_default()
+                .push(Occurrence { index, turn, call });
+        }
+        let mut partners = vec![None; self.messages.len()];
+        for (&id, records) in &by_id {
+            if let Some(reason) = ambiguous(records) {
+                for record in records {
+                    modes[record.index] = Mode::Text(reason);
+                }
+                continue;
+            }
+            for pair in records.chunks_exact(2) {
+                let (i, j) = (pair[0].index, pair[1].index);
+                let issue = call_issue(id, &self.messages[i]);
+                if issue.is_none() {
+                    partners[j] = Some(i);
+                }
+                // The adjacency check below promotes only intact batches.
+                modes[i] = Mode::Text(issue.unwrap_or(ToolReason::Interrupted));
+                modes[j] = modes[i];
             }
         }
+        self.promote_batches(&partners, &mut modes);
 
+        // Allocate in stream order, reserving even IDs that occur later or
+        // remain as history. Never put source IDs in diagnostics or derive
+        // replacement strings from them.
+        let mut number = 0;
+        for (j, partner) in partners.into_iter().enumerate() {
+            let Some(i) = partner else { continue };
+            if modes[j] != Mode::Native {
+                continue;
+            }
+            let Some(Detail::Result { id, .. }) = &self.messages[j].detail else {
+                unreachable!()
+            };
+            let reason = if !valid_token(id) {
+                ToolIdChange::NonPortable
+            } else if by_id[id.as_str()][0].index != i {
+                ToolIdChange::Reused
+            } else {
+                continue;
+            };
+            loop {
+                number += 1;
+                if !by_id.contains_key(portable_id(number).as_str()) {
+                    break;
+                }
+            }
+            modes[i] = Mode::Remap(reason, number);
+            modes[j] = modes[i];
+        }
+        modes
+    }
+
+    fn promote_batches(&self, partners: &[Option<usize>], modes: &mut [Mode]) {
         // Every valid batch is a suffix of a call run followed by a prefix
         // of its result run. With unique IDs, k results match exactly the
         // last k calls iff their earliest partner is k places before the
@@ -126,16 +199,8 @@ impl Chat {
             if first < i {
                 let mut earliest = i;
                 let mut best = 0;
-                for (offset, result) in self.messages[i..].iter().take(i - first).enumerate() {
-                    let Some(Detail::Result { id, .. }) = &result.detail else {
-                        break;
-                    };
-                    if modes[i + offset] != Mode::Text(ToolReason::Interrupted) {
-                        break;
-                    }
-                    let Some((partner, _)) = pairs[id.as_str()].call else {
-                        break;
-                    };
+                for (offset, &partner) in partners[i..].iter().take(i - first).enumerate() {
+                    let Some(partner) = partner else { break };
                     if partner < first {
                         break;
                     }
@@ -148,7 +213,6 @@ impl Chat {
             }
             first = i + 1;
         }
-        modes
     }
 }
 
@@ -218,6 +282,42 @@ mod tests {
         }
         let mut order = *b"?ABCabc.";
         check(&mut order, 1);
+    }
+
+    #[test]
+    fn reuse_requires_one_ordered_pair_per_distinct_turn() {
+        let modes = |order: &str| {
+            let chat = Chat {
+                messages: order.bytes().map(message).collect(),
+                ..Chat::default()
+            };
+            chat.tool_modes()
+                .into_iter()
+                .filter(|&m| m != Mode::Plain)
+                .collect::<Vec<_>>()
+        };
+        let first = Mode::Native;
+        let second = Mode::Remap(ToolIdChange::Reused, 1);
+        let third = Mode::Remap(ToolIdChange::Reused, 2);
+        assert_eq!(
+            modes("?Aa?Aa?Aa"),
+            [first, first, second, second, third, third]
+        );
+        for order in [
+            "?AaAa", "Aa?Aa", "?Aa?aA", "?Aa?A", "?AA?aa", "?Aa?A?a", "?Aa?AaAa",
+        ] {
+            assert!(
+                modes(order)
+                    .iter()
+                    .all(|&m| m == Mode::Text(ToolReason::DuplicateId)),
+                "{order}"
+            );
+        }
+        let cut = Mode::Text(ToolReason::Interrupted);
+        assert_eq!(
+            modes("?Aa?A.a?Aa"),
+            [first, first, cut, cut, second, second]
+        );
     }
 
     #[test]

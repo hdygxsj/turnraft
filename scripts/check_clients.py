@@ -25,6 +25,7 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4
 IMAGE_URL = "data:image/png;base64," + PNG
 VISUAL = [dict(type="input_text", text="BEFORE-74"), dict(type="input_image", image_url=IMAGE_URL),
           dict(type="input_text", text="AFTER-74")]
+SECOND_VISUAL = [VISUAL[1], dict(type="input_text", text="SECOND-IMAGE-74")]
 STAMP = "2026-12-18T01:22:09.000Z"
 
 
@@ -48,6 +49,16 @@ def sample(store, project):
                 emit("response_item", type="function_call_output", call_id="call_visual74", output=VISUAL)
                 emit("response_item", type="function_call_output", call_id="call_fixture74",
                      output="TOOL-OUTPUT-74")
+            if index == 3:
+                # A second turn reuses an ID from the first and includes one
+                # that cannot pass through the portable ID alphabet verbatim.
+                emit("response_item", type="function_call", name="Read",
+                     arguments=json.dumps({"file_path": "/second.png"}), call_id="call_visual74")
+                emit("response_item", type="function_call", name="Read",
+                     arguments=json.dumps({"file_path": "/report"}), call_id="service:job.02")
+                emit("response_item", type="function_call_output", call_id="service:job.02",
+                     output="SECOND-REPORT")
+                emit("response_item", type="function_call_output", call_id="call_visual74", output=SECOND_VISUAL)
             block = "input_text" if role == "user" else "output_text"
             emit("response_item", type="message", role=role, content=[dict(type=block, text=text)])
             kind = "user_message" if role == "user" else "agent_message"
@@ -130,6 +141,13 @@ def capture_requests():
             srv.shutdown()
 
 
+def check_links(calls, outputs):
+    assert len(calls) == len(set(calls)) == 4
+    assert calls[:2] == ["call_fixture74", "call_visual74"]
+    assert "service:job.02" not in calls
+    assert outputs == [calls[1], calls[0], calls[3], calls[2]]
+
+
 def check_models(options, claude_id, codex_id):
     with capture_requests() as (requests, endpoint):
         env = dict(options["env"], ANTHROPIC_BASE_URL=endpoint,
@@ -151,10 +169,10 @@ def check_models(options, claude_id, codex_id):
         assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
         calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
         outputs = [i for i in history if i.get("type") == "function_call_output"]
-        assert calls == ["call_fixture74", "call_visual74"]
-        assert [i["call_id"] for i in outputs] == calls[::-1]
-        assert outputs[0]["output"] == VISUAL
-        print("Codex resumed parallel calls with reverse-order results and the nested PNG")
+        check_links(calls, [i["call_id"] for i in outputs])
+        assert outputs[0]["output"] == VISUAL and outputs[3]["output"] == SECOND_VISUAL
+        assert outputs[2]["output"] == "SECOND-REPORT"
+        print("Codex resumed two parallel batches with unique IDs, reversed results and nested PNGs")
         requests.clear()
         subprocess.run(
             ["claude", "--resume", claude_id, "-p", "Next sample question",
@@ -171,14 +189,18 @@ def check_models(options, claude_id, codex_id):
                and "TOOL-OUTPUT-74" in str(b.get("content")) for b in blocks)
     calls = [b["id"] for b in blocks if b.get("type") == "tool_use"]
     outputs = [b for b in blocks if b.get("type") == "tool_result"]
-    assert calls == ["call_fixture74", "call_visual74"]
-    assert [b["tool_use_id"] for b in outputs] == calls[::-1]
+    check_links(calls, [b["tool_use_id"] for b in outputs])
+    assert "SECOND-REPORT" in str(outputs[2]["content"])
+    assert outputs[3]["content"] == [
+        dict(type="image", source=dict(type="base64", media_type="image/png", data=PNG)),
+        dict(type="text", text="SECOND-IMAGE-74"),
+    ]
     assert outputs[0]["content"] == [
         dict(type="text", text="BEFORE-74"),
         dict(type="image", source=dict(type="base64", media_type="image/png", data=PNG)),
         dict(type="text", text="AFTER-74"),
     ]
-    print("Claude Code resumed parallel calls with reverse-order results and the nested PNG")
+    print("Claude Code resumed two parallel batches with unique IDs, reversed results and nested PNGs")
     print("Claude Code --resume included all four messages in the loopback request")
 
 
@@ -244,8 +266,12 @@ def main(root, cli):
               "with unchanged files")
     assert path.read_bytes() == original and claude["count"] == codex["count"] == 4
     for receipt in (claude, codex):
-        assert receipt["preservation"]["native_pairs"] == 2
-        assert receipt["preservation"]["images"] == 1
+        assert receipt["preservation"]["native_pairs"] == 4
+        assert receipt["preservation"]["images"] == 2
+    assert {k: v["count"] for k, v in claude["preservation"]["tool_id_changes"].items()} == {
+        "reused": 1, "non_portable": 1,
+    }
+    assert "tool_id_changes" not in codex["preservation"]
     def verify_copy_history():
         key = "codex:" + codex["id"]
         result = json.loads(subprocess.check_output(

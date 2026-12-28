@@ -446,7 +446,10 @@ function transferSummary(plans, to) {
   if (!to) return "";
   const counts = {};
   for (const plan of plans) {
-    for (const [key, count] of Object.entries(plan.preservation?.[to] || {}))
+    const report = plan.preservation?.[to] || {};
+    for (const issue of Object.values(report.tool_id_changes || {}))
+      counts.remapped = (counts.remapped || 0) + issue.count;
+    for (const [key, count] of Object.entries(report))
       if (typeof count === "number") counts[key] = (counts[key] || 0) + count;
   }
   const lines = [];
@@ -455,6 +458,7 @@ function transferSummary(plans, to) {
   };
   add(counts.hidden_records, "条记录已隐藏", "record withheld", "records withheld");
   add(counts.native_pairs, "对原生工具调用与结果", "native tool pair", "native tool pairs");
+  add(counts.remapped, "对在副本中更换调用 ID", "pair with a new ID in the copy", "pairs with new IDs in the copy");
   add(counts.tool_text, "条工具记录转为历史文本", "tool record as text", "tool records as text");
   add(counts.summaries, "条推理摘要转为文本", "summary as text", "summaries as text");
   const attached = counts.tool_attachments || 0;

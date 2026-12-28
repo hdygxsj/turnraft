@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 mod pairing;
 pub(crate) use pairing::Mode;
-pub use pairing::ToolReason;
+pub use pairing::{ToolIdChange, ToolReason};
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -72,6 +72,9 @@ pub struct Preservation {
     pub tool_text: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_text_reasons: BTreeMap<ToolReason, ToolIssue>,
+    /// Native pairs receiving a fresh ID, counted once at the call.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_id_changes: BTreeMap<ToolIdChange, ToolIssue>,
     pub summaries: usize,
     pub images: usize,
     pub references: usize,
@@ -421,7 +424,17 @@ impl Chat {
         let mut number = 0;
         let mut report = Preservation::default();
         for (index, (m, &mode)) in self.messages.iter().zip(modes).enumerate() {
-            let native = mode == Mode::Native;
+            let native = mode.is_native();
+            if let (Mode::Remap(reason, _), Some(Detail::Call { .. })) = (mode, &m.detail) {
+                report
+                    .tool_id_changes
+                    .entry(reason)
+                    .or_insert(ToolIssue {
+                        count: 0,
+                        first_index: index,
+                    })
+                    .count += 1;
+            }
             if let Mode::Text(reason) = mode {
                 report.tool_text += 1;
                 report
@@ -468,7 +481,7 @@ impl Chat {
         let mut excluded = excluded.iter().copied().peekable();
         let mut removed = Vec::new();
         for (index, (m, mode)) in self.messages.iter_mut().zip(modes).enumerate() {
-            let native = mode == Mode::Native;
+            let native = mode.is_native();
             if let Some(&next) = excluded.peek() {
                 let mut image = number;
                 number += m.image_count();
@@ -484,6 +497,7 @@ impl Chat {
                     })?;
                 }
             }
+            mode.apply_id(&mut m.detail);
             m.prepare_result(format, native);
             if native {
                 continue;

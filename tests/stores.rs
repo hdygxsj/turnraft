@@ -1017,3 +1017,102 @@ fn project_review_checks_each_chats_first_role_and_keeps_database_receipts_compa
         .unwrap();
     assert_eq!(count, 2);
 }
+
+#[test]
+fn portable_call_ids_do_not_collide_or_mix_results_across_writers() {
+    let f = Fixture::new();
+    let id = Uuid::new_v4();
+    let dir = f.dir.path().join("codex/sessions/2026/12/19");
+    fs::create_dir_all(&dir).unwrap();
+    let call = |id: &str, name: &str| json!({"type":"function_call","name":name,"arguments":"{}","call_id":id});
+    let result =
+        |id: &str, text: &str| json!({"type":"function_call_output","call_id":id,"output":text});
+    let mut rows = vec![json!({"type":"session_meta","payload":{"cwd":f.project}}).to_string()];
+    let long = "x".repeat(65);
+    for payload in [
+        json!({"type":"message","role":"user","content":"one"}),
+        call("shared", "First"),
+        result("shared", "1"),
+        json!({"type":"message","role":"user","content":"two"}),
+        call("shared", "Second"),
+        call("mcp:foo/bar.v1", "Remote"),
+        call(&long, "Long"),
+        result(&long, "3"),
+        result("shared", "2"),
+        result("mcp:foo/bar.v1", "4"),
+        call("turnraft_call_1", "Reserved"),
+        result("turnraft_call_1", "5"),
+        json!({"type":"message","role":"assistant","content":"done"}),
+    ] {
+        rows.push(json!({"type":"response_item","payload":payload}).to_string());
+    }
+    let path = dir.join(format!("rollout-demo-{id}.jsonl"));
+    let src = rows.join("\n");
+    fs::write(&path, &src).unwrap();
+    let key = format!("codex:{id}");
+    let mut expected = None;
+    for dest in ["new-qoder", "opencode", "qoder-cli", "claude"] {
+        let dry = f.run(&["copy", &key, "--to", dest, "--dry-run"]);
+        let plan = &dry["review"]["preservation"];
+        assert_eq!(plan["native_pairs"], 5);
+        assert_eq!(plan["tool_text"], 0);
+        assert_eq!(
+            plan["tool_id_changes"],
+            json!({
+                "reused":{"count":1,"first_index":4},
+                "non_portable":{"count":2,"first_index":5}
+            })
+        );
+        assert!(!dry.to_string().contains("mcp:foo"));
+        let receipt = f.run(&[
+            "copy",
+            &key,
+            "--to",
+            dest,
+            "--review",
+            dry["review"]["token"].as_str().unwrap(),
+        ]);
+        assert_eq!(&receipt["preservation"], plan);
+        let back = f.run(&[
+            "copy",
+            &format!("{dest}:{}", receipt["id"].as_str().unwrap()),
+            "--to",
+            "codex",
+        ]);
+        assert!(back["preservation"].get("tool_id_changes").is_none());
+        assert_eq!(back["preservation"]["native_pairs"], 5);
+        let preview = f.run(&[
+            "preview",
+            &format!("codex:{}", back["id"].as_str().unwrap()),
+        ]);
+        let messages = preview["chat"]["messages"].as_array().unwrap();
+        let tools: Vec<_> = messages
+            .iter()
+            .filter(|m| m["detail"]["id"].is_string())
+            .collect();
+        let ids: Vec<_> = tools
+            .iter()
+            .map(|m| m["detail"]["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids.len(), 10);
+        assert_eq!(ids[0], "shared");
+        assert_eq!(ids[8], "turnraft_call_1");
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            5
+        );
+        for (i, j, name, text) in [
+            (0, 1, "First", "1"),
+            (2, 6, "Second", "2"),
+            (3, 7, "Remote", "4"),
+            (4, 5, "Long", "3"),
+            (8, 9, "Reserved", "5"),
+        ] {
+            assert_eq!(ids[i], ids[j], "{dest}");
+            assert_eq!(tools[i]["detail"]["name"], name);
+            assert_eq!(tools[j]["text"], text);
+        }
+        assert_eq!(&ids, expected.get_or_insert_with(|| ids.clone()));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), src);
+}

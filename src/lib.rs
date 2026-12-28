@@ -5,7 +5,7 @@ mod doctor;
 pub use doctor::Diagnostics;
 mod history;
 mod image_review;
-pub use history::{Detail, Preservation, ToolBlock, ToolIssue, ToolReason};
+pub use history::{Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, ToolReason};
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
 mod copies;

@@ -12,7 +12,7 @@ mod skill_cli;
 mod team_cli;
 use anyhow::{ensure, Result};
 use clap::{Parser, Subcommand};
-use turnraft::{Detail, Library, Preservation, Skipped};
+use turnraft::{Detail, Library, Preservation, Skipped, ToolIdChange, ToolIssue};
 
 fn messages(n: usize) -> String {
     if n == 1 {
@@ -58,20 +58,30 @@ fn tool_reason(reason: turnraft::ToolReason) -> &'static str {
     }
 }
 
-fn describe(report: &Preservation) -> String {
-    let reasons = report
-        .tool_text_reasons
+fn tool_details<R: Copy>(
+    groups: &std::collections::BTreeMap<R, ToolIssue>,
+    label: impl Fn(R) -> &'static str,
+) -> String {
+    groups
         .iter()
         .map(|(&reason, issue)| {
             format!(
                 "{} ({}, first record #{})",
-                tool_reason(reason),
+                label(reason),
                 issue.count,
                 issue.first_index + 1
             )
         })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(", ")
+}
+
+fn describe(report: &Preservation) -> String {
+    let reasons = tool_details(&report.tool_text_reasons, tool_reason);
+    let changes = tool_details(&report.tool_id_changes, |reason| match reason {
+        ToolIdChange::Reused => "ID reused across turns",
+        ToolIdChange::NonPortable => "non-portable ID",
+    });
     let kept = counts(&[
         (report.native_pairs, "native tool pair", "native tool pairs"),
         (
@@ -92,6 +102,7 @@ fn describe(report: &Preservation) -> String {
     let omitted = counts(&[(report.omitted_images, "image", "images")]);
     [
         (!kept.is_empty()).then(|| format!("Preserved: {kept}")),
+        (!changes.is_empty()).then(|| format!("Native pairs with new IDs in the copy: {changes}")),
         (!reasons.is_empty()).then(|| format!("Tool records as text: {reasons}")),
         (!attached.is_empty())
             .then(|| format!("Stored after result text as attachments: {attached}")),

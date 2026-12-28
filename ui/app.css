@@ -1565,7 +1565,16 @@ code {
   color: var(--muted);
   line-height: 1.55;
 }
-.tool-reason {
+.tool-reasons h3 {
+  color: var(--green);
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+.tool-reasons .tool-reason + h3 {
+  margin-top: 14px;
+}
+.tool-reason,
+.tool-example {
   display: grid;
   grid-template-columns: 1fr auto auto;
   align-items: center;
@@ -1573,11 +1582,35 @@ code {
   padding: 12px 0;
   border-top: 1px solid var(--rule);
 }
+.tool-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: center;
+}
+.tool-disclosure svg {
+  width: 13px;
+  height: 13px;
+}
+.tool-disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.tool-examples {
+  grid-column: 1 / -1;
+  padding: 2px 10px;
+  background: var(--rail);
+  border-radius: 9px;
+}
+.tool-example {
+  padding: 7px 0;
+  border: 0;
+}
 .tool-reason span {
   font-size: 13px;
   color: var(--muted);
 }
 .tool-reason button {
+  min-width: 94px;
   border: 1px solid var(--field);
 }
 .credential-hits {

@@ -33,20 +33,35 @@ async function showCopyRecord(row, plan, index) {
 
 // Use only the selected, filtered plans. The first example for each reason
 // keeps its original chat and position even when reviewing a whole project.
-function addToolReview(parent, plans, to) {
+function toolGroups(plans, to, field) {
   const groups = new Map();
-  for (const plan of plans) {
-    const issues = plan.preservation?.[to]?.tool_text_reasons;
+  for (const [position, plan] of plans.entries()) {
+    const issues = plan.preservation?.[to]?.[field];
     if (!issues) continue;
     for (const [reason, issue] of Object.entries(issues)) {
-      if (!groups.has(reason))
-        groups.set(reason, { plan, index: issue.first_index, count: 0 });
-      groups.get(reason).count += issue.count;
+      if (!groups.has(reason)) groups.set(reason, { examples: [], count: 0 });
+      const group = groups.get(reason);
+      group.examples.push({ plan, position, index: issue.first_index, count: issue.count });
+      group.count += issue.count;
     }
   }
-  if (!groups.size) return;
-  const open = action(txt("查看转换原因", "Why text?"), "inspect-tools", () => {
-    const names = {
+  return groups;
+}
+
+function addToolReview(parent, plans, to) {
+  const changes = toolGroups(plans, to, "tool_id_changes");
+  const fallback = toolGroups(plans, to, "tool_text_reasons");
+  if (!changes.size && !fallback.size) return;
+  const title = changes.size
+    ? txt("工具记录的变化", "Tool record changes")
+    : txt("工具记录转为文本的原因", "Why tool records become text");
+  const label = changes.size
+    ? txt("查看工具记录变化", "Review tool changes")
+    : txt("查看转换原因", "Why text?");
+  const open = action(label, "inspect-tools", () => {
+    const reasons = {
+      reused: txt("不同轮次使用了相同 ID", "ID reused across turns"),
+      non_portable: txt("原 ID 超长或含特殊字符", "Long ID or special characters"),
       missing_id: txt("缺少调用 ID", "Missing call ID"),
       duplicate_id: txt("调用 ID 重复", "Duplicate call ID"),
       missing_call: txt("找不到对应的调用", "Missing call"),
@@ -59,31 +74,82 @@ function addToolReview(parent, plans, to) {
       different_turns: txt("调用和结果跨越了用户提问", "Call and result span different turns"),
       interrupted: txt("调用与结果之间夹有其他记录", "Other records interrupt the tool batch"),
     };
-    const panel = sheet(txt("工具记录转为文本的原因", "Why tool records become text"));
+    const panel = sheet(title);
     panel.d.classList.add("tool-reasons");
-    panel.body.append(el("p", "", txt(
-      "调用和结果分别计数，按原顺序保留为历史文本。查看原文会退出本次预览。",
-      "Calls and results count separately and stay in order as text. Opening a record closes this preview.",
-    )));
-    for (const [reason, { plan, index, count }] of groups) {
-      const name = names[reason] || txt("格式不兼容", "Incompatible format");
-      const line = el("div", "tool-reason");
-      const total = count + txt(" 条", count === 1 ? " record" : " records");
-      line.append(el("strong", "", name), el("span", "", total));
-      const label = txt("查看原文", "View record") + " · #" + (index + 1);
-      const show = action(label, "", () => {
-        const row = state.catalog.find((r) => r.key === plan.key);
-        panel.close();
-        if (!row) return feedback(txt("找不到原会话，请刷新", "Chat unavailable. Refresh and try again."));
-        showCopyRecord(row, plan, index);
-      });
-      show.setAttribute("aria-label", name + " · " + label);
-      line.append(show);
-      panel.body.append(line);
+    const note = changes.size
+      ? txt(
+          "仅副本会使用新 ID，调用和结果仍成对保留。查看原文会退出本次预览。",
+          "New IDs apply only to the copy. Calls stay paired with their results. Opening a record closes this preview.",
+        )
+      : txt(
+          "调用和结果分别计数，按原顺序保留为历史文本。查看原文会退出本次预览。",
+          "Calls and results count separately and stay in order as text. Opening a record closes this preview.",
+        );
+    panel.body.append(el("p", "", note));
+    if (changes.size) {
+      panel.body.append(el("h3", "", txt("更换调用 ID", "New call IDs")));
+      appendToolRows(panel, reasons, changes, true);
+      if (fallback.size)
+        panel.body.append(el("h3", "", txt("转为历史文本，调用和结果分别计数", "As text, counting calls and results separately")));
     }
+    appendToolRows(panel, reasons, fallback, false);
   });
   open.setAttribute("aria-haspopup", "dialog");
   parent.append(open);
+}
+
+function toolExample(panel, name, { plan, index }) {
+  const label = txt("查看原文", "View record") + " · #" + (index + 1);
+  const show = action(label, "", () => {
+    const row = state.catalog.find((r) => r.key === plan.key);
+    panel.close();
+    if (!row)
+      return feedback(txt("找不到原会话，请刷新", "Chat unavailable. Refresh and try again."));
+    showCopyRecord(row, plan, index);
+  });
+  show.setAttribute("aria-label", name + " · " + label);
+  return show;
+}
+
+function appendToolRows(panel, reasons, groups, pairs) {
+  const total = (n) => n + (pairs
+    ? txt(" 对", n === 1 ? " pair" : " pairs")
+    : txt(" 条", n === 1 ? " record" : " records"));
+  for (const [reason, { examples, count }] of groups) {
+    const name = reasons[reason] || txt("格式不兼容", "Incompatible format");
+    const line = el("div", "tool-reason");
+    line.append(el("strong", "", name), el("span", "", total(count)));
+    panel.body.append(line);
+    if (examples.length === 1) {
+      line.append(toolExample(panel, name, examples[0]));
+      continue;
+    }
+
+    // Build links only on expansion. Keep chat titles and tool IDs private.
+    const list = el("div", "tool-examples");
+    list.hidden = true;
+    const label = examples.length + txt(" 条会话", " chats");
+    const toggle = action(label, "tool-disclosure", () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute("aria-expanded", String(!list.hidden));
+      if (list.childElementCount) return;
+      for (const example of examples) {
+        const agent = names[example.plan.key.split(":")[0]];
+        const chat = txt("会话 ", "Chat ") + (example.position + 1) + " · " + agent;
+        const entry = el("div", "tool-example");
+        entry.append(
+          el("span", "", chat),
+          el("span", "", total(example.count)),
+          toolExample(panel, name + " · " + chat, example),
+        );
+        list.append(entry);
+      }
+    });
+    toggle.prepend(icon("right"));
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-label", name + " · " + label);
+    line.append(toggle, list);
+  }
 }
 
 function credentialLocations(row, plan) {

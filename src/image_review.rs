@@ -155,10 +155,7 @@ impl Library {
                 (None, _) => ImageStatus::Original,
                 (Some(f), None) if f.images => ImageStatus::Embedded,
                 (Some(f), Some(failed))
-                    if f.tool_images(
-                        chat.tool_modes()[index] == crate::history::Mode::Native,
-                        failed,
-                    ) =>
+                    if f.tool_images(chat.tool_modes()[index].is_native(), failed) =>
                 {
                     if f.tools == Tools::Parts {
                         ImageStatus::Attached
