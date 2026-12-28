@@ -10,8 +10,8 @@ const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright-core");
 const binary = resolve(process.argv[2] || "target/debug/turnraft");
 const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "turnraft-stop-")));
-async function check(browser, en) {
-  const home = join(root, en ? "en" : "zh");
+async function check(browser, en, restart = false) {
+  const home = join(root, (en ? "en" : "zh") + (restart ? "-restart" : ""));
   const project = join(home, "bookstore");
   const dir = join(home, ".codex/sessions/2026/12/01");
   for (const path of [dir, project, join(home, ".claude"), join(home, ".qoder")])
@@ -214,6 +214,30 @@ async function check(browser, en) {
   assert.equal(await report.locator(".result-row button").count(), 2);
   assert.deepEqual(writes, keys.slice(0, 2));
   await shot("stopped", report);
+  const pendingStorage = () =>
+    page.evaluate(() =>
+      Object.entries(localStorage).filter(([key]) => key.startsWith("turnraft.pending.v1.")),
+    );
+  const saved = await pendingStorage();
+  assert.equal(saved.length, 1);
+  for (const value of [project, ...titles, ...keys, "data:image", "token", "receipt"])
+    assert(!JSON.stringify(saved).includes(value));
+  const entries = JSON.parse(saved[0][1]);
+  assert.equal(entries.length, 3);
+  assert.deepEqual(
+    entries.flatMap((e) => e.numbers),
+    [1],
+  );
+  if (restart) {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".pending-copy");
+    await page.click("#move-project");
+    await choose();
+    await page.waitForSelector("#write:enabled");
+    assert.match(await page.innerText("#losses"), en ? /1 image excluded/ : /1 张图片由你排除/);
+    await page.keyboard.press("Escape");
+    make(en ? "New session" : "新会话");
+  }
   if (en) {
     const path = join(dir, "rollout-sample-" + keys[4].split(":")[1] + ".jsonl");
     fs.appendFileSync(
@@ -225,7 +249,31 @@ async function check(browser, en) {
         }),
     );
   }
-  await page.click("#retry-project");
+  if (restart) {
+    const reopen = async () => {
+      await page.reload();
+      await page.locator("#stream article").first().waitFor();
+      await page.click("#back-project");
+      await page.waitForSelector(".pending-copy");
+    };
+    const file = join(dir, "rollout-sample-" + keys[3].split(":")[1] + ".jsonl");
+    fs.renameSync(file, file + ".moved");
+    await reopen();
+    assert.match(await page.innerText(".pending-copy small"), /2/);
+    assert.equal(await page.locator(".pending-label").count(), 2);
+    await page.click(".review-pending");
+    await page.waitForSelector("#write:enabled");
+    assert.equal(await page.locator("#project-items input:checked").count(), 2);
+    assert.equal(await page.locator("#targets input").count(), 1);
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await pendingStorage(), saved);
+    fs.renameSync(file + ".moved", file);
+    await reopen();
+    assert.equal(await page.locator(".pending-copy small").count(), 0);
+    assert.equal(await page.locator(".pending-label").count(), 3);
+    await shot("pending", page.locator("#project-panel"));
+    await page.click(".review-pending");
+  } else await page.click("#retry-project");
   await page.waitForSelector("#confirm[open]");
   const checked = await page
     .locator("#project-items input:checked")
@@ -236,8 +284,21 @@ async function check(browser, en) {
   assert.equal(attempts, 1);
   if (en) {
     assert.match(await page.innerText("#description"), /deselected/);
+    assert.equal(await page.locator(".source-changed:visible").count(), 1);
+    assert.equal(await page.locator(".fresh-all:visible").count(), 0);
     assert.match(await page.innerText("#write"), /2 copies/);
     await page.keyboard.press("Escape");
+    if (restart) {
+      await page.click(".clear-pending");
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await pendingStorage(), saved);
+      await page.click(".clear-pending");
+      await page.click(".desk-sheet[open] .primary");
+      await page.waitForSelector(".pending-copy", { state: "detached" });
+      assert.deepEqual(await pendingStorage(), []);
+      assert.deepEqual(writes, keys.slice(0, 2));
+      assert.equal(cli("list").sessions.length, 8);
+    }
   } else {
     assert.match(await page.innerText("#losses"), /1 张图片由你排除/);
     await page.click("#write");
@@ -245,6 +306,7 @@ async function check(browser, en) {
     assert.equal(await report.locator(".pending").count(), 0);
     assert(await report.locator("#retry-project").isHidden());
     assert.deepEqual(writes, keys);
+    assert.deepEqual(await pendingStorage(), []);
     const copies = cli("list").sessions.filter((r) => r.app === "claude");
     assert.equal(copies.length, keys.length);
     const screenshot = copies.find((r) => r.title === titles[4]);
@@ -256,6 +318,7 @@ async function check(browser, en) {
   await page.close();
   console.log(
     en ? "en" : "zh",
+    restart ? "reopened" : "immediate",
     "batch progress, stop, pending selection, image exclusions and retry passed",
   );
 }
@@ -266,7 +329,8 @@ async function main() {
     headless: true,
   });
   try {
-    for (const en of [false, true]) await check(browser, en);
+    for (const restart of [false, true])
+      for (const en of [false, true]) await check(browser, en, restart);
   } finally {
     await browser.close();
   }

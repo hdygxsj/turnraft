@@ -1705,3 +1705,35 @@ code {
   #report p { margin: 7px 0; }
   #report .buttons { margin-top: 12px; }
 }
+#pending-copies {
+  flex: none;
+  max-height: 24%;
+  overflow-y: auto;
+  background: var(--wash);
+  font-size: 13px;
+  color: var(--muted);
+}
+#pending-copies:empty { display: none; }
+#pending-copies p { margin: 9px var(--project-gutter); }
+.pending-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px var(--project-gutter);
+  border-bottom: 1px solid var(--rule);
+}
+.pending-copy small { width: 100%; font-size: 12px; padding-bottom: 4px; }
+.pending-copy button {
+  padding: 6px;
+  border-radius: 7px;
+  color: inherit;
+}
+.pending-copy .review-pending {
+  margin-left: auto;
+  color: var(--green);
+  font-weight: 620;
+}
+.review-pending:disabled { opacity: .55; }
+.pending-copy button:hover:enabled { background: var(--selected); }
+.source-changed { color: var(--green); margin-right: 7px; }

@@ -300,6 +300,7 @@ function showProject(path, rows, keep = false) {
     list.append(line);
   }
   list.scrollTop = scroll;
+  showPendingCopies(path, rows);
   syncSelection();
 }
 function syncSelection() {
@@ -351,13 +352,18 @@ async function reviewProject(retry = null) {
   lockProject(true, "checking");
   try {
     plans = await invoke("preview_project", { project, keys });
+    if (!retry) {
+      const { groups } = await pendingCopies.read(project, keys);
+      retry = pendingFilters(groups);
+    }
   } catch (e) {
     projectError(e);
     return;
   } finally {
     lockProject(false);
   }
-  const targets = Array.from(new Set(plans.flatMap((p) => p.targets)));
+  const targets = Array.from(new Set(plans.flatMap((p) => p.targets)))
+    .filter((to) => !retry?.to || retry.to === to);
   const issue = (item, to) =>
     item.duplicates[to]
       ? txt("同一来源版本，已选用 ", "Same version, using ") +
@@ -395,6 +401,9 @@ async function reviewProject(retry = null) {
       if (old.version !== p.version) changed.add(p.key);
       else for (const number of old.numbers) edits.toggle(p.key, number);
     }
+    if (retry.images.size) $("description").textContent += txt(
+      " · 待处理 " + retry.images.size + " 条", " · " + retry.images.size + " pending",
+    );
     if (changed.size) $("description").textContent += txt(
       "。部分会话已变化，已取消勾选，请重新检查图片。",
       ". Changed chats were deselected. Review their images again.",
@@ -491,7 +500,7 @@ async function reviewProject(retry = null) {
     if (!records.hidden) {
       if (flagged.length) records.append(option());
       const groups = [];
-      const better = previous.filter((p) => !p.privacy?.records && p.improvements?.[to]?.gain);
+      const better = previous.filter((p) => !p.privacy?.records && !changed.has(p.key) && p.improvements?.[to]?.gain);
       if (better.length) {
         const only = action(
           txt("仅选可多保留内容的 " + better.length + " 条", "Select only improved copies (" + better.length + ")"),
@@ -528,6 +537,7 @@ async function reviewProject(retry = null) {
               repeat,
               returning,
               sensitive,
+              changed,
               to,
               project,
               byKey,
@@ -644,6 +654,14 @@ async function reviewProject(retry = null) {
       const errors = results.filter((r) => r.error);
       const pending = results.filter((r) => r.not_started);
       const retryKeys = new Set([...errors, ...pending].map((r) => r.key));
+      const images = new Map();
+      for (const key of retryKeys) images.set(key, {
+        version: selectedPlans.get(key).version,
+        numbers: edits.numbers(key),
+        hiding,
+      });
+      // A storage failure must never replace the native result report.
+      const saved = await pendingCopies.record(project, to, results, images).catch(() => false);
       const dropped = plans.length - successful.length - retryKeys.size;
       checkedKeys = new Set(retryKeys);
       $("report-title").textContent = pending.length
@@ -655,15 +673,19 @@ async function reviewProject(retry = null) {
         errors.length ? t("failed") + " " + errors.length : "",
         pending.length ? txt("未开始 ", "Not started ") + pending.length : "",
       ].filter(Boolean).join(" · ");
-      $("retry-project").hidden = $("retry-note").hidden = !retryKeys.size;
+      $("retry-project").hidden = !retryKeys.size;
+      $("retry-note").hidden = !retryKeys.size && saved;
       $("retry-project").textContent = txt(
         "重新核对 " + retryKeys.size + " 条",
         "Review remaining (" + retryKeys.size + ")",
       );
       $("retry-project").className = successful.length === 1 ? "secondary" : "primary";
-      $("retry-note").textContent = txt(
-        "只重新核对失败和未开始的会话。确认后才会复制。",
-        "Review failed and unstarted sessions before copying again.",
+      $("retry-note").textContent = saved ? txt(
+        "待处理项已保存在本机，稍后可在项目的「批量复制」中重新核对。",
+        "Saved locally. Review pending sessions later in this project’s batch view.",
+      ) : txt(
+        "未能保存待处理记录。请在关闭前核对结果和图片选择。",
+        "Could not save pending changes. Check results and image choices before closing.",
       );
       const report = $("report");
       bindCopyChecks($("verify-report"), successful.map((r) => ({
@@ -731,13 +753,6 @@ async function reviewProject(retry = null) {
           if (!retrying || state.busy || toolPage || document.querySelector("dialog[open]")) return;
           if (checkedKeys.size !== retryKeys.size)
             return feedback(txt("部分会话已不在列表中，请检查选择。", "Some sessions are no longer listed. Check your selection."));
-          const images = new Map();
-          for (const key of retryKeys) {
-            if (excludedImages[key]) images.set(key, {
-              version: selectedPlans.get(key).version,
-              numbers: excludedImages[key],
-            });
-          }
           await reviewProject({images, hiding});
         }
       };
@@ -758,6 +773,7 @@ function copySelectionGroup({
   repeat,
   returning,
   sensitive,
+  changed,
   to,
   project,
   byKey,
@@ -799,7 +815,7 @@ function copySelectionGroup({
     },
   );
   all.classList.add(repeat ? "repeat-all" : "fresh-all");
-  if (items.length > 1 && !sensitive) detail.append(all);
+  if (items.length > 1 && !sensitive && !items.some((p) => changed.has(p.key))) detail.append(all);
   function toggle(key, on) {
     if (on) selected.add(key);
     else selected.delete(key);
@@ -828,6 +844,10 @@ function copySelectionGroup({
     const line = el("div", repeat ? "copy-record" : "fresh-record");
     const name = el("span", "", copyItemTitle(row, p));
     name.title = names[row.app] + " · " + name.textContent + " · " + row.key;
+    if (changed.has(p.key)) {
+      detail.open = true;
+      name.prepend(el("strong", "source-changed", txt("已变化", "Changed")));
+    }
     const gain = p.improvements?.[to]?.gain;
     const label = tick(name, selected.has(p.key), (on) => {
       toggle(p.key, on);

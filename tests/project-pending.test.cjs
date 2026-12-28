@@ -1,0 +1,90 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { pendingStore, pendingFilters } = require("../ui/project-pending.js");
+
+const project = "/test/library";
+const keys = ["codex:one", "codex:two"];
+const version = "a".repeat(64);
+global.names = { claude: "Claude Code", opencode: "OpenCode" };
+function storage() {
+  const data = new Map();
+  global.localStorage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  };
+  return data;
+}
+async function stop(store, to = "claude", numbers = [2], hash = version) {
+  return store.record(
+    project,
+    to,
+    [
+      { key: keys[0], error: "private-error" },
+      { key: keys[1], not_started: true },
+    ],
+    new Map(
+      keys.map((key) => [key, { version: hash, numbers, hiding: true, token: "private-token" }]),
+    ),
+  );
+}
+test("pending work stays scoped to the project and destination across partial retries", async () => {
+  const data = storage();
+  const store = pendingStore();
+  await stop(store);
+  await stop(store, "opencode", [1, 3]);
+  assert.equal(data.size, 1);
+  assert.doesNotMatch(JSON.stringify([...data]), /private|codex|library/);
+  const reloaded = pendingStore();
+  assert.equal((await reloaded.read("/other/library", keys)).groups.size, 0);
+  const { groups } = await reloaded.read(project, [keys[0], "codex:new"]);
+  assert.equal(groups.get("claude").total, 2);
+  assert.deepEqual([...groups.get("claude").images.keys()], [keys[0]]);
+  assert.equal(pendingFilters(groups).hiding, true);
+  assert.deepEqual(pendingFilters(groups).images.get(keys[0]).numbers.sort(), [1, 2, 3]);
+  await reloaded.record(project, "claude", [{ key: keys[0], receipt: {} }], new Map());
+  const later = (await pendingStore().read(project, keys)).groups;
+  assert.deepEqual([...later.get("claude").images.keys()], [keys[1]]);
+  assert.equal(later.get("opencode").total, 2);
+  await reloaded.record(project, "claude", [{ key: keys[1], previous: "existing" }], new Map());
+  assert.equal((await reloaded.read(project, keys)).groups.size, 1);
+  assert.equal(await reloaded.forget(project, "opencode"), true);
+  assert.equal(data.size, 0);
+});
+test("different pending versions invalidate image numbers for a mixed selection", async () => {
+  storage();
+  const store = pendingStore();
+  await stop(store);
+  await stop(store, "opencode", [3], "b".repeat(64));
+  const { groups } = await store.read(project, keys);
+  assert.equal(pendingFilters(groups).images.get(keys[0]).version, null);
+  assert.equal(groups.get("claude").images.get(keys[0]).version, version);
+});
+test("failed saves stay available in memory without reporting persistence", async () => {
+  const data = storage();
+  const store = pendingStore();
+  global.localStorage.setItem = () => {
+    throw Error("full");
+  };
+  assert.equal(await stop(store), false);
+  assert.equal(data.size, 0);
+  const { groups, unavailable } = await store.read(project, keys);
+  assert.equal(unavailable, true);
+  assert.equal(groups.get("claude").total, 2);
+  assert.equal((await pendingStore().read(project, keys)).groups.size, 0);
+});
+test("corrupt local entries never become selections or get overwritten", async () => {
+  const data = storage();
+  await stop(pendingStore());
+  const [id, raw] = [...data][0];
+  const rows = JSON.parse(raw);
+  rows[0].numbers = [1, 1];
+  const broken = JSON.stringify(rows);
+  data.set(id, broken);
+  const store = pendingStore();
+  const { groups, unavailable } = await store.read(project, keys);
+  assert.equal(unavailable, true);
+  assert.equal(groups.size, 0);
+  assert.equal(await stop(store), false);
+  assert.equal(data.get(id), broken);
+});

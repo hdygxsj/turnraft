@@ -82,7 +82,9 @@ If a newly eligible chat enters the selection or a selected source or repeat des
 
 ### Stop a batch and review the rest
 
-Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. This shortcut retains image exclusions only for unchanged sources. If a source with excluded images changed, inspect its images before selecting it again. Starting a separate batch resets image choices.
+Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. After a restart, open the project’s batch view and choose [Review](docs/batch-pending-en.png) next to the original destination. Only pending sessions in the current list enter the preview. Check the agent and archive filters if any are missing. Clear removes the pending entries and image choices for that destination, including hidden entries. It leaves chats and copies intact.
+
+Image exclusions carry over for unchanged sources. A new batch that includes the same sessions combines exclusions across pending destinations. Changed or flagged sessions require individual selection. Turnraft saves pending entries locally once it receives the results. A forced exit before the report may leave no record of unfinished work. Nothing resumes automatically.
 
 With `copy-project`, add `--progress` when writing to print counts to stderr. On macOS and Linux, Ctrl+C during writing stops at a session boundary. If any sessions remain unstarted, the command exits with a nonzero status. With `--json`, stdout includes those source IDs in `not_started` and the completed attempts in `results`. Review the remaining IDs with `--only` and `--dry-run` before retrying.
 

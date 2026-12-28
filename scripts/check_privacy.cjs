@@ -70,6 +70,7 @@ async function check(browser, en) {
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  let batchAttempts = 0;
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
@@ -95,6 +96,8 @@ async function check(browser, en) {
       assert.deepEqual(args.items.map((i) => i.key).sort(), [plain, risky].sort());
       const check = cli("copy", risky, "--to", args.to, "--hide-sensitive", "--dry-run");
       assert.equal(args.items.find((i) => i.key === risky).version, check.review.token);
+      if (++batchAttempts === 1)
+        return [{ key: risky, error: "fixture write failure" }, { key: plain, not_started: true }];
       return cli("copy-project", project, "--to", args.to, "--only", plain, "--only", risky, "--hide-sensitive").results;
     }
     if (cmd === "migrate")
@@ -212,6 +215,19 @@ async function check(browser, en) {
   await snapshot("filtered-project");
   await write.click();
   await page.locator("#report[open]").waitFor();
+  // Restore masking after a failure, but never restore a credential approval.
+  await page.click("#report button[value=close]");
+  await page.click(".review-pending");
+  await flagged.waitFor();
+  assert(await page.locator(".hide-sensitive-batch input").isChecked());
+  assert(!(await flagged.isChecked()));
+  assert.match(await write.textContent(), /1/);
+  assert.equal(batchAttempts, 1);
+  await flagged.check();
+  assert.match(await page.locator("#losses").innerText(), /2 条记录已隐藏|2 records withheld/);
+  await write.click();
+  await page.locator("#report[open]").waitFor();
+  assert.equal(batchAttempts, 2);
   const filtered = cli("list", "--agent", "claude").sessions;
   assert.equal(filtered.length, 2);
   const body = filtered.map((r) => JSON.stringify(cli("preview", r.key).chat)).join("");

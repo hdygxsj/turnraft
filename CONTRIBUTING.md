@@ -101,7 +101,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮、搜索类型筛选、跨页跳转后的焦点恢复，以及协作报告的定位和节选引用。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
 
-`cargo test --test migration interrupt_project_cli` 在 Unix 上用临时 SQLite 写锁控制复制进度，收到首条进度后向测试子进程发送 SIGINT，检查未开始清单和再次复制的结果。`scripts/check_project_stop.cjs` 在临时主目录中用真实 CLI 复制会话，用模拟进度通道控制停止时机，验证重新勾选、来源变化和图片排除。设置 `BATCH_STOP_SCREENSHOTS=1` 可生成中英文截图。
+`cargo test --test migration interrupt_project_cli` 在 Unix 上用临时 SQLite 写锁控制复制进度，收到首条进度后向测试子进程发送 SIGINT，检查未开始清单和再次复制的结果。`scripts/check_project_stop.cjs` 在临时主目录中用真实 CLI 复制会话，用模拟进度通道控制停止时机，验证重载后的选择、暂时缺失的会话、来源变化、图片排除和清除记录。另用 `scripts/check_privacy.cjs` 检查重试会沿用隐藏选项，敏感会话仍需手动勾选。设置 `BATCH_STOP_SCREENSHOTS=1` 可生成中英文截图。
 
 其余界面测试使用 Chrome 和锁定版本的 Playwright Core。协作查找脚本用 8,000 条合成消息检查分页、成员筛选、折叠指派、草稿和来自 Codex 的续聊。设置 `TEAM_HISTORY_SCREENSHOTS=1` 可以生成查找及跳转截图。
 
