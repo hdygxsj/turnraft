@@ -50,7 +50,7 @@ function initSearchResults() {
   function restore(context) {
     const entry = context.entries[context.index];
     const button = entry.link?.closest("details")?.open ? entry.link : entry.button;
-    setTool(context.activity ? "usage" : "find");
+    setTool(context.activity || context.usage ? "usage" : "find");
     const workspace = area();
     workspace.scrollTop = context.scroll;
     button.focus({ preventScroll: true });
@@ -61,7 +61,7 @@ function initSearchResults() {
   }
 
   function back(view) {
-    if (view && view !== (current?.activity ? "usage" : "find")) return false;
+    if (view && view !== (current?.activity || current?.usage ? "usage" : "find")) return false;
     if (!current || state.busy || document.querySelector("dialog[open]")) return false;
     restore(current);
     return true;
@@ -70,7 +70,8 @@ function initSearchResults() {
   function display(context) {
     current = context;
     const { entries, index, term } = context;
-    const label = context.activity ? txt("返回热力图", "Back to heatmap") : txt("返回搜索结果", "Back to results");
+    const label = context.usage ? txt("返回用量", "Back to usage")
+      : context.activity ? txt("返回热力图", "Back to heatmap") : txt("返回搜索结果", "Back to results");
     backButton.replaceChildren(icon("back"), label);
     backButton.title = label + (/Mac/.test(navigator.platform) ? " (⌘ [)" : " (Alt ←)");
     $("results-term").title = $("results-term").textContent = term || txt("最近会话", "Recent chats");
@@ -132,8 +133,8 @@ function initSearchResults() {
       const warning = el("div", "stale-search");
       const text = el("span", "", txt("原文已变化或无法读取。", "The source changed or is unavailable."));
       text.setAttribute("role", "alert");
-      warning.append(text, action(context.activity ? t("refresh") : txt("重新搜索", "Search again"), "", () => refreshPage()));
-      (button.closest(".hit-row, .heat-chat") || button).after(warning);
+      warning.append(text, action(context.activity || context.usage ? t("refresh") : txt("重新搜索", "Search again"), "", () => refreshPage()));
+      (button.closest(".hit-row, .heat-chat, .usage-chat") || button).after(warning);
       warning.scrollIntoView({ block: "nearest" });
       return;
     }
@@ -209,7 +210,10 @@ function initSearchResults() {
   function activity(entries, index, term) {
     return open({ entries, index, term, activity: true, scroll: area().scrollTop });
   }
-  return { back, bind, clear, activity };
+  function usage(entries, index) {
+    return open({ entries, index, term: t("usageTitle"), usage: true, scroll: area().scrollTop });
+  }
+  return { back, bind, clear, activity, usage };
 }
 
 if (typeof module !== "undefined") module.exports = { searchHitParts };

@@ -165,10 +165,16 @@ async fn review_project_repeats(
 
 use turnraft::config::{Config, Draft, Plan, Status};
 #[tauri::command]
-async fn usage() -> Result<turnraft::Usage, String> {
-    work(|| {
+async fn usage(by_session: Option<bool>) -> Result<turnraft::Usage, String> {
+    work(move || {
         Library::local()
-            .map(|lib| lib.usage())
+            .map(|lib| {
+                if by_session.unwrap_or(false) {
+                    lib.usage_by_session()
+                } else {
+                    lib.usage()
+                }
+            })
             .map_err(|e| e.to_string())
     })
     .await

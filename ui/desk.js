@@ -179,18 +179,20 @@ async function callNative(cmd, args) {
 function checkBudget(data) {
   const day = localDay(new Date());
   const today = data.rows.filter((x) => x.day === day);
-  const cost = today.reduce((a, x) => a + (x.cost_usd || 0), 0);
-  const line =
-    txt("今日", "Today") +
-    " · " +
-    number(today.reduce((a, x) => a + x.total, 0)) +
-    " tokens · ≈ $" +
-    cost.toFixed(3);
+  const summary = aggregate(today, "all").get("");
+  const cost = summary?.cost_usd;
+  const line = [
+    txt("今日", "Today"),
+    number(summary?.total || 0) + " tokens",
+    summary && (cost == null ? t("unpriced") : "≈ " + money(summary)),
+    cost != null && summary.unpriced_tokens ? t("partial") : "",
+    data.unreadable ? txt("数据不完整", "Incomplete data") : "",
+  ].filter(Boolean).join(" · ");
   if (window.__TAURI__?.core?.convertFileSrc)
     native("usage", line).catch(() => {});
   if (
     preferences.budget > 0 &&
-    cost >= preferences.budget &&
+    cost != null && cost >= preferences.budget &&
     preferences.sent !== day
   ) {
     preferences.sent = day;
@@ -235,7 +237,7 @@ function initDesk() {
       area().scrollTop = 0;
       page = "pets";
     }
-    if (page === "usage") { usageMode = "tokens"; usageFilter.range = 1; }
+    if (page === "usage") { usageMode = "tokens"; usageFilter.range = 1; usageFilter.focus = null; }
     if (page === "recent") {
       findText = findAgent = findProject = "";
       findKind = null;

@@ -64,7 +64,11 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
     sessions: [{row, version:"fixture", hits:[{kind:"mcp",name:"docs",tool:"get",ts:Date.now(),index:null,copied:true},
       {kind:"mcp",name:"docs",tool:"list",ts:Date.now(),index:null}]}],
   };
-  if (cmd === "usage") return {rows:[],unreadable:0,pricing:{models:[]}};
+  if (cmd === "usage") return {rows:[{
+    session:args.bySession?row.key:undefined, app:row.app, project:row.project, day:localDay(new Date()),
+    model:"fixture", provider:"example", input:10, output:6, read:4, write:0, other:0,
+    total:20, cost_usd:0.00025, unpriced_tokens:0
+  }],unreadable:0,pricing:{models:[]}};
   if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
   if (cmd === "preview") return {key: row.key, version:"fixture", targets: [], chat: {
     project: row.project, messages, skipped: {}
@@ -203,6 +207,16 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(document.querySelector(".team-reassign"), "Cannot reassign after dismissing summary");
   get("view-usage").click();
   await wait();
+  document.querySelector(".usage-drill").click();
+  document.querySelector(".usage-expand").click();
+  require(document.querySelector(".usage-detail dd").textContent === "10" &&
+    get("workspace").scrollWidth <= get("workspace").clientWidth + 1, "Usage details");
+  document.querySelector(".usage-open").click();
+  await wait();
+  require(!get("search-context").hidden, "Open chat from usage");
+  get("results-back").click();
+  require(document.querySelector(".usage-detail") && document.querySelector(".usage-scope").textContent==="fixture",
+    "Preserve usage scope and expanded details");
   document.querySelector(".usage-tabs button:last-child").click();
   await wait();
   require(get("heat-exclude").getAttribute("aria-pressed")==="true" &&

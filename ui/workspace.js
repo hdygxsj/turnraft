@@ -55,6 +55,7 @@ const toolLabels = {
     "首次切换前没有此文件，恢复时会移除它。",
     "This file was created by the first switch and will be removed.",
   ],
+  usageSessions: ["会话", "Chats"],
   usageTitle: ["Token 用量", "Token usage"],
   today: ["今天", "Today"],
   week: ["近 7 天", "7 days"],
@@ -83,6 +84,8 @@ const usageFilter = {
   project: null,
   range: 7,
   by: "model",
+  focus: null,
+  order: "total",
   search: "",
 };
 const protocols = {
@@ -173,9 +176,9 @@ async function refreshPage() {
         return;
       }
     }
-    const data = await invoke(toolPage === "usage" ? "usage" : "profiles", {
-      app: apiApp,
-    });
+    const data = toolPage === "usage"
+      ? await invoke("usage", { bySession: true })
+      : await invoke("profiles", { app: apiApp });
     if (request !== toolRequest) return;
     if (toolPage === "usage") {
       usageData = data;
@@ -302,7 +305,6 @@ async function previewChange(data, p, operation = "change") {
       dialog.querySelector(".problem").textContent = String(e);
   }
 }
-const measures = ["input", "output", "read", "write", "other"];
 const measureLabels = {
   input: "input",
   output: "output",
@@ -326,7 +328,8 @@ function usageMenu() {
         f.app = app;
         f.project = null;
         f.search = "";
-      usageMenu();
+        f.focus = null;
+        usageMenu();
         showUsage();
       }),
     );
@@ -358,6 +361,7 @@ function usageMenu() {
     ]) {
       const b = choice("", project === f.project, () => {
         f.project = project;
+        f.focus = null;
         update();
         showUsage();
       });
@@ -384,8 +388,6 @@ function usageMenu() {
   };
   update();
   side.append(filter, list);
-  if (usageData.unreadable)
-    side.append(el("div", "problem", usageData.unreadable + t("unreadable")));
 }
 function segments(items, key) {
   const node = el("div", "segments");
@@ -393,7 +395,10 @@ function segments(items, key) {
     node.append(
       choice(t(label), usageFilter[key] === value, () => {
         usageFilter[key] = value;
+        if (key === "range") usageFilter.focus = null;
         showUsage();
+        area().querySelector((key === "range" ? ".tool-heading" : ".breakdown") +
+          " [aria-pressed=true]")?.focus({ preventScroll: true });
       }),
     );
   return node;
@@ -405,27 +410,6 @@ function localDay(date) {
     String(date.getDate()).padStart(2, "0"),
   ].join("-");
 }
-function aggregate(rows, key) {
-  const groups = new Map();
-  for (const r of rows) {
-    const id = r[key] || "";
-    const g = groups.get(id) || {
-      total: 0,
-      input: 0,
-      output: 0,
-      read: 0,
-      write: 0,
-      other: 0,
-      cost_usd: 0,
-      unpriced_tokens: 0,
-    };
-    g.cost_usd += r.cost_usd ?? 0;
-    g.unpriced_tokens += r.unpriced_tokens;
-    for (const field of [...measures, "total"]) g[field] += r[field];
-    groups.set(id, g);
-  }
-  return groups;
-}
 function showUsage() {
   const area = $("workspace"),
     f = usageFilter;
@@ -434,6 +418,7 @@ function showUsage() {
   start.setDate(now.getDate() - f.range + 1);
   const rows = usageData.rows.filter(
     (r) =>
+      usageMatches(r, f.focus) &&
       (!f.app || r.app === f.app) &&
       (f.project === null || r.project === f.project) &&
       (!f.range || (r.day >= localDay(start) && r.day <= localDay(now))),
@@ -452,6 +437,18 @@ function showUsage() {
       ),
     ),
   );
+  if (f.focus?.length) {
+    const scopes = group(...f.focus.map(scopeButton));
+    scopes.id = "usage-scope";
+    area.append(scopes);
+  }
+  if (usageData.unreadable) {
+    const count = number(usageData.unreadable);
+    area.append(el("p", "usage-warning", txt(
+      "有 " + count + " 个数据源未能完整读取，用量和费用可能偏低。",
+      "Incomplete usage data from " + count + (usageData.unreadable === 1 ? " source." : " sources.") + " Totals may be low.",
+    )));
+  }
   const priceButton = action(t("prices"), "price-button", showPrices);
   priceButton.append(icon("right"));
   priceButton.setAttribute("aria-haspopup", "dialog");
@@ -483,24 +480,24 @@ function showUsage() {
   }
   const costs = el("div", "cost-summary");
   costs.append(el("span", "", t("cost")), el("strong", "", money(summary)));
-  if (summary.unpriced_tokens && summary.total > summary.unpriced_tokens) {
+  if (summary.unpriced_tokens) {
     costs.append(
       el(
         "span",
         "unpriced",
         number(summary.unpriced_tokens) +
-          " Token" +
-          (zh ? " " : "s ") +
-          t("unpriced"),
+          (zh ? " Token 未计价" : " unpriced tokens"),
       ),
     );
   }
   costs.append(priceButton);
   area.append(totals, costs);
-  if (f.range !== 1) area.append(trend(rows, keys, start, now));
+  if (f.range !== 1 && !f.focus?.some(x => x.key === "day"))
+    area.append(trend(rows, keys, start, now));
   const tabs = segments(
     [
-      ["model", "model"],["provider","vendor"],
+      ["session", "usageSessions"],
+      ["model", "model"], ["provider","vendor"],
       ["app", "origin"],
       ["project", "project"],
       ["day", "daily"],
@@ -508,6 +505,10 @@ function showUsage() {
     "by",
   );
   tabs.classList.add("breakdown");
+  if (f.by === "session") {
+    area.append(tabs, sessionUsage(rows));
+    return;
+  }
   const table = el("table", "usage-table"),
     head = table.createTHead().insertRow();
   const by = f.by;
@@ -529,11 +530,13 @@ function showUsage() {
   )) {
     const tr = body.insertRow(),
       cell = tr.insertCell();
-    cell.title = name;
-    if (by === "app") cell.append(badge(name));
-    else
-      cell.textContent =
-        by === "project" ? basename(name) : name || t(by==="provider"?"unknownProvider":"unknownModel");
+    const label = usageName(by, name);
+    const drill = action("", "usage-drill", () => drillUsage(by, name));
+    drill.title = txt("查看相关会话", "View chats") + " · " + (name || label);
+    drill.setAttribute("aria-label", txt("查看相关会话", "View chats") + " · " + label);
+    if (by === "app") drill.append(icon(name));
+    drill.append(el("span", "", label), icon("right"));
+    cell.append(drill);
     for (const k of cols) tr.insertCell().textContent = number(data[k]);
     const price = tr.insertCell();
     price.textContent = money(data);
@@ -584,8 +587,10 @@ function trend(rows, keys, start, now) {
   const tooltip = el("div", "chart-tip");
   tooltip.hidden = true;
   series.forEach(([day, point], i) => {
-    const slot = el("div", "slot");
-    slot.tabIndex = 0;
+    const slot = point.total
+      ? action("", "slot", () => drillUsage(monthly ? "month" : "day", day))
+      : el("div", "slot");
+    if (!point.total) slot.tabIndex = 0;
     const caption = [
       day + " · " + number(point.total),
       ...(point.total
@@ -600,7 +605,7 @@ function trend(rows, keys, start, now) {
         .filter((k) => point[k])
         .map((k) => t(measureLabels[k]) + " " + number(point[k])),
     ].join("\n");
-    slot.setAttribute("aria-label", caption);
+    slot.setAttribute("aria-label", caption + (point.total ? txt(" · 查看会话", " · View chats") : ""));
     slot.onmouseenter = slot.onfocus = () => {
       tooltip.textContent = caption;
       tooltip.hidden = false;

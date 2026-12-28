@@ -294,7 +294,11 @@ enum Command {
     /// Print the embedded standard API price table as JSON
     Prices,
     /// Report local daily token counters and estimated USD costs
-    Usage,
+    Usage {
+        /// Split each daily usage row by local session ID and return JSON
+        #[arg(long)]
+        by_session: bool,
+    },
     /// Compare destination sessions with their local copy receipts without modifying them
     CopyCheck {
         /// Destination session keys in report order, for example codex:UUID
@@ -567,9 +571,13 @@ fn main() -> Result<()> {
         Command::Plugins(cmd) => plugin_cli::run(cmd)?,
         Command::Skills(cmd) => skill_cli::run(cmd, args.json)?,
         Command::Prices => print!("{}", include_str!("../pricing.json")),
-        Command::Usage => {
-            let u = lib.usage();
-            if args.json {
+        Command::Usage { by_session } => {
+            let u = if by_session {
+                lib.usage_by_session()
+            } else {
+                lib.usage()
+            };
+            if args.json || by_session {
                 println!("{}", serde_json::to_string(&u)?)
             } else {
                 println!("{} tokens ({} unreadable sources)", u.total, u.unreadable);

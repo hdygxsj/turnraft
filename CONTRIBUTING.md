@@ -19,6 +19,8 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 验证热力图时，构建 CLI 后运行 `npm ci --prefix scripts --ignore-scripts` 和 `node scripts/check_activity.cjs target/debug/turnraft`。可用 `CHROME_BIN` 指定 Chromium。脚本在临时主目录中生成 Claude Code 会话，复制到 Codex 并追加调用。检查两种语言下的副本筛选、跨会话定位、键盘返回和过期版本提示。截图输出到 `target/activity-*.png`。macOS 可另用 `swift scripts/check_webkit.swift` 在最小窗口下检查 WebKit。
 
+用量回归用 `cargo test --locked --test pricing` 和 `node scripts/check_usage.cjs target/debug/turnraft`。浏览器检查通过临时主目录中的合成会话读取真实 CLI 汇总，覆盖价格未知、按日期和模型组合筛选、返回原文、列表分批加载和源文件变化。截图输出到 `target/usage-detail-*.png`。
+
 ## 源码打包
 
 在 Git 仓库根目录用 Python 3.11 或更高版本运行。默认打包当前提交。若要在提交前验证已暂存的文件，先检查 `git diff --cached`，再用 `python3 scripts/package_source.py --index`。两种模式都只读取选定 Git 树的文件内容，输出在 `target/dist/`。同版本的源码包会被替换。

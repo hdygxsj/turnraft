@@ -30,6 +30,8 @@ Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), in
 
 From the CLI, `turnraft search "checkout" --agent codex --kind result --page-size 50` returns matching tool results and counts for all record types. Use `--page 2 --snapshot SNAPSHOT` with the same options and the returned `snapshot` to reject changed results. Each page scans the local library again. No search index is stored. Results include unmasked excerpts.
 
+To investigate a spike in **Usage**, select a bar in the chart or a row label in the breakdown. In [Chats](docs/usage-detail-en.png), sort by tokens, estimated cost or unpriced tokens. Expand the amount for input, output and cache details. Open the title to read the chat, then select **Back to usage** to restore your filters. The CLI equivalent is `turnraft usage --by-session --json`. It includes local session IDs, project paths and provider names. Unknown prices remain unpriced.
+
 In **Usage**, open the [Skill or MCP heatmap](docs/activity-en.png). The default view excludes verified copied history and counts new calls made after the copy. Filter by day, open a hit and use the arrows to follow calls across chats. **Back to heatmap** restores the filters. Run `turnraft activity --history exclude-copied --json` for the same scope across all dates. The CLI defaults to all hits for compatibility.
 
 ## Upgrading from 0.6.0

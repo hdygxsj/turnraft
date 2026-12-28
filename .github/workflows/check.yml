@@ -53,6 +53,7 @@ jobs:
           export CHROME_BIN
           node scripts/check_reader.cjs target/release/turnraft
           node scripts/check_activity.cjs target/release/turnraft
+          node scripts/check_usage.cjs target/release/turnraft
           node scripts/check_brand.cjs target/release/turnraft
           node scripts/check_discovery.cjs target/release/turnraft
           node scripts/check_images.cjs target/release/turnraft

@@ -27,13 +27,20 @@ impl Tokens {
         self.other += x.other;
     }
 }
-#[derive(Serialize)]
-struct Row {
+#[derive(Serialize, Eq, PartialEq, Ord, PartialOrd)]
+struct Group {
     day: String,
     app: &'static str,
     project: String,
     model: String,
     provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+}
+#[derive(Serialize)]
+struct Row {
+    #[serde(flatten)]
+    group: Group,
     #[serde(flatten)]
     tokens: Tokens,
     total: u64,
@@ -48,28 +55,6 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     pub unpriced_tokens: u64,
     pricing: &'static pricing::Catalog,
-}
-type Groups = BTreeMap<(String, &'static str, String, String, String), (Tokens, pricing::Cost)>;
-fn record(
-    groups: &mut Groups,
-    ms: i64,
-    app: &'static str,
-    project: &str,
-    model: &str,
-    provider: &str,
-    tokens: Tokens,
-) {
-    if tokens.total() == 0 {
-        return;
-    }
-    if let Some(date) = DateTime::from_timestamp_millis(ms) {
-        let day = date.with_timezone(&Local).date_naive().to_string();
-        let (counts, cost) = groups
-            .entry((day, app, project.into(), model.into(), provider.into()))
-            .or_default();
-        counts.add(tokens);
-        cost.add(pricing::estimate(model, tokens, date));
-    }
 }
 fn count(v: &Value) -> u64 {
     v.as_u64().unwrap_or_default().min(u32::MAX as u64)
@@ -107,19 +92,76 @@ fn delta(info: &Value, prev: &mut Tokens) -> Tokens {
     t.input -= t.read;
     t
 }
-type MessageUsage = (i64, String, String, String, Tokens);
+struct MessageUsage {
+    ms: i64,
+    session: String,
+    project: String,
+    model: String,
+    provider: String,
+    tokens: Tokens,
+}
+
+impl MessageUsage {
+    fn update(&mut self, project: &str, model: &str, provider: &str, t: Tokens) {
+        if self.model.is_empty() {
+            self.model = model.into();
+        }
+        if self.provider.is_empty() {
+            self.provider = provider.into();
+        }
+        if self.project.is_empty() {
+            self.project = project.into();
+        }
+        let old = &mut self.tokens;
+        old.input = old.input.max(t.input);
+        old.output = old.output.max(t.output);
+        old.read = old.read.max(t.read);
+        old.write = old.write.max(t.write);
+        old.extended_write = old.extended_write.max(t.extended_write);
+    }
+}
 #[derive(Default)]
 struct Logs {
-    groups: Groups,
-    // Streaming assistant records may repeat or refine the same message.
-    messages: HashMap<(&'static str, String), MessageUsage>,
-    events: HashSet<(i64, u64, u64, u64)>,
+    by_session: bool,
+    groups: BTreeMap<Group, (Tokens, pricing::Cost)>,
+    // Some gateways reuse message IDs for different requests. The request
+    // identity travels with replays, unlike the path of the session file.
+    messages: HashMap<(&'static str, String), BTreeMap<String, MessageUsage>>,
+    events: HashSet<(String, i64, u64, u64, u64)>,
     anthropic: HashSet<String>,
 }
+
 impl Logs {
+    fn record(
+        &mut self,
+        ms: i64,
+        (app, key): (&'static str, &str),
+        project: &str,
+        model: &str,
+        provider: &str,
+        tokens: Tokens,
+    ) {
+        if tokens.total() == 0 {
+            return;
+        }
+        if let Some(date) = DateTime::from_timestamp_millis(ms) {
+            let group = Group {
+                day: date.with_timezone(&Local).date_naive().to_string(),
+                app,
+                project: project.into(),
+                model: model.into(),
+                provider: provider.into(),
+                session: self.by_session.then(|| key.into()),
+            };
+            let (counts, cost) = self.groups.entry(group).or_default();
+            counts.add(tokens);
+            cost.add(pricing::estimate(model, tokens, date));
+        }
+    }
     fn file(&mut self, source: &Source) -> Result<()> {
         let app = source.app.name();
-        let file = File::open(&source.path)?;
+        let (file, _) = open_transcript(&source.path)?;
+        let mut turn_id = String::new();
         let mut project = String::new();
         let mut model = String::new();
         let mut provider = String::new();
@@ -151,6 +193,7 @@ impl Logs {
                 let p = &v["payload"];
                 match v["type"].as_str() {
                     Some("session_meta" | "turn_context") => {
+                        turn_id = p["turn_id"].as_str().unwrap_or_default().into();
                         if let Some(s) = p["cwd"].as_str() {
                             project = s.into()
                         }
@@ -162,14 +205,22 @@ impl Logs {
                         }
                     }
                     Some("event_msg") if p["type"] == "token_count" && p["info"].is_object() => {
+                        let Some(ms) = adapters::timestamp(&v) else {
+                            partial = true;
+                            continue;
+                        };
                         let t = delta(&p["info"], &mut prev);
-                        if let Some(ms) = adapters::timestamp(&v) {
-                            // Forked sessions can replay the same cumulative snapshots.
-                            if t.total() > 0
-                                && self.events.insert((ms, prev.input, prev.output, prev.read))
-                            {
-                                record(&mut self.groups, ms, app, &project, &model, &provider, t)
-                            }
+                        // Forked sessions can replay the same cumulative snapshots.
+                        if t.total() > 0
+                            && self.events.insert((
+                                turn_id.clone(),
+                                ms,
+                                prev.input,
+                                prev.output,
+                                prev.read,
+                            ))
+                        {
+                            self.record(ms, (app, &source.key), &project, &model, &provider, t)
                         }
                     }
                     _ => (),
@@ -184,9 +235,6 @@ impl Logs {
             }
             let m = &v["message"];
             let u = &m["usage"];
-            let Some(ms) = adapters::timestamp(&v) else {
-                continue;
-            };
             let mut t = Tokens {
                 input: count(&u["input_tokens"]),
                 output: count(&u["output_tokens"]),
@@ -201,6 +249,10 @@ impl Logs {
             if t.total() == 0 {
                 continue;
             }
+            let Some(ms) = adapters::timestamp(&v) else {
+                partial = true;
+                continue;
+            };
             if app == "qoder-cli"
                 && !v["customProviderId"]
                     .as_str()
@@ -226,15 +278,19 @@ impl Logs {
                 let entry = self
                     .messages
                     .entry((app, id.into()))
-                    .or_insert_with(|| (ms, project.clone(), name.into(), provider.into(), t));
-                let old = &mut entry.4;
-                old.input = old.input.max(t.input);
-                old.output = old.output.max(t.output);
-                old.read = old.read.max(t.read);
-                old.write = old.write.max(t.write);
-                old.extended_write = old.extended_write.max(t.extended_write);
+                    .or_default()
+                    .entry(v["requestId"].as_str().unwrap_or_default().into())
+                    .or_insert_with(|| MessageUsage {
+                        ms,
+                        project: project.clone(),
+                        model: name.into(),
+                        provider: provider.into(),
+                        session: source.key.clone(),
+                        tokens: t,
+                    });
+                entry.update(&project, name, provider, t);
             } else {
-                record(&mut self.groups, ms, app, &project, name, provider, t)
+                self.record(ms, (app, &source.key), &project, name, provider, t)
             }
         }
         ensure!(!partial, "Incomplete log");
@@ -242,67 +298,118 @@ impl Logs {
     }
     fn db(&mut self, app: &'static str, path: &Path) -> Result<()> {
         let db = stores::open(path, false)?;
-        if app == "new-qoder" {
-            let mut stmt = db.prepare(
-                "SELECT min(m.created_at),s.cwd,s.model,max(m.turn_total_tokens)
-          FROM chat_session_messages m JOIN chat_sessions s ON m.session_id=s.session_id
-          WHERE m.turn_total_tokens>0 AND coalesce(m.source,'')!='cli-import'
-          GROUP BY m.session_id,coalesce(nullif(m.turn_id,''),m.message_id)",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                record(
-                    &mut self.groups,
-                    r.get(0)?,
-                    app,
-                    &r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    &r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    "",
-                    Tokens {
-                        other: r.get::<_, u32>(3)?.into(),
-                        ..Default::default()
-                    },
-                )
-            }
+        // A malformed value must not discard later rows. A failed SQLite
+        // step still stops the scan, and a partial source is reported once.
+        let sql = if app == "new-qoder" {
+            "SELECT min(CASE WHEN typeof(m.created_at)='integer' THEN m.created_at END),
+                    s.cwd,CAST(s.session_id AS TEXT),s.model,
+                    max(CASE WHEN typeof(m.turn_total_tokens)='integer' AND m.turn_total_tokens<=4294967295
+                        THEN m.turn_total_tokens END),
+                    max(typeof(m.created_at)!='integer' OR typeof(m.turn_total_tokens)!='integer'
+                        OR m.turn_total_tokens>4294967295)
+             FROM chat_session_messages m JOIN chat_sessions s ON m.session_id=s.session_id
+             WHERE m.turn_total_tokens>0 AND coalesce(m.source,'')!='cli-import'
+             GROUP BY m.session_id,coalesce(nullif(m.turn_id,''),m.message_id)"
         } else {
-            let mut stmt=db.prepare("SELECT m.time_created,s.directory,m.data FROM message m JOIN session s ON s.id=m.session_id WHERE json_valid(m.data) AND json_extract(m.data,'$.role')='assistant'")?;
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                let m: Value = serde_json::from_str(&r.get::<_, String>(2)?)?;
-                let u = &m["tokens"];
-                let mut t = Tokens {
-                    input: count(&u["input"]),
-                    output: count(&u["output"]) + count(&u["reasoning"]),
-                    read: count(&u["cache"]["read"]),
-                    write: count(&u["cache"]["write"]),
-                    extended_write: 0,
-                    other: 0,
-                };
-                t.other = count(&u["total"]).saturating_sub(t.total());
-                record(
-                    &mut self.groups,
-                    r.get(0)?,
-                    app,
-                    &r.get::<_, String>(1)?,
-                    m["modelID"].as_str().unwrap_or_default(),
-                    m["providerID"].as_str().unwrap_or_default(),
-                    t,
-                );
+            "SELECT m.time_created,s.directory,CAST(m.session_id AS TEXT),m.data
+             FROM message m JOIN session s ON s.id=m.session_id"
+        };
+        let mut stmt = db.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        let mut partial = false;
+        while let Some(row) = rows.next()? {
+            if app == "new-qoder" && row.get::<_, bool>(5)? {
+                partial = true;
+            }
+            if self.database_row(app, row).is_err() {
+                partial = true;
             }
         }
+        ensure!(!partial, "Incomplete usage data");
         Ok(())
     }
-    fn finish(mut self, unreadable: usize) -> Usage {
-        for ((app, _), (ms, project, model, provider, tokens)) in self.messages {
-            record(
-                &mut self.groups,
-                ms,
-                app,
-                &project,
-                &model,
-                &provider,
-                tokens,
+
+    fn database_row(&mut self, app: &'static str, row: &rusqlite::Row<'_>) -> Result<()> {
+        let (model, provider, tokens) = if app == "new-qoder" {
+            (
+                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                String::new(),
+                Tokens {
+                    other: row.get::<_, u32>(4)?.into(),
+                    ..Default::default()
+                },
             )
+        } else {
+            let m: Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            if m["role"] != "assistant" {
+                return Ok(());
+            }
+            let u = &m["tokens"];
+            let mut t = Tokens {
+                input: count(&u["input"]),
+                output: count(&u["output"]) + count(&u["reasoning"]),
+                read: count(&u["cache"]["read"]),
+                write: count(&u["cache"]["write"]),
+                ..Default::default()
+            };
+            t.other = count(&u["total"]).saturating_sub(t.total());
+            (
+                m["modelID"].as_str().unwrap_or_default().to_owned(),
+                m["providerID"].as_str().unwrap_or_default().to_owned(),
+                t,
+            )
+        };
+        if tokens.total() == 0 {
+            return Ok(());
+        }
+        let ms = row.get(0)?;
+        ensure!(
+            DateTime::from_timestamp_millis(ms).is_some(),
+            "Invalid usage date"
+        );
+        let project = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let id = row.get_ref(2)?.as_str()?;
+        ensure!(!id.trim().is_empty(), "Missing session ID");
+        self.record(
+            ms,
+            (app, &format!("{app}:{id}")),
+            &project,
+            &model,
+            &provider,
+            tokens,
+        );
+        Ok(())
+    }
+
+    fn finish(mut self, unreadable: usize) -> Usage {
+        for ((app, _), mut requests) in std::mem::take(&mut self.messages) {
+            // A streaming fragment can precede request metadata. Only fold
+            // it when this message has one unambiguous request in that chat.
+            if requests.len() == 2 && requests.contains_key("") {
+                let (_, unnamed) = requests.pop_first().unwrap();
+                let named = requests.values_mut().next().unwrap();
+                if unnamed.session == named.session {
+                    named.ms = named.ms.min(unnamed.ms);
+                    named.update(
+                        &unnamed.project,
+                        &unnamed.model,
+                        &unnamed.provider,
+                        unnamed.tokens,
+                    );
+                } else {
+                    requests.insert(String::new(), unnamed);
+                }
+            }
+            for msg in requests.into_values() {
+                self.record(
+                    msg.ms,
+                    (app, &msg.session),
+                    &msg.project,
+                    &msg.model,
+                    &msg.provider,
+                    msg.tokens,
+                );
+            }
         }
         let mut combined = pricing::Cost::default();
         let total = self
@@ -316,19 +423,13 @@ impl Logs {
         let rows = self
             .groups
             .into_iter()
-            .map(
-                |((day, app, project, model, provider), (tokens, cost))| Row {
-                    cost_usd: cost.usd(tokens.total()),
-                    unpriced_tokens: cost.unpriced,
-                    day,
-                    provider,
-                    app,
-                    project,
-                    model,
-                    tokens,
-                    total: tokens.total(),
-                },
-            )
+            .map(|(group, (tokens, cost))| Row {
+                cost_usd: cost.usd(tokens.total()),
+                unpriced_tokens: cost.unpriced,
+                group,
+                tokens,
+                total: tokens.total(),
+            })
             .collect();
         Usage {
             rows,
@@ -342,8 +443,20 @@ impl Logs {
 }
 impl Library {
     pub fn usage(&self) -> Usage {
-        let (files, mut unreadable) = self.sources();
-        let mut logs = Logs::default();
+        self.collect_usage(false)
+    }
+    /// Same counters and rates as usage(), with local session keys in each row.
+    pub fn usage_by_session(&self) -> Usage {
+        self.collect_usage(true)
+    }
+    fn collect_usage(&self, by_session: bool) -> Usage {
+        let (mut files, mut unreadable) = self.sources();
+        // Stable attribution for a request replayed in multiple branches.
+        files.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.path.cmp(&b.path)));
+        let mut logs = Logs {
+            by_session,
+            ..Default::default()
+        };
         if let Some(home) = self.homes.get("qoder-cli") {
             if let Ok(settings) = File::open(home.join("settings.json")) {
                 if let Ok(v) = serde_json::from_reader::<_, Value>(settings.take(4 * 1024 * 1024)) {
