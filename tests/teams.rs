@@ -29,6 +29,7 @@ impl Fixture {
                 r#"#!/bin/sh
 set -eu
 name=${0##*/}
+if [ "$name" = opencode ] && [ "$1" = --version ]; then echo 1.3.3; exit 0; fi
 echo "$name $* $PWD" >> "$HOME/log"
 cat > "$HOME/request"
 if grep -q '^TURNRAFT PLAN' "$HOME/request"; then
@@ -53,7 +54,9 @@ elif [ "$name" = qodercli ]; then
     echo "checked"
 else
     grep -q checked "$HOME/request"
+    echo '{"type":"step_start"}'
     echo '{"type":"text","part":{"text":"finished"}}'
+    echo '{"type":"step_finish","part":{"reason":"stop"}}'
 fi
 "#,
             )
@@ -2220,4 +2223,43 @@ fn partial_summary_requires_a_stopped_call_and_a_valid_report_in_this_turn() {
     let done = f.call(&args);
     assert_eq!(done["state"], "done");
     assert_eq!(done["chat"]["events"][5]["skipped_call"], 2);
+}
+
+#[test]
+fn opencode_probe_gets_no_task_and_bad_versions_never_start_a_turn() {
+    let f = Fixture::new();
+    let team = f.call(&[
+        "create",
+        "Isolated",
+        "--workspace",
+        f.project.to_str().unwrap(),
+        "--lead",
+        "opencode",
+        "--members",
+        "opencode:2",
+    ]);
+    let client = f.home.join("bin/opencode");
+    fs::write(
+        client,
+        r#"#!/bin/sh
+set -eu
+echo "$*" >>"$HOME/probes"
+cat >>"$HOME/received"
+if test "$1" = --version; then
+    echo "sensitive-probe-data"
+    exit 0
+fi
+echo "Unexpected task invocation" >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    let job = f.failed_job(&["chat", team["id"].as_str().unwrap(), "private assignment"]);
+    assert!(job["error"].as_str().unwrap().contains("OpenCode version"));
+    assert!(!job.to_string().contains("sensitive-probe-data"));
+    assert_eq!(
+        fs::read_to_string(f.home.join("probes")).unwrap(),
+        "--version\n"
+    );
+    assert!(fs::read(f.home.join("received")).unwrap().is_empty());
 }

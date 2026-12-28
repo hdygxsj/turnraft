@@ -81,6 +81,17 @@ If `teams say`, `teams approve` or `teams summarize` exits with `state` set to `
 
 In conversation mode, Codex members use a separate native thread for each approved assignment by default. Run `./turnraft teams show RUN_ID` and look up the delegation number in `chat.codex_threads`. For Claude Code members, look up the same call number in `chat.claude_threads`. Each verified entry contains `id` and the original `write` flag. A failed or cancelled Claude Code member can retain a session if the CLI saved the original assignment. Continuing it in Claude Code leaves the stopped task unchanged. A missing mapping means no verified session for that agent. The lead ID is in `codex.id` when the lead is Codex. Direct member follow-ups stay in the member thread. Use `./turnraft teams member-history RUN_ID --call 1` for up to ten later turns on the first assignment. To page backward, pass the returned `before` value as `--before N` until it is null. This reads local files only. It prints unmasked text. Set `TURNRAFT_CODEX_CHAT=exec` to use the legacy background member runner.
 
+## Run two OpenCode instances
+
+```sh
+./turnraft teams create review --workspace "$PWD" --lead opencode --members opencode:2 --write opencode:2
+./turnraft teams chat TEAM_ID "Delegate a small edit to the member, then read back the file."
+./turnraft teams approve RUN_ID --version VERSION
+./turnraft teams say RUN_ID "What changed?" --version NEW_VERSION
+```
+
+Use the returned IDs and latest version. Read the assignment before approving it. The CLI checks `opencode --version` before each task. Each instance gets its own temporary role, and OpenCode 2 runs with `--standalone`. The lead gets the team conversation on follow-up. OpenCode enforces the requested permissions and can treat the containing Git worktree as part of the project. Run only in trusted workspaces. Check for partial changes before retrying.
+
 ## OpenCode sessions
 
 The 2.6.7 CLI uses a separate session table. With both layouts present, Turnraft reads unique sessions from both and writes new copies to v2. An archived v2 ID stays hidden even if it exists in v1. A preview with `opencode_project_required` means the folder has no unique local project match. Run `opencode session list` in the exact folder, verify the project in OpenCode, then exit the client and back up its data. Repeat the preview before copying. Use `opencode session list` and `opencode --session ID` to check the copy. The session list, export, history in follow-up requests and usage after a fork were tested with a loopback provider on Linux arm64.

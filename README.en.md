@@ -215,6 +215,8 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 Select a workspace and a lead in Teams. Add a second Codex instance or a read-only Claude Code member. Send the lead a task, review its proposed delegation and approve it. This runs installed CLIs and can incur model charges.
 
+For an OpenCode pair, use `opencode` as the lead and grant write access only to `opencode:2`. These IDs select separate instances of the same installed CLI. Turnraft starts a fresh role for each invocation and forwards the team history on follow-up. It checks the CLI version before sending the task. [Tested with 1.3.3 and 2.6.7](docs/guide.md#用两个-opencode-实例协作). OpenCode enforces permissions and may include a containing Git worktree in its project boundary. Use trusted workspaces only.
+
 Press **⌘ F** or **Ctrl F** inside a team chat to find messages, assignments and reports across the full history, including collapsed tasks and synced Codex messages. Filter by member and open a result to jump to its source. **Back to results** keeps the search and position. **Jump to latest** returns to the end of the chat.
 
 ![Jump to a member report in a synthetic team conversation](docs/team-jump-en.png)

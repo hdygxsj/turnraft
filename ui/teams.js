@@ -1064,6 +1064,30 @@ function summaryRecovery(job, team) {
   return bar;
 }
 
+function openCodeFailure(error) {
+  if (/OpenCode version/.test(error))
+    return txt(
+      "无法确认 OpenCode 版本。请运行 opencode --version，检查是否为 1.x 或 2.x。本次未发送任务。",
+      "Check that opencode --version returns 1.x or 2.x. This task was not sent.",
+    );
+  if (error.includes("OPENCODE_CONFIG_CONTENT"))
+    return txt(
+      "请检查 OPENCODE_CONFIG_CONTENT 中的 JSON、Agent 配置和权限策略。本次未发送任务。",
+      "Check the JSON, agents and policies in OPENCODE_CONFIG_CONTENT. This task was not sent.",
+    );
+  if (/OpenCode (failed|reported an error)/.test(error))
+    return txt(
+      "OpenCode 执行失败。请核对模型、供应商和项目设置，重试前先检查文件改动。",
+      "OpenCode failed. Check the model, provider and project settings. Review file changes before retrying.",
+    );
+  if (error.includes("OpenCode") || error.includes("opencode returned no answer"))
+    return txt(
+      "没有收到完整的 OpenCode 回复。请先在客户端检查会话和文件改动。",
+      "No complete OpenCode reply. Check the session and file changes in the client.",
+    );
+  return "";
+}
+
 function teamFailure(job) {
   const modelIssue =
     /issue with the selected model|model[_ ]not[_ ]found|model .* does not exist/i.test(
@@ -1071,19 +1095,14 @@ function teamFailure(job) {
     );
   const note = el("div", "team-failure");
   note.setAttribute("role", "alert");
-  if (modelIssue) {
-    note.append(
-      el(
-        "p",
-        "problem",
-        instanceName(job.current) +
-          " · " +
-          txt(
-            "当前模型不可用，请检查模型名称和访问权限。",
-            "Model unavailable. Check the model name and access.",
-          ),
-      ),
-    );
+  const guidance = modelIssue
+    ? txt(
+        "当前模型不可用，请检查模型名称和访问权限。",
+        "Model unavailable. Check the model name and access.",
+      )
+    : teamClient(job.current) === "opencode" ? openCodeFailure(job.error) : "";
+  if (guidance) {
+    note.append(el("p", "problem", instanceName(job.current) + " · " + guidance));
     const detail = el("details");
     detail.append(
       el("summary", "", txt("查看原始错误", "Show original error")),
@@ -1352,10 +1371,7 @@ function renderTeamJob(job, team) {
     ),
   );
   main.append(meta, el("p", "team-text", job.task));
-  if (job.error)
-    main.append(
-      el("p", "problem", instanceName(job.current) + " · " + job.error),
-    );
+  if (job.error) main.append(teamFailure(job));
   const step = (agent, label, text, report, active) => {
     const block = el("section", "team-step");
     if (active) block.classList.add("is-current");

@@ -1,6 +1,7 @@
 //! Non-interactive client adapters. Only fixed binaries and flags are executable.
 //! A task, including any text supplied by a model, is always standard input.
 use super::*;
+mod opencode;
 pub(super) use crate::interrupt::stopped;
 use std::{
     ffi::OsString,
@@ -81,10 +82,20 @@ pub(super) fn tool_args(agent: &str, write: bool) -> [&'static str; 5] {
     ]
 }
 
-fn command(agent: &str, write: bool) -> Result<Command> {
-    let (exe, path) = locate(agent)?;
+fn base(exe: &Path, path: &OsString) -> Command {
     let mut c = Command::new(exe);
     c.env("PATH", path).env("NO_COLOR", "1");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c
+}
+
+fn command(agent: &str, write: bool, workspace: &Path, stop: &Path) -> Result<Command> {
+    let (exe, path) = locate(agent)?;
+    let mut c = base(&exe, &path);
     match agent {
         "codex" => {
             c.args([
@@ -106,21 +117,15 @@ fn command(agent: &str, write: bool) -> Result<Command> {
                 .args(tool_args(agent, write));
         }
         "opencode" => {
-            let mut permission = json!({"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","external_directory":"deny"});
-            if write {
-                permission["edit"] = json!("allow");
-            }
-            c.args(["run", "--format", "json"]).env(
-                "OPENCODE_CONFIG_CONTENT",
-                json!({"permission":permission,"share":"disabled"}).to_string(),
-            );
+            let inline = std::env::var_os("OPENCODE_CONFIG_CONTENT").unwrap_or_default();
+            let settings =
+                opencode::settings(inline.to_str().context("Invalid OPENCODE_CONFIG_CONTENT")?)?;
+            let mut probe = base(&exe, &path);
+            probe.arg("--version");
+            let version = run(probe, agent, workspace, stop, None, false)?;
+            opencode::configure(&mut c, &version, write, settings)?;
         }
         _ => bail!("Unknown client"),
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
     }
     Ok(c)
 }
@@ -143,27 +148,11 @@ pub fn shutdown() {
 }
 
 fn answer(agent: &str, raw: String) -> Result<String> {
-    let mut text = String::new();
-    if agent == "opencode" {
-        for line in raw.lines() {
-            let Ok(event) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if event["type"] == "error" {
-                bail!(
-                    "OpenCode: {}",
-                    crate::desk::redact(&event["error"].to_string())
-                );
-            }
-            if event["type"] == "text" {
-                if let Some(s) = event["part"]["text"].as_str() {
-                    text.push_str(s);
-                }
-            }
-        }
+    let text = if agent == "opencode" {
+        opencode::answer(&raw)?
     } else {
-        text = raw;
-    }
+        raw
+    };
     ensure!(!text.trim().is_empty(), "{agent} returned no answer");
     ensure!(text.len() <= 96 * 1024, "{agent} answer exceeded 96 KiB");
     Ok(text.trim().to_string())
@@ -188,23 +177,49 @@ pub(super) fn invoke_session(
     session: Option<Uuid>,
 ) -> Result<String> {
     ensure!(!stop.exists(), "Cancelled");
-    let mut input = tempfile::tempfile()?;
-    input.write_all(prompt.as_bytes())?;
-    input.rewind()?;
+    let agent = client(agent)?;
+    let mut cmd = command(agent, write, workspace, stop)?;
+    if let Some(id) = session {
+        ensure!(agent == "claude", "Unexpected member session");
+        cmd.arg("--session-id").arg(id.to_string());
+    }
+    let raw = run(cmd, agent, workspace, stop, Some(prompt), session.is_some())?;
+    answer(agent, raw)
+}
+
+// Keep the version check under the same cancellation and process-group
+// supervision as a real task, but give it neither task input nor a long timeout.
+fn run(
+    mut cmd: Command,
+    agent: &str,
+    workspace: &Path,
+    stop: &Path,
+    prompt: Option<&str>,
+    flush: bool,
+) -> Result<String> {
+    ensure!(!stop.exists(), "Cancelled");
+    let probe = prompt.is_none();
+    let (seconds, max_bytes) = if probe {
+        (10, 64 * 1024)
+    } else {
+        (900, 16 * 1024 * 1024)
+    };
+    let stdin = if let Some(prompt) = prompt {
+        let mut input = tempfile::tempfile()?;
+        input.write_all(prompt.as_bytes())?;
+        input.rewind()?;
+        Stdio::from(input)
+    } else {
+        Stdio::null()
+    };
     let mut out = tempfile::tempfile()?;
     let mut err = tempfile::tempfile()?;
     ensure!(
         workspace.canonicalize()? == workspace,
         "Workspace changed during the run"
     );
-    let agent = client(agent)?;
-    let mut cmd = command(agent, write)?;
-    if let Some(id) = session {
-        ensure!(agent == "claude", "Unexpected member session");
-        cmd.arg("--session-id").arg(id.to_string());
-    }
     cmd.current_dir(workspace)
-        .stdin(Stdio::from(input))
+        .stdin(stdin)
         .stdout(out.try_clone()?)
         .stderr(err.try_clone()?);
     let mut child = {
@@ -221,11 +236,11 @@ pub(super) fn invoke_session(
         loop {
             if stop.exists() || stopped() {
                 #[cfg(unix)]
-                if session.is_some() {
+                if flush {
                     // Claude buffers its transcript. Give just this member a
                     // bounded chance to flush on Ctrl+C. Keep the leader
                     // unreaped until group cleanup so its PID cannot be reused.
-                    // SAFETY: command() creates a private process group.
+                    // SAFETY: base() creates a private process group.
                     let sent = unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
                     if sent == 0 {
                         thread::sleep(Duration::from_millis(750));
@@ -234,11 +249,11 @@ pub(super) fn invoke_session(
                 bail!("Cancelled");
             }
             ensure!(
-                started.elapsed() < Duration::from_secs(900),
+                started.elapsed() < Duration::from_secs(seconds),
                 "{agent} timed out"
             );
             ensure!(
-                out.metadata()?.len() + err.metadata()?.len() <= 16 * 1024 * 1024,
+                out.metadata()?.len() + err.metadata()?.len() <= max_bytes,
                 "Excessive client output"
             );
             if let Some(status) = child.try_wait()? {
@@ -256,7 +271,17 @@ pub(super) fn invoke_session(
     }
     drop(ids);
     let status = wait?;
+    ensure!(
+        out.metadata()?.len() + err.metadata()?.len() <= max_bytes,
+        "Excessive client output"
+    );
     if !status.success() {
+        ensure!(!probe, "OpenCode version check failed");
+        if agent == "opencode" {
+            // A non-zero exit can dump request data, tool results or inline
+            // configuration. Do not persist raw diagnostics in team history.
+            bail!("OpenCode failed ({status}). Check the model, provider and workspace settings.");
+        }
         err.rewind()?;
         let mut message = vec![];
         err.take(4096).read_to_end(&mut message)?;
@@ -271,8 +296,8 @@ pub(super) fn invoke_session(
     }
     out.rewind()?;
     let mut raw = String::new();
-    out.take(16 * 1024 * 1024).read_to_string(&mut raw)?;
-    answer(agent, raw)
+    out.take(max_bytes).read_to_string(&mut raw)?;
+    Ok(raw)
 }
 
 // Each native lead or member has an independent stdio connection. Never retry a turn/start:

@@ -11,6 +11,10 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, Item, Table};
 
+pub(crate) fn opencode_settings(text: &str) -> Result<Value> {
+    recovery::values("opencode", text)
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Profile {
     #[serde(default)]

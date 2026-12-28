@@ -257,6 +257,27 @@ turnraft codex-check --project "$PWD" --refresh --json
 
 传入多个 ID 或使用 `--project` 时，JSON 按 `codex:UUID` 列出各条的状态和标志。空项目返回 `{}`。只传一个 ID 时保留原有返回格式。每次检查复用一个 Codex 进程，每批最多查询 100 条，遇到更多会话会自动分批。自动化脚本应逐条核对 `status`，尤其留意 `unavailable`。
 
+### 用两个 OpenCode 实例协作
+
+在「协作」里选 OpenCode 做主 Agent，点行尾的 ＋ 加入 OpenCode 2，只给第二个实例勾选「可写」。这里的数字代表组内实例。两者使用同一台机器上的同一个 CLI。
+
+1. 向主 Agent 发送「请指派 OpenCode 2 创建 member.txt，写入今天的任务名。你再读取文件核对内容」。
+2. 查看指派，核对目标和任务后再批准。成员写入共享目录，主 Agent 根据报告和读取结果回答。
+3. 在 Turnraft 继续追问。Turnraft 将当前协作组对话里的相关历史发给主 Agent。每次调用是独立的原生运行，不会续到同一个 OpenCode 会话。
+
+```sh
+turnraft teams create example --workspace "$PWD" --lead opencode --members opencode:2 --write opencode:2
+turnraft teams chat TEAM_ID "请指派第二个实例创建 member.txt，再读取并核对"
+turnraft teams approve RUN_ID --version VERSION
+turnraft teams say RUN_ID "上次核对了什么？" --version NEW_VERSION
+```
+
+把占位符换成前一条命令返回的组 ID、任务 ID 和最新版本。每次启动前会先运行 `opencode --version`，不向版本检查发送任务。无法识别版本时停止。遇到回复中断，先检查文件是否已有改动。Turnraft 只接收最终完成的回复，不会自动重发。
+
+已在 OpenCode 1.3.3 和 2.6.7 命令行中验证。每次调用都指定一个临时角色，避免继承项目默认 Agent 的额外权限。2.x 使用独立服务和[工具策略](https://opencode.ai/docs/policies/)。已有的 `OPENCODE_CONFIG_CONTENT` 在子进程中合并，不修改终端环境。客户端可能自行补充配置元数据。
+
+**只在可信项目运行。** 可写实例能修改文件。OpenCode 2 的编辑权限也用于[移除工作树](https://opencode.ai/docs/tools/)，因此工具列表中可能出现该操作。Turnraft 请求拒绝绝对路径的编辑资源和外部目录访问。OpenCode 判断边界时可能包含整个 Git 工作树。请勿把项目子目录当成独立沙箱。
+
 ### 写入与隐私
 
 - 新建组默认全员只读。勾选「可写」后，主 Agent 在对话中可直接修改文件，指派确认只约束成员的启动。旧组保留已设置的权限。命令行创建时需用 `--write` 指定可写的 Agent。

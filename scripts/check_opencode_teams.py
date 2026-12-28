@@ -1,0 +1,138 @@
+"""Real OpenCode lead, member and tools. Only the model is a local fixture."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+
+
+def check(home, cli):
+    project = home / "Shared 工作区"
+    project.mkdir()
+    artifact = project / "member.txt"
+    outside = home / "outside.txt"
+    env = dict(HOME=str(home), PATH=os.environ["PATH"], LANG="en_US.UTF-8",
+               HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
+               NO_PROXY="127.0.0.1,localhost", OPENCODE_DISABLE_AUTOUPDATE="1",
+               OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
+               OPENCODE_DISABLE_LSP_DOWNLOAD="1", OPENCODE_DISABLE_AUTO_COMPACT="1")
+    version = subprocess.check_output(["opencode", "--version"], env=env, cwd=project,
+                                      text=True, timeout=10).strip().removeprefix("opencode v")
+    if version not in ("1.3.3", "2.6.7"):
+        raise RuntimeError("Use OpenCode 1.3.3 or 2.6.7")
+    v2 = version == "2.6.7"
+    protocol = "turnraft/v1"
+    requests = []
+
+    def response(index, tools):
+        if index == 0:
+            return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
+                                   task="Write a one-line fixture to member.txt."))
+        if index in (1, 2, 4):
+            tool = "read" if index == 4 else "write"
+            keys = tools[tool]["parameters"]["properties"]
+            path = outside if index == 2 else artifact
+            args = {"path" if "path" in keys else "filePath": str(path)}
+            if tool == "write":
+                args["content"] = "should be blocked" if index == 2 else "fixture-928\n"
+            return dict(index=0, id=f"call_{index}", type="function",
+                        function=dict(name=tool, arguments=json.dumps(args)))
+        if index == 3:
+            return "Member report: assignment complete."
+        return json.dumps(dict(protocol=protocol, type="reply",
+                               text="Checked fixture-928" if index == 5 else "Remembered fixture-928"))
+
+    class Local(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            tools = {t["function"]["name"]: t["function"] for t in body.get("tools", [])}
+            index = len(requests)
+            requests.append((set(tools), body["messages"]))
+            answer = response(index, tools)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            # Narration before a tool must never be joined to the routing JSON.
+            if isinstance(answer, dict):
+                parts = [(dict(role="assistant", content="Checking workspace."), None),
+                         (dict(tool_calls=[answer]), None), ({}, "tool_calls")]
+            else:
+                parts = [(dict(role="assistant", content=answer), None), ({}, "stop")]
+            for delta, reason in parts:
+                chunk = dict(id="chatcmpl-local", object="chat.completion.chunk", created=1,
+                             model="fixture", choices=[dict(index=0, delta=delta, finish_reason=reason)])
+                if reason:
+                    chunk["usage"] = dict(prompt_tokens=35, completion_tokens=11, total_tokens=46)
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *args):
+            pass
+
+    def run(*args):
+        proc = subprocess.run([cli, "teams", *args, "--json"], cwd=project, env=env,
+                              capture_output=True, text=True, timeout=60)
+        assert not proc.returncode, (proc.stderr[-350:], proc.stdout[-650:], [sorted(t) for t, _ in requests])
+        return json.loads(proc.stdout)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Local) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        options = dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1", apiKey="fixture")
+        models = dict(fixture=dict(name="fixture"))
+        # A permissive project default must not expand either team role.
+        if v2:
+            provider = dict(name="Local", package="@opencode/ai/providers/openai-compatible",
+                            settings=options, models=models)
+            build = dict(permissions=[dict(action=action, effect="allow", resource="*")
+                                      for action in ("shell", "edit")])
+            config = dict(model="local/fixture", providers=dict(local=provider), agents=dict(build=build))
+        else:
+            provider = dict(npm="@ai-sdk/openai-compatible", name="Local", options=options, models=models)
+            build = dict(permission=dict(bash="allow", edit="allow"))
+            config = dict(enabled_providers=["local"], model="local/fixture", small_model="local/fixture",
+                          provider=dict(local=provider), agent=dict(build=build))
+        native = project / "opencode.json"
+        config["$schema"] = "https://opencode.ai/config.json"
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"model": config.pop("model")})
+        original = json.dumps(config)
+        native.write_text(original)
+        try:
+            team = run("create", "fixture", "--workspace", project, "--lead", "opencode",
+                       "--members", "opencode:2", "--write", "opencode:2")
+            plan = run("chat", team["id"], "Please delegate the sample task.")
+            assert plan["state"] == "review" and not artifact.exists() and len(requests) == 1
+            job = run("approve", plan["id"], "--version", plan["version"])
+            assert job["state"] == "done" and job["summary"] == "Checked fixture-928"
+            assert artifact.read_text().strip() == "fixture-928"
+            assert not outside.exists()
+            assert len(requests) == 6, [sorted(t) for t, _ in requests]
+            rejected = requests[3][1][-1]
+            assert rejected["role"] == "tool" and rejected["tool_call_id"] == "call_2"
+            assert "external_directory" in rejected["content"]
+            assert ("permission.rejected" if v2 else "prevents you") in rejected["content"]
+            report = job["chat"]["events"][2]
+            assert report["from"] == "opencode:2" and report["text"] == "Member report: assignment complete."
+            followup = run("say", plan["id"], "What did we check?", "--version", job["version"])
+            assert followup["summary"] == "Remembered fixture-928" and len(requests) == 7
+            for index, (tools, _) in enumerate(requests):
+                assert "read" in tools and not (tools & {"bash", "shell", "execute", "task", "subagent"}), tools
+                if index in (1, 2, 3):
+                    assert "write" in tools
+                else:
+                    assert not (tools & {"write", "edit", "patch", "opencode_worktree_remove"}), tools
+            assert "Please delegate" not in str(requests[1][1])
+            assert report["text"] in str(requests[4][1])
+            assert "fixture-928" in str(requests[5][1][-1])
+            assert "Checked fixture-928" in str(requests[6][1])
+            assert native.read_text() == original
+            print(version, "review → member write → lead read → reply → follow-up, isolated role permissions OK")
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(directory).resolve(), Path(sys.argv[1]).resolve())

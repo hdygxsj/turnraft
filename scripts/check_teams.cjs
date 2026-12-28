@@ -18,6 +18,8 @@ async function check(browser, en) {
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(bin);
   for (const [name, body] of Object.entries({
+    opencode: `if [ "$1" = --version ]; then echo "3.0.0"; exit 0; fi
+exit 1`,
     qodercli: `cat >"$HOME/lead"
 if grep -q '^TURNRAFT SUMMARY' "$HOME/lead"; then
   if grep -q '"unreported"' "$HOME/lead"; then
@@ -285,6 +287,20 @@ fi`,
   assert.equal(payload.unreported.call, 2);
   assert.equal(payload.reports.length, 1);
   assert(!JSON.stringify(payload).includes("sample-1"));
+  const unsupported = cli(
+    "create", "Compatibility", "--workspace", project, "--lead", "opencode",
+    "--members", "opencode:2",
+  );
+  const invalid = cli("chat", unsupported.id, "Version check");
+  assert.equal(invalid.state, "failed");
+  await page.reload();
+  await page.click("#view-teams");
+  await page.locator(".team-task").filter({ hasText: invalid.task }).click();
+  const hint = page.locator(".team-failure .problem");
+  await hint.waitFor();
+  assert((await hint.innerText()).includes(en ? "task was not sent" : "本次未发送任务"));
+  assert((await hint.innerText()).includes("opencode --version"));
+  assert.deepEqual(calls().filter((line) => line.startsWith("opencode ")), ["opencode --version"]);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
