@@ -9,6 +9,7 @@
     <script defer src="filters.js"></script>
     <script defer src="management.js"></script>
     <script defer src="navigation.js"></script>
+    <script defer src="project-progress.js"></script>
     <script defer src="projects.js"></script>
     <script defer src="copy-review.js"></script>
     <script defer src="copy-check.js"></script>
@@ -420,9 +421,11 @@
       <button type="button" id="verify-report" class="verify-copies" aria-haspopup="dialog" hidden></button>
       <button id="check-copies" type="button" class="check-codex" aria-haspopup="dialog" hidden></button>
       <div id="report-rows"></div>
+      <p id="retry-note" hidden></p>
       <form method="dialog" class="buttons">
-        <button class="secondary" value="close" data-t="close"></button
-        ><button
+        <button class="secondary" value="close" data-t="close"></button>
+        <button class="secondary" id="retry-project" value="retry" hidden></button>
+        <button
           class="primary"
           value="view"
           id="view-copies"

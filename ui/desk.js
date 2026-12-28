@@ -159,7 +159,9 @@ async function callNative(cmd, args) {
   }
   if (label && !(["export_session","export_plugin"].includes(cmd) && !result)) {
     const failed = (Array.isArray(result) && result.some((x) => x.error)) || (key === "cleanup" && result.failed.length > 0);
-    if (batchAlerts) batchAlerts[failed ? "fail" : "ok"]++;
+    const stopped = cmd === "migrate_project" && result.some((row) => row.not_started);
+    if (batchAlerts) batchAlerts[failed || stopped ? "fail" : "ok"]++;
+    else if (stopped) logNotice(txt("批量复制已停止", "Batch copy stopped"), "warn");
     else
       logNotice(
         label +

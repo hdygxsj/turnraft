@@ -44,7 +44,7 @@ function initProjects() {
     );
     syncSelection();
   };
-  $("move-project").onclick = reviewProject;
+  $("move-project").onclick = () => reviewProject();
   $("archive-selection").onclick = () => {
     const keys = projectRows
       .filter((r) => checkedKeys.has(r.key))
@@ -341,7 +341,7 @@ function projectError(error) {
   $("error-text").textContent = String(error);
   $("error").showModal();
 }
-async function reviewProject() {
+async function reviewProject(retry = null) {
   if (state.busy || !checkedKeys.size || !activeProject) return;
   const project = activeProject;
   const rows = projectRows.filter((r) => checkedKeys.has(r.key));
@@ -384,8 +384,22 @@ async function reviewProject() {
     plans.filter((p) => p.targets.includes(to) && selected.has(p.key));
   const initial = plans;
   let repeatsReview;
-  let hiding = false;
+  let hiding = retry?.hiding || false;
   const edits = imageEdits((to) => choose(to, true));
+  const changed = new Set();
+  if (retry) {
+    for (const p of plans) {
+      const old = retry.images.get(p.key);
+      if (!old) continue;
+      // An image number is only meaningful in the exact reviewed source.
+      if (old.version !== p.version) changed.add(p.key);
+      else for (const number of old.numbers) edits.toggle(p.key, number);
+    }
+    if (changed.size) $("description").textContent += txt(
+      "。部分会话已变化，已取消勾选，请重新检查图片。",
+      ". Changed chats were deselected. Review their images again.",
+    );
+  }
   async function choose(to, editing = false) {
     const modal = $("confirm");
     const task = Symbol();
@@ -467,13 +481,13 @@ async function reviewProject() {
         selected.add(p.key);
       }
     } else {
-      for (const p of fresh) if (!p.privacy?.records) selected.add(p.key);
+      for (const p of fresh) if (!p.privacy?.records && !changed.has(p.key)) selected.add(p.key);
     }
     const hasImages = options.some((p) => {
       const report = p.preservation?.[to];
       return report?.images || report?.omitted_images || report?.excluded_images;
     });
-    records.hidden = !previous.length && !original.length && !flagged.length && !hasImages;
+    records.hidden = !previous.length && !original.length && !flagged.length && !hasImages && !changed.size;
     if (!records.hidden) {
       if (flagged.length) records.append(option());
       const groups = [];
@@ -618,7 +632,7 @@ async function reviewProject() {
     if (!items.length) return;
     lockProject(true, "writing");
     try {
-      const results = await invoke("migrate_project", {
+      const results = await runProjectCopy({
         project,
         to,
         items,
@@ -628,16 +642,29 @@ async function reviewProject() {
       });
       const successful = results.filter((r) => r.receipt);
       const errors = results.filter((r) => r.error);
-      const dropped = plans.length - successful.length - errors.length;
-      const ids = new Set(successful.map((r) => r.key));
-      checkedKeys = new Set(errors.map((r) => r.key));
-      $("report-title").textContent = t("projectResult");
+      const pending = results.filter((r) => r.not_started);
+      const retryKeys = new Set([...errors, ...pending].map((r) => r.key));
+      const dropped = plans.length - successful.length - retryKeys.size;
+      checkedKeys = new Set(retryKeys);
+      $("report-title").textContent = pending.length
+        ? txt("复制已停止", "Copying stopped") : t("projectResult");
       $("report-info").textContent = [
         names[to],
-        t("created") + " " + ids.size,
-        t("omitted") + " " + dropped,
-        t("failed") + " " + errors.length,
-      ].join(" · ");
+        t("created") + " " + successful.length,
+        dropped ? t("omitted") + " " + dropped : "",
+        errors.length ? t("failed") + " " + errors.length : "",
+        pending.length ? txt("未开始 ", "Not started ") + pending.length : "",
+      ].filter(Boolean).join(" · ");
+      $("retry-project").hidden = $("retry-note").hidden = !retryKeys.size;
+      $("retry-project").textContent = txt(
+        "重新核对 " + retryKeys.size + " 条",
+        "Review remaining (" + retryKeys.size + ")",
+      );
+      $("retry-project").className = successful.length === 1 ? "secondary" : "primary";
+      $("retry-note").textContent = txt(
+        "只重新核对失败和未开始的会话。确认后才会复制。",
+        "Review failed and unstarted sessions before copying again.",
+      );
       const report = $("report");
       bindCopyChecks($("verify-report"), successful.map((r) => ({
         key: r.receipt.app + ":" + r.receipt.id,
@@ -657,7 +684,7 @@ async function reviewProject() {
       let destination;
       $("report-rows").replaceChildren(
         ...results.map((r) => {
-          const line = el("div", "result-row");
+          const line = el("div", r.not_started ? "result-row pending" : "result-row");
           const row = byKey.get(r.key);
           line.append(
             el("strong", "", copyItemTitle(row, selectedPlans.get(r.key))),
@@ -666,9 +693,11 @@ async function reviewProject() {
               : el(
                   "span",
                   "",
-                  r.previous
-                    ? txt("已有复制记录", "Previous copy")
-                    : messageCount(r.receipt.count),
+                  r.not_started
+                    ? txt("未开始", "Not started")
+                    : r.previous
+                      ? txt("已有复制记录", "Previous copy")
+                      : messageCount(r.receipt.count),
                 ),
           );
           if (r.receipt && successful.length > 1) {
@@ -693,14 +722,23 @@ async function reviewProject() {
         if (view) {
           await viewCopy(destination || successful[0].receipt);
         } else {
-          const failed = new Set(errors.map((r) => r.key));
+          const retrying = report.returnValue === "retry";
+          const nextScan = state.scan + 1;
           await scan();
-          if (batchMode && activeProject === project) {
-            checkedKeys = new Set(
-              projectRows.filter((r) => failed.has(r.key)).map((r) => r.key),
-            );
-            syncSelection();
+          if (state.scan !== nextScan || !batchMode || activeProject !== project) return;
+          checkedKeys = new Set(projectRows.filter((r) => retryKeys.has(r.key)).map((r) => r.key));
+          syncSelection();
+          if (!retrying || state.busy || toolPage || document.querySelector("dialog[open]")) return;
+          if (checkedKeys.size !== retryKeys.size)
+            return feedback(txt("部分会话已不在列表中，请检查选择。", "Some sessions are no longer listed. Check your selection."));
+          const images = new Map();
+          for (const key of retryKeys) {
+            if (excludedImages[key]) images.set(key, {
+              version: selectedPlans.get(key).version,
+              numbers: excludedImages[key],
+            });
           }
+          await reviewProject({images, hiding});
         }
       };
       report.showModal();

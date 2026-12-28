@@ -80,6 +80,12 @@ turnraft copy-project "$PWD" --from codex --to claude --improved-only --dry-run 
 
 If a newly eligible chat enters the selection or a selected source or repeat destination changes before confirmation, the CLI rejects the batch before writing. Each chat is checked again at write time. A later failure leaves completed copies intact. Preview again before retrying.
 
+### Stop a batch and review the rest
+
+Choose [Stop copying](docs/batch-progress-en.png) to finish the current session and keep completed copies. [Review remaining](docs/batch-stopped-en.png) opens a new preview for failed and unstarted sessions. Pick the destination and confirm again. This shortcut retains image exclusions only for unchanged sources. If a source with excluded images changed, inspect its images before selecting it again. Starting a separate batch resets image choices.
+
+With `copy-project`, add `--progress` when writing to print counts to stderr. On macOS and Linux, Ctrl+C during writing stops at a session boundary. If any sessions remain unstarted, the command exits with a nonzero status. With `--json`, stdout includes those source IDs in `not_started` and the completed attempts in `results`. Review the remaining IDs with `--only` and `--dry-run` before retrying.
+
 ### Leave images out of a copy
 
 In the copy dialog, open **View images** and choose **Exclude image**. **Include image** reverses the choice. Each occurrence is independent. The original chat stays intact. Tool results retain a `[Image excluded]` marker where each removed image appeared.

@@ -34,6 +34,10 @@ pub struct ProjectArgs {
     #[arg(long)]
     #[serde(skip)]
     dry_run: bool,
+    /// Print per-session progress to stderr while copying
+    #[arg(long, conflicts_with = "dry_run")]
+    #[serde(skip)]
+    progress: bool,
     /// Confirm the exact selection and options from --dry-run --json
     #[arg(long, conflicts_with = "dry_run")]
     #[serde(skip)]
@@ -341,9 +345,38 @@ impl ProjectArgs {
         let mut results = if ready.is_empty() {
             vec![]
         } else {
-            lib.copy_project_filtered(project, to, &ready, &repeats, &exclusions, &hidden)?
+            #[cfg(unix)]
+            turnraft::interrupt::watch_interrupts();
+            let request = turnraft::ProjectCopy {
+                project,
+                to,
+                items: &ready,
+                repeats: &repeats,
+                excluded: &exclusions,
+                hidden: &hidden,
+            };
+            lib.copy_project_controlled(request, |p| {
+                if self.progress {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "{}/{} processed, {} created, {} previous, {} failed",
+                        p.processed(),
+                        p.total,
+                        p.created,
+                        p.previous,
+                        p.failed
+                    );
+                }
+                !turnraft::interrupt::stopped()
+            })?
         };
+        let mut not_started = vec![];
         results.retain(|r| {
+            if r.not_started {
+                not_started.push(r.key.clone());
+                return false;
+            }
             if let Some(id) = &r.previous {
                 if !json {
                     println!(
@@ -359,10 +392,11 @@ impl ProjectArgs {
             true
         });
         if json {
-            println!(
-                "{}",
-                serde_json::json!({"results":results,"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates})
-            );
+            let mut report = serde_json::json!({"results":results,"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates});
+            if !not_started.is_empty() {
+                report["not_started"] = serde_json::json!(not_started);
+            }
+            println!("{report}");
         } else {
             for r in &results {
                 if let Some(receipt) = &r.receipt {
@@ -379,6 +413,16 @@ impl ProjectArgs {
                 }
             }
         }
+        if !json {
+            for key in &not_started {
+                println!("{}  not started", key.escape_debug());
+            }
+        }
+        ensure!(
+            not_started.is_empty(),
+            "Copy stopped with {} unstarted sessions. Completed copies were kept.",
+            not_started.len()
+        );
         ensure!(
             results.iter().all(|r| r.error.is_none()),
             "Some sessions failed. Check results before retrying."

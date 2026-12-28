@@ -1,15 +1,13 @@
 //! Non-interactive client adapters. Only fixed binaries and flags are executable.
 //! A task, including any text supplied by a model, is always standard input.
 use super::*;
+pub(super) use crate::interrupt::stopped;
 use std::{
     env,
     ffi::OsString,
     io::{Seek, Write},
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -173,25 +171,6 @@ fn command(agent: &str, write: bool) -> Result<Command> {
     Ok(c)
 }
 
-static STOP: AtomicBool = AtomicBool::new(false);
-pub(super) fn stopped() -> bool {
-    STOP.load(Ordering::SeqCst)
-}
-
-/// A CLI child runs in a separate process group, so Ctrl-C must also reach it.
-#[cfg(unix)]
-pub fn watch_interrupts() {
-    extern "C" fn interrupt(_: libc::c_int) {
-        STOP.store(true, Ordering::SeqCst);
-    }
-    // SAFETY: the handler performs only an atomic store. The desktop uses its
-    // own exit callback and never installs this CLI-only handler.
-    unsafe {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            libc::signal(signal, interrupt as *const () as libc::sighandler_t);
-        }
-    }
-}
 static CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 fn kill_group(pid: u32) {
     #[cfg(unix)]
@@ -203,7 +182,7 @@ fn kill_group(pid: u32) {
     let _ = pid;
 }
 pub fn shutdown() {
-    STOP.store(true, Ordering::SeqCst);
+    crate::interrupt::request_stop();
     for &id in CHILDREN.lock().unwrap().iter() {
         kill_group(id);
     }
@@ -276,7 +255,7 @@ pub(super) fn invoke_session(
         .stderr(err.try_clone()?);
     let mut child = {
         let mut ids = CHILDREN.lock().unwrap();
-        ensure!(!STOP.load(Ordering::SeqCst), "Closing");
+        ensure!(!stopped(), "Closing");
         let child = cmd
             .spawn()
             .with_context(|| format!("Cannot start {agent}"))?;

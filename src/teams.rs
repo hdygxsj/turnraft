@@ -19,7 +19,7 @@ pub(crate) fn native_chat_default() -> bool {
     std::env::var("TURNRAFT_CODEX_CHAT").as_deref() != Ok("exec")
 }
 #[cfg(unix)]
-pub use runner::watch_interrupts;
+pub use crate::interrupt::watch_interrupts;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

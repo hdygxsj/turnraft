@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::path::PathBuf;
-use turnraft::{Catalog, Library, Outcome, Preview, ProjectItem, Receipt, Selection};
+use turnraft::{Catalog, Library, Preview, ProjectItem, Receipt, Selection};
 
 async fn work<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -163,32 +163,6 @@ async fn review_project_repeats(
     .await
 }
 
-#[tauri::command]
-async fn migrate_project(
-    project: PathBuf,
-    to: String,
-    items: Vec<Selection>,
-    repeats: Option<std::collections::HashMap<String, String>>,
-    excluded_images: Option<std::collections::HashMap<String, Vec<usize>>>,
-    hide_sensitive: Option<std::collections::HashSet<String>>,
-) -> Result<Vec<Outcome>, String> {
-    work(move || {
-        Library::local()
-            .and_then(|lib| {
-                lib.copy_project_filtered(
-                    &project,
-                    &to,
-                    &items,
-                    &repeats.unwrap_or_default(),
-                    &excluded_images.unwrap_or_default(),
-                    &hide_sensitive.unwrap_or_default(),
-                )
-            })
-            .map_err(|e| e.to_string())
-    })
-    .await
-}
-
 use turnraft::config::{Config, Draft, Plan, Status};
 #[tauri::command]
 async fn usage() -> Result<turnraft::Usage, String> {
@@ -303,21 +277,29 @@ async fn skill_apply(
     .await
 }
 
+mod batch;
 mod companions;
 mod desktop;
 mod stroll;
 fn main() {
     tauri::Builder::default()
+        .manage(batch::Queue::default())
         .setup(desktop::setup)
         .on_window_event(|window, event| {
+            use tauri::Manager;
             if let ("pet", tauri::WindowEvent::Moved(p)) = (window.label(), event) {
-                use tauri::Manager;
                 if let Some(main) = window.get_webview_window("main") {
                     stroll::remember(&main, *p);
                 }
             }
+            if let ("main", tauri::WindowEvent::CloseRequested { api, .. }) =
+                (window.label(), event)
+            {
+                if batch::show_active(window.app_handle()) {
+                    api.prevent_close();
+                }
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                use tauri::Manager;
                 window.app_handle().exit(0);
             }
         })
@@ -345,7 +327,8 @@ fn main() {
             migrate,
             preview_project,
             review_project_repeats,
-            migrate_project,
+            batch::migrate_project,
+            batch::stop_project_copy,
             usage,
             profiles,
             save_profile,
@@ -357,9 +340,11 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("Failed to start Turnraft")
-        .run(|_, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                turnraft::teams::shutdown();
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } if batch::show_active(app) => {
+                api.prevent_exit()
             }
+            tauri::RunEvent::Exit => turnraft::teams::shutdown(),
+            _ => {}
         });
 }

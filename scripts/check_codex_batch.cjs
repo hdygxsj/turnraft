@@ -99,6 +99,7 @@ async function check(browser, en) {
     if (cmd === "preview_project")
       return cli(...batch(args.keys), "--dry-run").items;
     if (cmd === "migrate_project") {
+      args = args.request;
       const result = cli(...batch(args.items.map((x) => x.key))).results;
       copies = result.map((r) => r.receipt);
       original = copies.map((r) => fs.readFileSync(r.path));
@@ -136,7 +137,7 @@ async function check(browser, en) {
   });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "platform", { value: "MacIntel" });
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: async (text) => {

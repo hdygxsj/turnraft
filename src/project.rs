@@ -62,10 +62,38 @@ pub struct Selection {
 
 #[derive(Serialize)]
 pub struct Outcome {
+    /// The job stopped at a session boundary before this row was attempted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_started: bool,
     pub previous: Option<String>,
     pub key: String,
     pub receipt: Option<Receipt>,
     pub error: Option<String>,
+}
+
+/// One reviewed selection. Filters and repeat approvals are bound to source keys.
+pub struct ProjectCopy<'a> {
+    pub project: &'a Path,
+    pub to: &'a str,
+    pub items: &'a [Selection],
+    pub repeats: &'a HashMap<String, String>,
+    pub excluded: &'a HashMap<String, Vec<usize>>,
+    pub hidden: &'a HashSet<String>,
+}
+
+/// Counts only. Never stream source IDs, titles or message text over the progress channel.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectProgress {
+    pub total: usize,
+    pub created: usize,
+    pub previous: usize,
+    pub failed: usize,
+}
+
+impl ProjectProgress {
+    pub fn processed(&self) -> usize {
+        self.created + self.previous + self.failed
+    }
 }
 
 fn validate<'a>(project: &Path, keys: impl Iterator<Item = &'a str>) -> Result<()> {
@@ -303,13 +331,18 @@ impl Library {
         items: &[Selection],
         again: bool,
     ) -> Result<Vec<Outcome>> {
-        self.run_project(project, to, items, &HashMap::new(), &HashSet::new(), |_| {
-            if again {
-                Policy::Always
-            } else {
-                Policy::First
-            }
-        })
+        self.run_project(
+            ProjectCopy {
+                project,
+                to,
+                items,
+                repeats: &HashMap::new(),
+                excluded: &HashMap::new(),
+                hidden: &HashSet::new(),
+            },
+            again,
+            |_| true,
+        )
     }
 
     /// Only explicitly checked rows can replace their exact previous receipt.
@@ -346,6 +379,44 @@ impl Library {
         excluded: &HashMap<String, Vec<usize>>,
         hidden: &HashSet<String>,
     ) -> Result<Vec<Outcome>> {
+        self.copy_project_controlled(
+            ProjectCopy {
+                project,
+                to,
+                items,
+                repeats,
+                excluded,
+                hidden,
+            },
+            |_| true,
+        )
+    }
+
+    /// Return false from the callback to stop before the next session.
+    /// The returned outcomes always cover the entire selection in order.
+    pub fn copy_project_controlled(
+        &self,
+        batch: ProjectCopy<'_>,
+        proceed: impl FnMut(ProjectProgress) -> bool,
+    ) -> Result<Vec<Outcome>> {
+        self.run_project(batch, false, proceed)
+    }
+
+    fn run_project(
+        &self,
+        batch: ProjectCopy<'_>,
+        again: bool,
+        mut proceed: impl FnMut(ProjectProgress) -> bool,
+    ) -> Result<Vec<Outcome>> {
+        let ProjectCopy {
+            project,
+            to,
+            items,
+            repeats,
+            excluded,
+            hidden,
+        } = batch;
+        validate(project, items.iter().map(|s| s.key.as_str()))?;
         let keys: HashSet<_> = items.iter().map(|s| &s.key).collect();
         ensure!(
             hidden
@@ -363,30 +434,21 @@ impl Library {
             repeats.keys().all(|k| keys.contains(k)),
             "Unexpected repeat selection"
         );
-        self.run_project(project, to, items, excluded, hidden, |key| {
-            match repeats.get(key) {
-                Some(id) if id == "@origin" => Policy::Return,
-                Some(id) => Policy::Reviewed(id),
-                None => Policy::First,
-            }
-        })
-    }
-
-    fn run_project<'a>(
-        &self,
-        project: &Path,
-        to: &str,
-        items: &[Selection],
-        excluded: &HashMap<String, Vec<usize>>,
-        hidden: &HashSet<String>,
-        policy: impl Fn(&str) -> Policy<'a>,
-    ) -> Result<Vec<Outcome>> {
-        validate(project, items.iter().map(|s| s.key.as_str()))?;
-        let index = self.journal.open(true)?;
-        let mut scan = crate::Scan::new(self);
-        Ok(items
-            .iter()
-            .map(|s| {
+        let mut progress = ProjectProgress {
+            total: items.len(),
+            ..Default::default()
+        };
+        let mut results = Vec::with_capacity(items.len());
+        if proceed(progress) {
+            let index = self.journal.open(true)?;
+            let mut scan = crate::Scan::new(self);
+            for s in items {
+                let policy = match repeats.get(&s.key) {
+                    _ if again => Policy::Always,
+                    Some(id) if id == "@origin" => Policy::Return,
+                    Some(id) => Policy::Reviewed(id),
+                    None => Policy::First,
+                };
                 let result = scan.recheck(&s.key).and_then(|plan| {
                     ensure!(
                         plan.chat.project == project,
@@ -416,31 +478,53 @@ impl Library {
                             "Copy preview expired. Review the source and destination again."
                         );
                         let version = plan.version.clone();
-                        self.publish(plan, to, &version, &index, policy(&s.key))
+                        self.publish(plan, to, &version, &index, policy)
                     } else {
-                        self.publish(plan, to, &s.version, &index, policy(&s.key))
+                        self.publish(plan, to, &s.version, &index, policy)
                     }
                 });
-                match result {
-                    Ok(receipt) => Outcome {
-                        previous: None,
-                        key: s.key.clone(),
-                        receipt: Some(receipt),
-                        error: None,
-                    },
+                results.push(match result {
+                    Ok(receipt) => {
+                        progress.created += 1;
+                        Outcome {
+                            not_started: false,
+                            previous: None,
+                            key: s.key.clone(),
+                            receipt: Some(receipt),
+                            error: None,
+                        }
+                    }
                     Err(e) => {
                         let previous = e
                             .downcast_ref::<crate::copies::Previous>()
                             .map(|p| p.0.clone());
+                        if previous.is_some() {
+                            progress.previous += 1;
+                        } else {
+                            progress.failed += 1;
+                        }
                         Outcome {
+                            not_started: false,
                             key: s.key.clone(),
                             receipt: None,
                             error: previous.is_none().then(|| e.to_string()),
                             previous,
                         }
                     }
+                });
+                // Only signal after publication and its receipt transaction have finished.
+                if !proceed(progress) {
+                    break;
                 }
-            })
-            .collect())
+            }
+        }
+        results.extend(items[results.len()..].iter().map(|s| Outcome {
+            not_started: true,
+            key: s.key.clone(),
+            receipt: None,
+            previous: None,
+            error: None,
+        }));
+        Ok(results)
     }
 }

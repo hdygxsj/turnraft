@@ -5,6 +5,7 @@ mod doctor;
 pub use doctor::Diagnostics;
 mod history;
 mod image_review;
+pub mod interrupt;
 pub use history::{Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, ToolReason};
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
@@ -18,7 +19,7 @@ mod scan;
 use scan::Scan;
 mod stores;
 pub mod teams;
-pub use project::{Outcome, ProjectFilter, ProjectItem, Selection};
+pub use project::{Outcome, ProjectCopy, ProjectFilter, ProjectItem, ProjectProgress, Selection};
 use stores::STORES;
 
 use adapters::{adapter, Adapter, ADAPTERS};

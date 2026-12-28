@@ -89,6 +89,7 @@ async function check(browser, en) {
         ...args.keys.flatMap((k) => ["--only", k]),
       ).items;
     if (cmd === "migrate_project") {
+      args = args.request;
       assert.deepEqual(args.hideSensitive, [risky]);
       assert.deepEqual(args.excludedImages, {});
       assert.deepEqual(args.items.map((i) => i.key).sort(), [plain, risky].sort());
@@ -101,7 +102,7 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript(() => {
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
   });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
   const choose = (target) =>

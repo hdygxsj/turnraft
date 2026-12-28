@@ -308,6 +308,122 @@ fn batch_rechecks_scope_and_stale_sources_and_keeps_successful_copies() {
 }
 
 #[test]
+fn stopping_a_batch_keeps_finished_receipts_and_skips_unstarted_sources() {
+    use turnraft::{ProjectCopy, Selection};
+    let s = Store::new();
+    let project = s.root.path();
+    let rows = (0..5).map(|_| s.sample()).collect::<Vec<_>>();
+    let keys = rows.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let selection = s
+        .lib
+        .preview_project(project, &keys)
+        .unwrap()
+        .into_iter()
+        .map(|p| Selection {
+            key: p.key,
+            version: p.version,
+        })
+        .collect::<Vec<_>>();
+    let options = ProjectCopy {
+        project,
+        to: "claude",
+        items: &selection,
+        repeats: &Default::default(),
+        excluded: &Default::default(),
+        hidden: &Default::default(),
+    };
+    let untouched = fs::read(&rows[3].1).unwrap();
+    let old = s
+        .lib
+        .migrate_project(project, "claude", &selection[..1])
+        .unwrap();
+    fs::write(
+        &rows[1].1,
+        format!("{}\n{}", s.meta(), item("user", "modified")),
+    )
+    .unwrap();
+    // Even a missing source is unattempted if it follows the stop boundary.
+    let removed = fs::read(&rows[4].1).unwrap();
+    fs::remove_file(&rows[4].1).unwrap();
+    let mut steps = vec![];
+    let outcomes = s
+        .lib
+        .copy_project_controlled(options, |p| {
+            assert_eq!(p.total, 5);
+            steps.push((p.created, p.previous, p.failed));
+            p.processed() < 3
+        })
+        .unwrap();
+    assert_eq!(steps, [(0, 0, 0), (0, 1, 0), (0, 1, 1), (1, 1, 1)]);
+    assert_eq!(
+        outcomes[0].previous.as_ref(),
+        Some(&old[0].receipt.as_ref().unwrap().id)
+    );
+    assert!(outcomes[1].error.is_some());
+    let created = outcomes[2].receipt.as_ref().unwrap();
+    assert!(created.path.exists());
+    assert_eq!(outcomes.len(), 5);
+    for (i, row) in outcomes.iter().enumerate() {
+        assert_eq!(row.key, keys[i]);
+        assert_eq!(row.not_started, i >= 3);
+        if row.not_started {
+            assert!(row.receipt.is_none() && row.previous.is_none() && row.error.is_none());
+        }
+    }
+    assert_eq!(fs::read(&rows[3].1).unwrap(), untouched);
+    fs::write(&rows[4].1, removed).unwrap();
+    let reviewed = s.lib.preview_project(project, &keys).unwrap();
+    assert_eq!(reviewed[2].copies["claude"], created.id);
+    assert!(reviewed[3..].iter().all(|p| p.copies.is_empty()));
+    let retry = s
+        .lib
+        .migrate_project(project, "claude", &selection[3..])
+        .unwrap();
+    assert!(retry.iter().all(|r| r.receipt.is_some() && !r.not_started));
+    assert_eq!(
+        s.lib
+            .list()
+            .sessions
+            .iter()
+            .filter(|r| r.app == "claude")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn batch_stop_before_first_write_and_late_stop_do_not_misreport_success() {
+    use turnraft::{ProjectCopy, Selection};
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let version = s.lib.preview(&key).unwrap().version;
+    let items = [Selection { key, version }];
+    let repeats = Default::default();
+    let excluded = Default::default();
+    let hidden = Default::default();
+    let options = || ProjectCopy {
+        project: s.root.path(),
+        to: "claude",
+        items: &items,
+        repeats: &repeats,
+        excluded: &excluded,
+        hidden: &hidden,
+    };
+    let stopped = s.lib.copy_project_controlled(options(), |_| false).unwrap();
+    assert!(stopped[0].not_started);
+    assert_eq!(s.lib.list().sessions.len(), 1);
+    let completed = s
+        .lib
+        .copy_project_controlled(options(), |p| p.processed() < p.total)
+        .unwrap();
+    assert!(completed[0].receipt.is_some() && !completed[0].not_started);
+    assert!(serde_json::to_value(&completed[0])
+        .unwrap()
+        .get("not_started")
+        .is_none());
+}
+
+#[test]
 fn project_cli_preview_and_write_create_separate_conversations() {
     let s = Store::new();
     s.sample();
@@ -774,6 +890,92 @@ fn batch_result(c: &mut Command) -> Value {
     let o = c.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_project_cli_prints_unstarted_keys_and_retry_only_writes_the_rest() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        time::Duration,
+    };
+    let s = Store::new();
+    s.sample();
+    batch_result(&mut batch_command(&s));
+    for _ in 0..6 {
+        s.sample();
+    }
+    let reviewed = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(reviewed["ready"], 6);
+    // A write lock allows preflight reads but prevents publication until
+    // we have received the first progress line and signalled the child.
+    let db = rusqlite::Connection::open(s.root.path().join(".turnraft/copies.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut child = batch_command(&s)
+        .args([
+            "--progress",
+            "--review",
+            reviewed["review"]["token"].as_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lines = std::thread::spawn(move || {
+        let mut log = vec![];
+        for line in BufReader::new(stderr).lines() {
+            let line = line.unwrap();
+            if log.is_empty() {
+                let _ = tx.send(line.clone());
+            }
+            log.push(line);
+        }
+        log
+    });
+    let progress = rx.recv_timeout(Duration::from_secs(15)).ok();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    assert!(pid > 0);
+    // SAFETY: signal only our own live, unreaped CLI subprocess.
+    if child.try_wait().unwrap().is_none() {
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    }
+    db.execute_batch("ROLLBACK").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let log = lines.join().unwrap();
+    assert_eq!(
+        progress.as_deref(),
+        Some("0/6 processed, 0 created, 0 previous, 0 failed"),
+        "{log:?}"
+    );
+    assert!(!out.status.success());
+    assert!(log.last().unwrap().contains("Copy stopped"));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let completed = report["results"].as_array().unwrap();
+    assert!(completed.len() <= 1 && completed.iter().all(|r| r["receipt"].is_object()));
+    let remaining = report["not_started"].as_array().unwrap();
+    assert_eq!(remaining.len() + completed.len(), 6);
+    let mut expected = remaining.clone();
+    let mut actual = batch_result(batch_command(&s).arg("--dry-run"))["selected"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for v in [&mut expected, &mut actual] {
+        v.sort_by_key(|k| k.as_str().unwrap().to_string());
+    }
+    assert_eq!(expected, actual);
+    let retry = batch_result(batch_command(&s).arg("--progress"));
+    assert_eq!(retry["results"].as_array().unwrap().len(), remaining.len());
+    assert!(retry.get("not_started").is_none());
+    assert_eq!(
+        batch_result(batch_command(&s).arg("--dry-run"))["previous"]
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
 }
 
 #[test]

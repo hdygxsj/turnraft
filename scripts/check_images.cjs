@@ -80,6 +80,7 @@ async function check(browser, en) {
     }
     if (allowed && cmd === allowed) {
       allowed = null;
+      if (cmd === "migrate_project") args = args.request;
       if (cmd === "migrate") {
         assert.deepEqual(args.excludedImages,[1,3]);
         written = cli("copy",args.key,"--to",args.to,"--review",args.token,...skip(args.excludedImages));
@@ -115,7 +116,7 @@ async function check(browser, en) {
   });
   await page.exposeFunction("layoutError", (message) => errors.push(message));
   await page.addInitScript(() => {
-    window.__TAURI__ = { core: { invoke: window.bridge } };
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
     window.addEventListener("error", (event) => {
       if (event.message?.includes("ResizeObserver")) window.layoutError(event.message);
     });

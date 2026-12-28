@@ -101,6 +101,7 @@ async function check(browser, en) {
         ...args.keys.flatMap((key) => ["--only", key]),
       ).items;
     if (cmd === "migrate_project") {
+      args = args.request;
       if (args.to === "codex") {
         const key = "claude:" + lastCopy.id;
         assert.equal(writes, 2);
@@ -156,7 +157,7 @@ async function check(browser, en) {
   });
   await page.addInitScript(
     (archiveId) => {
-      window.__TAURI__ = { core: { invoke: window.bridge } };
+      window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
       if (archiveId)
         localStorage.setItem(
           "turnraft.library.v1",

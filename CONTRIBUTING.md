@@ -101,6 +101,8 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮、搜索类型筛选、跨页跳转后的焦点恢复，以及协作报告的定位和节选引用。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
 
+`cargo test --test migration interrupt_project_cli` 在 Unix 上用临时 SQLite 写锁控制复制进度，收到首条进度后向测试子进程发送 SIGINT，检查未开始清单和再次复制的结果。`scripts/check_project_stop.cjs` 在临时主目录中用真实 CLI 复制会话，用模拟进度通道控制停止时机，验证重新勾选、来源变化和图片排除。设置 `BATCH_STOP_SCREENSHOTS=1` 可生成中英文截图。
+
 其余界面测试使用 Chrome 和锁定版本的 Playwright Core。协作查找脚本用 8,000 条合成消息检查分页、成员筛选、折叠指派、草稿和来自 Codex 的续聊。设置 `TEAM_HISTORY_SCREENSHOTS=1` 可以生成查找及跳转截图。
 
 协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。协作列表测试使用真实的 Turnraft CLI 和模拟的 Codex 客户端，验证仅刷新选中的成员、拒绝打开账号不可见的主会话，并模拟向 macOS 发送打开请求。用 `MEMBER_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文截图。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。
@@ -122,6 +124,7 @@ node scripts/check_export.cjs target/release/turnraft
 node scripts/check_codex_list.cjs target/release/turnraft
 node scripts/check_codex_batch.cjs target/release/turnraft
 node scripts/check_batch.cjs target/release/turnraft
+node scripts/check_project_stop.cjs target/release/turnraft
 node scripts/check_profiles.cjs target/release/turnraft
 node scripts/check_provider_impact.cjs target/release/turnraft
 ```
