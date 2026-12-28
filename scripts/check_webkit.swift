@@ -60,8 +60,13 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
   }
   if (cmd === "inspect_export") return messages.map((m,i) =>
     ({record:i+1, kind:"Assistant", text:m.text}));
+  if (cmd === "desk_request" && args.req.op === "activity") return {
+    sessions: [{row, version:"fixture", hits:[{kind:"mcp",name:"docs",tool:"get",ts:Date.now(),index:null,copied:true},
+      {kind:"mcp",name:"docs",tool:"list",ts:Date.now(),index:null}]}],
+  };
+  if (cmd === "usage") return {rows:[],unreadable:0,pricing:{models:[]}};
   if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
-  if (cmd === "preview") return {key: row.key, targets: [], chat: {
+  if (cmd === "preview") return {key: row.key, version:"fixture", targets: [], chat: {
     project: row.project, messages, skipped: {}
   }};
   return {};
@@ -196,6 +201,19 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
     confirm.innerText.includes("#2"), "Partial summary confirmation offscreen");
   dialog.querySelector("button.secondary").click();
   require(document.querySelector(".team-reassign"), "Cannot reassign after dismissing summary");
+  get("view-usage").click();
+  await wait();
+  document.querySelector(".usage-tabs button:last-child").click();
+  await wait();
+  require(get("heat-exclude").getAttribute("aria-pressed")==="true" &&
+    get("heat-only").querySelector("span").textContent==="1", "Copy history filter");
+  get("heat-all").click();
+  document.querySelector(".heat-jump").click();
+  await wait();
+  require(!get("search-context").hidden && get("results-count").textContent==="1 / 2", "Activity navigation");
+  get("results-back").click();
+  require(!get("workspace").hidden && get("heat-all").getAttribute("aria-pressed")==="true" &&
+    get("workspace").scrollWidth <= get("workspace").clientWidth + 1, "Back to heatmap");
   report("OK");
 })().catch(e => report(String(e)));
 })();

@@ -17,6 +17,8 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 桌面开发用 `cargo run --locked -p turnraft-desktop`。前端文件位于 `ui/`。UI 改动请检查浅色与深色、中英文、键盘操作及 820 × 540 最小窗口。下拉菜单沿用 `ui/picker.js`。
 
+验证热力图时，构建 CLI 后运行 `npm ci --prefix scripts --ignore-scripts` 和 `node scripts/check_activity.cjs target/debug/turnraft`。可用 `CHROME_BIN` 指定 Chromium。脚本在临时主目录中生成 Claude Code 会话，复制到 Codex 并追加调用。检查两种语言下的副本筛选、跨会话定位、键盘返回和过期版本提示。截图输出到 `target/activity-*.png`。macOS 可另用 `swift scripts/check_webkit.swift` 在最小窗口下检查 WebKit。
+
 ## 源码打包
 
 在 Git 仓库根目录用 Python 3.11 或更高版本运行。默认打包当前提交。若要在提交前验证已暂存的文件，先检查 `git diff --cached`，再用 `python3 scripts/package_source.py --index`。两种模式都只读取选定 Git 树的文件内容，输出在 `target/dist/`。同版本的源码包会被替换。

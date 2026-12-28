@@ -256,3 +256,30 @@ button.heat-box:is(:hover, :focus-visible, [aria-pressed="true"]) {
     gap: 10px;
   }
 }
+.heat-history {
+  margin-top: 14px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.heat-history .choice {
+  gap: 7px;
+  padding-inline: 10px;
+  font-size: 12px;
+}
+.heat-history span {
+  font-variant-numeric: tabular-nums;
+}
+.heat-history + .heat-metrics {
+  margin-top: 20px;
+}
+.heat-warning {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.heat-hit small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

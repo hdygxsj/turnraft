@@ -123,8 +123,17 @@ impl Adapter for Codex {
 struct CodexReader {
     chat: Chat,
     events: Vec<(usize, Message)>,
+    history_turn: usize,
+    display_turn: usize,
 }
 impl Reader for CodexReader {
+    fn activity_turn(&self) -> usize {
+        if self.history_turn == 0 {
+            self.display_turn
+        } else {
+            self.history_turn
+        }
+    }
     fn accept(&mut self, v: Value) -> Result<()> {
         let p = &v["payload"];
         let ts = timestamp(&v);
@@ -149,12 +158,18 @@ impl Reader for CodexReader {
                     Role::Assistant
                 };
                 if let Some(m) = visible(r, &p["message"], ts, &mut Skipped::default()) {
+                    self.display_turn += usize::from(m.user_text());
                     self.events.push((self.chat.messages.len(), m));
                 }
             }
             (Some("response_item"), Some("message")) => {
                 if let Some(r) = role(&p["role"]) {
+                    let start = self.chat.messages.len();
                     blocks(&mut self.chat, r, &p["content"], ts);
+                    self.history_turn += self.chat.messages[start..]
+                        .iter()
+                        .filter(|m| m.user_text())
+                        .count();
                 } else {
                     self.chat.skipped.other += 1;
                 }

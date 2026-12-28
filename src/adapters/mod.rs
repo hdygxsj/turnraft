@@ -33,6 +33,10 @@ pub(crate) trait Adapter: Sync {
     ) -> Result<()>;
 }
 pub(crate) trait Reader {
+    // Only Codex has native activity events outside the portable history.
+    fn activity_turn(&self) -> usize {
+        0
+    }
     fn accept(&mut self, record: Value) -> Result<()>;
     fn finish(self: Box<Self>) -> Result<Chat>;
 }

@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+pub(crate) const CODEX_ERROR_PREFIX: &str = "[Tool error]\n";
 mod pairing;
 pub(crate) use pairing::Mode;
 pub use pairing::{ToolIdChange, ToolReason};
@@ -169,20 +170,19 @@ impl Message {
                     .join("\n");
             }
             if native && format.tools == Tools::Responses && *error {
-                const PREFIX: &str = "[Tool error]\n";
-                self.text.insert_str(0, PREFIX);
+                self.text.insert_str(0, CODEX_ERROR_PREFIX);
                 if !blocks.is_empty() {
                     for block in blocks.iter_mut() {
                         if let ToolBlock::Text { start, end } = block {
-                            *start += PREFIX.len();
-                            *end += PREFIX.len();
+                            *start += CODEX_ERROR_PREFIX.len();
+                            *end += CODEX_ERROR_PREFIX.len();
                         }
                     }
                     blocks.insert(
                         0,
                         ToolBlock::Text {
                             start: 0,
-                            end: PREFIX.len() - 1,
+                            end: CODEX_ERROR_PREFIX.len() - 1,
                         },
                     );
                 }

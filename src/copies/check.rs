@@ -239,8 +239,27 @@ impl Library {
 
     fn check_one(&self, key: &str, index: &Index, scan: &mut Scan<'_>) -> Result<CopyCheck> {
         let dest = destination_parts(key)?;
-        let (chat, _) = scan.inspect(key, |_| {})?;
+        let (chat, _) = scan.inspect(key)?;
         self.check_destination(dest, index, &chat)
+    }
+
+    // A read-only source or a chat with no receipt has no provable
+    // copied prefix. An edited receipt must remain distinguishable.
+    pub(crate) fn copied_records(&self, key: &str, index: &Index, chat: &Chat) -> Result<usize> {
+        let Ok(dest) = destination_parts(key) else {
+            return Ok(0);
+        };
+        if !index.linked && !index.has_checks {
+            return Ok(0);
+        }
+        let check = self.check_destination(dest, index, chat)?;
+        match check.status {
+            CopyStatus::Match | CopyStatus::Extended => {
+                Ok(check.saved.context("Missing copy receipt")?.records)
+            }
+            CopyStatus::NoReceipt => Ok(0),
+            _ => bail!("Cannot verify copied history"),
+        }
     }
 
     fn check_destination(

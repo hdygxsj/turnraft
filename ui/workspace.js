@@ -112,7 +112,7 @@ function initWorkspace() {
   for (const name of ["usage", "api", "skills",...deskViews.map(v=>v[0])])
     $("view-" + name).onclick = () => {
       if (!state.busy && toolPage !== name) {
-        if (name === "find" && searchResults.back()) return;
+        if (searchResults.back(name)) return;
         setTool(name);
         refreshPage();
       }

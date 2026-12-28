@@ -1655,6 +1655,13 @@ fn structured_claude_mcp_results_retain_service_images_and_activity() {
         keys.push(new);
     }
     let stats = f.run(&["activity"]);
+    let filtered = f.run(&["activity", "--history", "exclude-copied"]);
+    let copied = f.run(&["activity", "--history", "only-copied"]);
+    assert_eq!(filtered["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["sessions"][0]["row"]["key"], key);
+    assert_eq!(copied["sessions"].as_array().unwrap().len(), 4);
+    assert_eq!(stats["unverified_copies"], 0);
+    assert_eq!(stats["history_unavailable"], false);
     for key in keys {
         let hits = stats["sessions"]
             .as_array()
@@ -1673,6 +1680,12 @@ fn structured_claude_mcp_results_retain_service_images_and_activity() {
             .any(|h| h["name"] == "docs__v2" && h["tool"] == "lookup" && h["index"] == 2));
     }
     assert!(!stats.to_string().contains("sample-input"));
+    let journal = f.dir.path().join(".turnraft/copies.sqlite");
+    fs::write(&journal, "broken receipt store").unwrap();
+    let degraded = f.run(&["activity", "--history", "exclude-copied"]);
+    assert_eq!(degraded["history_unavailable"], true);
+    assert_eq!(degraded["sessions"].as_array().unwrap().len(), 5);
+    assert_eq!(fs::read_to_string(journal).unwrap(), "broken receipt store");
     assert_eq!(fs::read(&source).unwrap(), before);
 }
 

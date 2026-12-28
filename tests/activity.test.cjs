@@ -72,3 +72,28 @@ test("MCP tool filters retain the server and exclude skills", () => {
     [0, 1, 2, 3, 4],
   );
 });
+
+test("copied history is optional and continuations keep their original indices", () => {
+  const row = { app: "codex", project: "/a" };
+  const hits = [
+    { ...skill(0), index: 12 },
+    { ...skill(-1), copied: true, index: 2 },
+    { ...skill(-2, "deploy"), copied: true, index: 1 },
+  ];
+  const data = [{ row, hits, version: "v1" }];
+  const scope = (history, extra = {}) =>
+    activitySummary(data, "skill", { project: null, history, ...extra }, now, key);
+  const recent = scope();
+  assert.deepEqual(recent.history, { exclude: 1, only: 2, all: 3 });
+  assert.equal(recent.rows[0].version, "v1");
+  assert.deepEqual(recent.rows[0].hits.map(h => h.index), [12]);
+  assert.equal(recent.days.size, 1);
+  assert.equal(recent.counts.has("deploy"), false);
+  assert.deepEqual(scope("only").rows[0].hits.map(h => h.index), [2, 1]);
+  assert.equal(scope("all", { name: "draw" }).count, 2);
+  assert.equal(scope("only", { name: "draw", day: key(now) }).rows.length, 0);
+  assert.equal(scope("exclude", { name: "deploy" }).history.only, 1);
+  assert.equal(scope("all", { app: "claude" }).history.all, 0);
+  assert.equal(scope("only", { detail: "read" }).count, 0);
+  assert.equal(scope("only", { weeks: 1, project: "/b" }).count, 0);
+});

@@ -5,6 +5,7 @@ const activityFilter = {
   app: "",
   project: null,
   weeks: 26,
+  history: "exclude",
   name: "",
   day: "",
   detail: "",
@@ -23,6 +24,7 @@ function openActivity(kind, name = "", alias = "") {
     detail: "",
     search: "",
     weeks: name ? 0 : 26,
+    history: "exclude",
   });
   setTool("usage");
   refreshPage();
@@ -76,10 +78,11 @@ function activitySummary(sessions, kind, f, now, dayKey) {
     days = new Map(),
     details = new Map(),
     rows = [];
+  const history = { exclude: 0, only: 0, all: 0 };
   let count = 0,
     unknown = 0;
   const inc = (map, id) => map.set(id, (map.get(id) || 0) + 1);
-  for (const { row, hits } of sessions) {
+  for (const { row, hits, version, unverified_copy } of sessions) {
     if (
       (f.app && row.app !== f.app) ||
       (f.project !== null && row.project !== f.project)
@@ -95,7 +98,14 @@ function activitySummary(sessions, kind, f, now, dayKey) {
           : "";
       if (f.weeks && (!day || day < start || day > end)) continue;
       const detail = hit.tool || hit.evidence;
-      if (!f.detail || detail === f.detail) inc(counts, hit.name);
+      const scope = hit.copied ? "only" : "exclude";
+      const matchDetail = !f.detail || detail === f.detail;
+      if (matchDetail && (!f.name || f.name === hit.name)) {
+        history[scope]++;
+        history.all++;
+      }
+      if (f.history !== "all" && (f.history || "exclude") !== scope) continue;
+      if (matchDetail) inc(counts, hit.name);
       if (f.name && f.name !== hit.name) continue;
       inc(details, detail);
       if (f.detail && detail !== f.detail) continue;
@@ -104,10 +114,10 @@ function activitySummary(sessions, kind, f, now, dayKey) {
       count++;
       if (!f.day || day === f.day) active.push(hit);
     }
-    if (active.length) rows.push({ row, hits: active });
+    if (active.length) rows.push({ row, hits: active, version, unverified_copy });
   }
   rows.sort((a, b) => (b.hits[0].ts ?? 0) - (a.hits[0].ts ?? 0));
-  return { counts, days, details, rows, count, unknown, start, end };
+  return { counts, days, details, rows, count, unknown, start, end, history };
 }
 
 function heatLevel(n, max) {
@@ -149,11 +159,9 @@ function showActivity(data) {
     f.day = "";
     summary = activitySummary(data.sessions, usageMode, f, now, localDay);
   }
-  if (f.detail && !summary.details.has(f.detail)) {
-    f.detail = "";
-    f.day = "";
-    summary = activitySummary(data.sessions, usageMode, f, now, localDay);
-  }
+  // Keep the selected tool across history changes, even when its only
+  // records are in a verified copy.
+  if (f.detail && !summary.details.has(f.detail)) summary.details.set(f.detail, 0);
   const { days, counts, details, rows, count, unknown } = summary;
   const ranked = (map) =>
     [...map].sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
@@ -216,12 +224,12 @@ function showActivity(data) {
         "Skill hits include explicit calls, client loads and SKILL.md reads. A read only indicates access. Filter to explicit calls for a stricter count.",
       ),
       txt(
-        "MCP 按服务和工具统计调用尝试，包含失败请求。同一会话内按调用 ID 去重，聊天正文和工具返回值不计入。",
-        "MCP counts attempted calls including failures, grouped by server and tool. Call IDs are deduplicated within each chat. Mentions and tool results are ignored.",
+        "MCP 按服务和工具统计调用尝试，包含失败请求。同一轮内按调用 ID 去重，聊天正文和工具返回值不计入。",
+        "MCP counts attempted calls including failures, grouped by server and tool. Repeated events with the same call ID count once per turn. Mentions and tool results are ignored.",
       ),
       txt(
-        "只分析本机可读的会话。副本按独立会话计算。Cursor 缺少调用时间时按用户回合时间归类（≈）。未记录时间的命中只计入「全部」，不填入日历。",
-        "Only readable local chats are scanned. Copies count separately. Cursor may use turn times (≈). Undated hits appear in All time only, outside the calendar.",
+        "默认排除经核实的副本历史，续聊新增的调用仍计入。没有复制记录或原有内容已变化时，保留全部命中。Cursor 缺少调用时间时按用户回合时间归类（≈）。未记录时间的命中只计入「全部」，不填入日历。",
+        "Verified copied history is excluded by default. Later calls count. Missing receipts or changes to the copied records keep all hits in the count. Cursor may use turn times (≈). Undated hits appear in All time only, outside the calendar.",
       ),
     ])
       x.body.append(el("p", "", text));
@@ -303,13 +311,43 @@ function showActivity(data) {
       ),
     ),
   );
-  workspace.replaceChildren(title, controls, metrics);
+  workspace.replaceChildren(title, controls);
+  if (summary.history.only || f.history !== "exclude") {
+    const history = el("div", "segments heat-history");
+    history.setAttribute("role", "group");
+    history.setAttribute("aria-label", txt("统计范围", "History filter"));
+    for (const [key, label] of [
+      ["exclude", txt("排除副本历史", "Exclude copied")],
+      ["only", txt("仅副本历史", "Copied only")],
+      ["all", txt("全部记录", "All hits")],
+    ]) {
+      const pick = choice(label, key === f.history, () => {
+        if (key === f.history) return;
+        change({ history: key });
+        $("heat-" + key)?.focus({ preventScroll: true });
+      });
+      pick.id = "heat-" + key;
+      pick.append(el("span", "", number(summary.history[key])));
+      history.append(pick);
+    }
+    workspace.append(history);
+  }
+  if (data.history_unavailable || data.unverified_copies) {
+    const warning = el("p", "heat-warning", data.history_unavailable
+      ? txt("无法读取复制记录，所有命中均按未核实处理。", "Copy history is unavailable. No hits could be verified as copied.")
+      : txt(data.unverified_copies + " 条会话的副本历史无法核实，仍计入常规统计。",
+            "Could not verify copied history in " + data.unverified_copies +
+            (data.unverified_copies === 1 ? " chat." : " chats.") + " These hits remain in the default count."));
+    warning.setAttribute("role", "status");
+    workspace.append(warning);
+  }
+  workspace.append(metrics);
   workspace.scrollTop = 0;
   if (!count) {
     workspace.append(
       el("p", "blank", txt("当前筛选范围内没有记录", "No matching activity")),
     );
-    if (f.name || f.app || f.project !== null || f.detail || f.weeks)
+    if (f.name || f.app || f.project !== null || f.detail || f.weeks || f.history !== "all")
       workspace.append(
         button(txt("查看全部", "Show all"), () =>
           change({
@@ -318,6 +356,7 @@ function showActivity(data) {
             project: null,
             detail: "",
             weeks: 0,
+            history: "all",
             search: "",
           }),
         ),
@@ -358,11 +397,14 @@ function showActivity(data) {
     );
   workspace.append(bar);
 
-  for (const { row: r, hits } of rows) {
+  const entries = [];
+  for (const { row: r, hits, version, unverified_copy } of rows) {
     const item = el("details", "heat-chat"),
       line = el("summary"),
       desc = el("div");
-    const open = (h) => jumpTo(r.key, h.index);
+    const first = entries.length;
+    const open = (index) => searchResults.activity(entries, index, f.name || (skill ? "Skill" : "MCP"));
+    const copied = hits.filter((h) => h.copied).length;
     const latest = hits[0];
     const name = metadata.get(r.key)?.title || r.title || t("untitled");
     desc.append(
@@ -379,23 +421,30 @@ function showActivity(data) {
               date(latest.ts) +
               " " +
               clock(latest.ts),
-        ].join(" · "),
+          unverified_copy ? txt("副本未核实", "Copy unverified")
+            : copied ? txt(copied + " 次来自副本历史", copied + " copied") : "",
+        ].filter(Boolean).join(" · "),
       ),
     );
     desc.title = name + "\n" + r.project;
     const jump = action("", "heat-jump", (e) => {
       e.preventDefault();
-      open(latest);
+      open(first);
     });
     jump.title = txt("打开会话", "Open chat");
     jump.setAttribute("aria-label", jump.title + " · " + name);
     jump.append(icon("right"));
     line.append(icon(r.app), desc, el("span", "", quantity(hits.length)), jump);
     item.append(line);
+    // Keep hit rows lazy. Reader navigation can move into a collapsed chat.
+    for (const hit of hits) {
+      entries.push({ button: jump, hit: { row: r, index: hit.index, version } });
+    }
     item.ontoggle = () => {
       if (!item.open || item.children.length > 1) return;
-      for (const h of hits) {
-        const link = action("", "heat-hit", () => open(h));
+      for (const [offset, h] of hits.entries()) {
+        const link = action("", "heat-hit", () => open(first + offset));
+        entries[first + offset].link = link;
         link.title =
           h.index == null
             ? txt("打开会话", "Open chat")
@@ -409,7 +458,8 @@ function showActivity(data) {
               : (h.turn_time ? "≈ " : "") + date(h.ts) + " " + clock(h.ts),
           ),
           el("span", "", h.name),
-          el("small", "", detailLabel(h.tool || h.evidence)),
+          el("small", "", (h.copied ? txt("副本历史 · ", "Copied · ") : "") +
+            detailLabel(h.tool || h.evidence)),
           icon("right"),
         );
         item.append(link);

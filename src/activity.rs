@@ -14,6 +14,8 @@ struct Hit {
     index: Option<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     turn_time: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    copied: bool,
 }
 
 fn label(s: &str) -> Option<&str> {
@@ -68,10 +70,13 @@ fn reads(command: &str) -> Vec<&str> {
 #[derive(Default)]
 struct Activity {
     hits: Vec<Hit>,
-    seen: HashSet<(String, String)>,
+    // Reused IDs are independent across turns, including after a copy.
+    turn: usize,
+    seen: HashSet<(usize, String, String)>,
     // Native Codex events can be nested inside a single exec call.
     active: HashSet<String>,
-    anchors: Vec<(usize, String)>,
+    failed_commands: Vec<(usize, String)>,
+    anchors: Vec<(usize, usize, String)>,
 }
 
 impl Activity {
@@ -86,7 +91,7 @@ impl Activity {
         } else {
             "mcp".into()
         };
-        if !id.is_empty() && !self.seen.insert((id.to_string(), key)) {
+        if !id.is_empty() && !self.seen.insert((self.turn, id.to_string(), key)) {
             return;
         }
         self.hits.push(hit);
@@ -109,6 +114,7 @@ impl Activity {
                 ts,
                 index,
                 turn_time: false,
+                copied: false,
             },
         )
     }
@@ -123,6 +129,7 @@ impl Activity {
                 ts,
                 index,
                 turn_time: false,
+                copied: false,
             },
         )
     }
@@ -152,7 +159,11 @@ impl Activity {
             }
         }
     }
-    fn codex(&mut self, v: &Value) {
+    fn codex(&mut self, v: &Value, turn: usize) {
+        if turn != self.turn {
+            self.active.clear();
+            self.turn = turn;
+        }
         let p = &v["payload"];
         let ts = || adapters::timestamp(v);
         let id = p["call_id"].as_str().unwrap_or_default();
@@ -204,10 +215,17 @@ impl Activity {
                             self.mcp(id, server, tool, ts(), None);
                         }
                     }
-                    Some("CommandExecution" | "exec_command_end")
-                        if i["status"] != "failed" && i["exit_code"].as_i64().unwrap_or(0) == 0 =>
-                    {
-                        self.command(id, &i["command"], ts(), None);
+                    Some("CommandExecution" | "exec_command_end") => {
+                        let exit = i.get("exit_code").unwrap_or(&i["exitCode"]);
+                        if i["status"] == "failed" || exit.as_i64().is_some_and(|code| code != 0) {
+                            // The response stream often omits is_error. Do not
+                            // rediscover a failed read from its call arguments.
+                            if !id.is_empty() {
+                                self.failed_commands.push((self.turn, id.to_owned()));
+                            }
+                        } else {
+                            self.command(id, &i["command"], ts(), None);
+                        }
                     }
                     _ => {}
                 }
@@ -218,7 +236,7 @@ impl Activity {
                         id
                     };
                     for n in before..self.hits.len() {
-                        self.anchors.push((n, parent.to_string()));
+                        self.anchors.push((n, self.turn, parent.to_string()));
                     }
                 }
             }
@@ -227,24 +245,32 @@ impl Activity {
     }
     fn finish(mut self, chat: &Chat, cursor: bool) -> Vec<Hit> {
         let mut calls = HashMap::new();
-        let mut failed = HashSet::new();
+        let native_failed = std::mem::take(&mut self.failed_commands);
+        let mut failed: HashSet<_> = native_failed
+            .iter()
+            .map(|(turn, id)| (*turn, id.as_str()))
+            .collect();
+        let mut turn = 0;
         for (n, m) in chat.messages.iter().enumerate() {
+            turn += usize::from(m.user_text());
             match &m.detail {
                 Some(Detail::Call { id, .. }) if !id.is_empty() => {
-                    calls.entry(id.as_str()).or_insert(n);
+                    calls.entry((turn, id.as_str())).or_insert(n);
                 }
                 Some(Detail::Result {
                     id, error: true, ..
                 }) if !id.is_empty() => {
-                    failed.insert(id.as_str());
+                    failed.insert((turn, id.as_str()));
                 }
                 _ => {}
             }
         }
-        for (i, id) in self.anchors.drain(..) {
-            self.hits[i].index = calls.get(id.as_str()).copied();
+        for (i, turn, id) in self.anchors.drain(..) {
+            self.hits[i].index = calls.get(&(turn, id.as_str())).copied();
         }
+        self.turn = 0;
         for (n, m) in chat.messages.iter().enumerate() {
+            self.turn += usize::from(m.user_text());
             let Some(Detail::Call { id, name }) = &m.detail else {
                 continue;
             };
@@ -292,7 +318,7 @@ impl Activity {
                         self.mcp(id, server, tool, ts, Some(n))
                     }
                 }
-                _ if failed.contains(id.as_str()) => {}
+                _ if failed.contains(&(self.turn, id.as_str())) => {}
                 "read" | "read_file" | "readfile" => {
                     if let Some(skill) =
                         field(&["file_path", "path", "filePath"]).and_then(skill_path)
@@ -327,27 +353,97 @@ impl Activity {
     }
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum ActivityHistory {
+    /// Include hits from every conversation, marking verified copied history.
+    All,
+    /// Ignore verified copied history but include later activity.
+    ExcludeCopied,
+    /// Return only hits in verified copied history.
+    OnlyCopied,
+}
+
+impl ActivityHistory {
+    fn filter(self, hits: &mut Vec<Hit>, app: &str, copied: &[Message]) {
+        // Verified Codex copies have unique call IDs. Only interpret the
+        // writer's error marker inside that prefix, never in later output.
+        let mut errors = HashSet::new();
+        if app == "codex" {
+            for m in copied {
+                if let Some(Detail::Result { id, .. }) = &m.detail {
+                    if m.text.starts_with(history::CODEX_ERROR_PREFIX) {
+                        errors.insert(id);
+                    }
+                }
+            }
+        }
+        hits.retain_mut(|hit| {
+            let original = hit.index.and_then(|i| copied.get(i));
+            hit.copied = original.is_some();
+            if hit.evidence == "read" {
+                if let Some(Detail::Call { id, .. }) = original.and_then(|m| m.detail.as_ref()) {
+                    if errors.contains(id) {
+                        return false;
+                    }
+                }
+            }
+            match self {
+                Self::All => true,
+                Self::ExcludeCopied => !hit.copied,
+                Self::OnlyCopied => hit.copied,
+            }
+        });
+    }
+}
+
 impl Library {
     pub fn activity(&self) -> Result<Value> {
+        self.activity_with_history(ActivityHistory::All)
+    }
+
+    pub fn activity_with_history(&self, history: ActivityHistory) -> Result<Value> {
         let mut scan = Scan::new(self);
         let catalog = scan.catalog(None);
         let mut unreadable = catalog.unreadable;
+        // Reuse the same read-only journal and the parsed chat. Never
+        // rescan a destination or infer a copied prefix from dates or IDs.
+        let index = self.journal.open(false).ok();
         let mut sessions = vec![];
+        let mut unverified_copies = 0;
         for row in catalog.sessions {
             let mut activity = Activity::default();
-            let Ok((chat, _)) = scan.inspect(&row.key, |v| {
+            let Ok((chat, version)) = scan.source_observed(&row.key, false, |v, turn| {
                 if row.app == "codex" {
-                    activity.codex(v)
+                    activity.codex(v, turn)
                 }
             }) else {
                 unreadable += 1;
                 continue;
             };
-            let hits = activity.finish(&chat, row.app == "cursor");
-            if !hits.is_empty() {
-                sessions.push(json!({"row":row,"hits":hits}));
+            let mut hits = activity.finish(&chat, row.app == "cursor");
+            if hits.is_empty() {
+                continue;
             }
+            let prefix = index
+                .as_ref()
+                .map(|db| self.copied_records(&row.key, db, &chat))
+                .transpose();
+            let unverified_copy = prefix.is_err();
+            unverified_copies += usize::from(unverified_copy);
+            let n = prefix.ok().flatten().unwrap_or(0);
+            history.filter(&mut hits, row.app, &chat.messages[..n]);
+            if hits.is_empty() {
+                continue;
+            }
+            sessions.push(
+                json!({"row":row,"version":version,"hits":hits,"unverified_copy":unverified_copy}),
+            );
         }
-        Ok(json!({"sessions":sessions,"unreadable":unreadable}))
+        Ok(json!({
+            "sessions":sessions,
+            "unreadable":unreadable,
+            "history_unavailable":index.is_none(),
+            "unverified_copies":unverified_copies
+        }))
     }
 }

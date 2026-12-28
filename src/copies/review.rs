@@ -142,7 +142,7 @@ impl Route {
                 return Ok(row);
             };
             row.status = "unverified";
-            let Ok((chat, _)) = scan.inspect(&format!("{app}:{id}"), |_| {}) else {
+            let Ok((chat, _)) = scan.inspect(&format!("{app}:{id}")) else {
                 return Ok(row);
             };
             if chat.project != *project {

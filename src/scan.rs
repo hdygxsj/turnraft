@@ -141,17 +141,13 @@ impl<'a> Scan<'a> {
 
     // Search, storage and activity are source-only. In particular, they must
     // not open unrelated destination databases with write permissions.
-    pub fn inspect(
-        &mut self,
-        key: &str,
-        observe: impl FnMut(&Value),
-    ) -> Result<(Chat, Option<u64>)> {
+    pub fn inspect(&mut self, key: &str) -> Result<(Chat, Option<u64>)> {
         let (app, id) = key.split_once(':').context("Invalid session key")?;
         if let Some(store) = STORES.iter().copied().find(|s| s.name() == app) {
             return Ok((self.store_chat(store, id)?, None));
         }
         let f = self.file(key)?;
-        let (chat, _) = read_observed(f.app, &f.path, observe)?;
+        let (chat, _) = read(f.app, &f.path)?;
         Ok((chat, fs::metadata(&f.path).ok().map(|m| m.len())))
     }
 
@@ -190,6 +186,15 @@ impl<'a> Scan<'a> {
     // Inspecting an embedded image needs the exact source snapshot, but must
     // not open any destination database or depend on its write availability.
     pub(super) fn source(&mut self, key: &str, fresh: bool) -> Result<(Chat, String)> {
+        self.source_observed(key, fresh, |_, _| {})
+    }
+
+    pub(super) fn source_observed(
+        &mut self,
+        key: &str,
+        fresh: bool,
+        observe: impl FnMut(&Value, usize),
+    ) -> Result<(Chat, String)> {
         let (app, id) = key.split_once(':').context("Invalid session key")?;
         if let Some(store) = STORES.iter().copied().find(|s| s.name() == app) {
             if fresh {
@@ -200,7 +205,7 @@ impl<'a> Scan<'a> {
             }
         } else {
             let f = self.file(key)?;
-            read(f.app, &f.path)
+            read_observed(f.app, &f.path, observe)
         }
     }
 }
@@ -250,16 +255,16 @@ mod tests {
         .unwrap();
         let mut scan = Scan::new(&lib);
         let key = scan.catalog(None).sessions.remove(0).key;
-        assert!(scan.inspect(&key, |_| {}).is_ok());
+        assert!(scan.inspect(&key).is_ok());
         let other = root.join("other.jsonl");
         fs::rename(&path, &other).unwrap();
         symlink(&other, &path).unwrap();
-        assert!(scan.inspect(&key, |_| {}).is_err());
+        assert!(scan.inspect(&key).is_err());
         fs::remove_file(&path).unwrap();
         fs::rename(&other, &path).unwrap();
         let outside = root.join("outside");
         fs::rename(&dir, &outside).unwrap();
         symlink(&outside, &dir).unwrap();
-        assert!(scan.inspect(&key, |_| {}).is_err());
+        assert!(scan.inspect(&key).is_err());
     }
 }

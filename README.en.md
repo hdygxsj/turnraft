@@ -30,6 +30,8 @@ Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), in
 
 From the CLI, `turnraft search "checkout" --agent codex --kind result --page-size 50` returns matching tool results and counts for all record types. Use `--page 2 --snapshot SNAPSHOT` with the same options and the returned `snapshot` to reject changed results. Each page scans the local library again. No search index is stored. Results include unmasked excerpts.
 
+In **Usage**, open the [Skill or MCP heatmap](docs/activity-en.png). The default view excludes verified copied history and counts new calls made after the copy. Filter by day, open a hit and use the arrows to follow calls across chats. **Back to heatmap** restores the filters. Run `turnraft activity --history exclude-copied --json` for the same scope across all dates. The CLI defaults to all hits for compatibility.
+
 ## Upgrading from 0.6.0
 
 Back up your Turnraft data and native agent settings before upgrading. Quit the old app and check the active profiles in API settings after starting the new version. OpenCode profiles written by 0.6.0 can be verified against the original file format. If you changed unrelated settings, preview **Restore API fields** before confirming.

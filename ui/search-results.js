@@ -48,8 +48,9 @@ function initSearchResults() {
   }
 
   function restore(context) {
-    const { button } = context.entries[context.index];
-    setTool("find");
+    const entry = context.entries[context.index];
+    const button = entry.link?.closest("details")?.open ? entry.link : entry.button;
+    setTool(context.activity ? "usage" : "find");
     const workspace = area();
     workspace.scrollTop = context.scroll;
     button.focus({ preventScroll: true });
@@ -59,7 +60,8 @@ function initSearchResults() {
       button.scrollIntoView({ block: "center" });
   }
 
-  function back() {
+  function back(view) {
+    if (view && view !== (current?.activity ? "usage" : "find")) return false;
     if (!current || state.busy || document.querySelector("dialog[open]")) return false;
     restore(current);
     return true;
@@ -68,7 +70,7 @@ function initSearchResults() {
   function display(context) {
     current = context;
     const { entries, index, term } = context;
-    const label = txt("返回搜索结果", "Back to results");
+    const label = context.activity ? txt("返回热力图", "Back to heatmap") : txt("返回搜索结果", "Back to results");
     backButton.replaceChildren(icon("back"), label);
     backButton.title = label + (/Mac/.test(navigator.platform) ? " (⌘ [)" : " (Alt ←)");
     $("results-term").title = $("results-term").textContent = term || txt("最近会话", "Recent chats");
@@ -118,15 +120,20 @@ function initSearchResults() {
       context.mount();
       delete context.mount;
     }
-    const parts = hit.index == null ? [] : searchHitParts(plan?.chat.messages[hit.index], hit);
+    // Activity has no excerpts or tool arguments. Bind the index to the
+    // exact version read during the scan before jumping into a transcript.
+    const parts = context.activity
+      ? (hit.version && plan?.version === hit.version &&
+          (hit.index == null || plan.chat.messages[hit.index]?.detail?.kind === "call") ? [] : null)
+      : hit.index == null ? [] : searchHitParts(plan?.chat.messages[hit.index], hit);
     if (!parts || plan?.key !== key || plan.chat.project !== project ||
         !(catalog?.sessions || state.catalog).some(matches)) {
       restore(context);
       const warning = el("div", "stale-search");
       const text = el("span", "", txt("原文已变化或无法读取。", "The source changed or is unavailable."));
       text.setAttribute("role", "alert");
-      warning.append(text, action(txt("重新搜索", "Search again"), "", () => refreshPage()));
-      (button.closest(".hit-row") || button).after(warning);
+      warning.append(text, action(context.activity ? t("refresh") : txt("重新搜索", "Search again"), "", () => refreshPage()));
+      (button.closest(".hit-row, .heat-chat") || button).after(warning);
       warning.scrollIntoView({ block: "nearest" });
       return;
     }
@@ -192,14 +199,17 @@ function initSearchResults() {
 
   prev.onclick = () => move(-1);
   next.onclick = () => move(1);
-  backButton.onclick = back;
+  backButton.onclick = () => back();
   document.addEventListener("keydown", (event) => {
     if (!current || event.defaultPrevented || event.isComposing || event.shiftKey ||
         event.target.closest?.("input,textarea,[contenteditable]")) return;
     if (((event.metaKey && event.key === "[") ||
          (event.altKey && event.key === "ArrowLeft")) && back()) event.preventDefault();
   });
-  return { back, bind, clear };
+  function activity(entries, index, term) {
+    return open({ entries, index, term, activity: true, scroll: area().scrollTop });
+  }
+  return { back, bind, clear, activity };
 }
 
 if (typeof module !== "undefined") module.exports = { searchHitParts };

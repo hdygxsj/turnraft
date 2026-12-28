@@ -52,7 +52,7 @@ impl Library {
         let mut scan = Scan::new(self);
         let catalog = scan.catalog(None);
         for row in catalog.sessions {
-            let Ok((chat, physical)) = scan.inspect(&row.key, |_| {}) else {
+            let Ok((chat, physical)) = scan.inspect(&row.key) else {
                 unseen += 1;
                 continue;
             };

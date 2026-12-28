@@ -1,5 +1,6 @@
 //! Local session discovery, preview, and copy-only migration.
 mod activity;
+pub use activity::ActivityHistory;
 mod adapters;
 mod doctor;
 pub use doctor::Diagnostics;
@@ -601,14 +602,14 @@ fn summarize(source: &Source) -> Result<Option<Summary>> {
 }
 
 fn read(app: &dyn Adapter, path: &Path) -> Result<(Chat, String)> {
-    read_observed(app, path, |_| {})
+    read_observed(app, path, |_, _| {})
 }
 
 // Activity also needs native client events that are intentionally excluded from copies.
 fn read_observed(
     app: &dyn Adapter,
     path: &Path,
-    mut observe: impl FnMut(&Value),
+    mut observe: impl FnMut(&Value, usize),
 ) -> Result<(Chat, String)> {
     const LIMIT: u64 = 256 * 1024 * 1024;
     let (file, meta) = open_transcript(path)?;
@@ -626,7 +627,7 @@ fn read_observed(
                 format!("Invalid JSON on line {number}. No partial copy was made.")
             })?;
             ensure!(v.is_object(), "Invalid session record at line {number}");
-            observe(&v);
+            observe(&v, reader.activity_turn());
             reader.accept(v)?;
         }
         line.clear();

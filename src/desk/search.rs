@@ -141,7 +141,7 @@ impl Library {
             if project.is_some_and(|path| path != row.project) {
                 continue;
             }
-            let Ok((chat, _)) = scan.inspect(&row.key, |_| {}) else {
+            let Ok((chat, _)) = scan.inspect(&row.key) else {
                 unreadable += 1;
                 continue;
             };

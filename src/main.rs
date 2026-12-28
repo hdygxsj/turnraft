@@ -248,7 +248,11 @@ enum Command {
         snapshot: Option<String>,
     },
     /// List local Skill and MCP hits by session as JSON
-    Activity,
+    Activity {
+        /// Filter hits using verified Turnraft copy receipts
+        #[arg(long, value_enum, default_value = "all")]
+        history: turnraft::ActivityHistory,
+    },
     /// Report session file sizes and matching transcripts
     Storage,
     /// Print a masked conversation to standard output
@@ -484,7 +488,7 @@ fn main() -> Result<()> {
                 }
             )?
         ),
-        Command::Activity => println!("{}", lib.activity()?),
+        Command::Activity { history } => println!("{}", lib.activity_with_history(history)?),
         Command::Storage => println!("{}", lib.explore(None)?),
         Command::Export {
             session,
