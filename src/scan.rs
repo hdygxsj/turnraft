@@ -24,7 +24,7 @@ impl ScanIssues {
         }
     }
 
-    pub(super) fn total(&self) -> usize {
+    pub fn total(&self) -> usize {
         self.0.values().flat_map(|reasons| reasons.values()).sum()
     }
 }
@@ -38,6 +38,9 @@ impl std::fmt::Display for ScanIssues {
                     "symlink" => "symlinked session roots. Use the actual storage location",
                     "wrong_type" => "unexpected storage types. Check the configured location",
                     "store" => "unreadable stores. Check permissions and client format",
+                    "workspace" => "unreadable workspace maps. Check workspace.json",
+                    "cache" => "unreadable chat caches. Check the client version and rescan",
+                    "session_meta" => "invalid session headers. Check the client format",
                     "transcript" => "unreadable session files. Check permissions and encoding",
                     _ => "inaccessible locations. Check directory permissions",
                 };

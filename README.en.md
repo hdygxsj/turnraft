@@ -56,6 +56,8 @@ Remove `--dry-run` to create a separate session. The source is preserved. Calls 
 | TRAE | `trae` | Cached messages | No |
 | Cursor | `cursor` | Local transcripts | No |
 
+If [Source scan issues](docs/project-scan-en.png) appears before a project copy, review the affected sources. Counts include other projects because skipped entries may lack project information. You can still copy the selected sessions. To include recovered chats, cancel, rescan and select them. The `copy-project` JSON preview and results include `issues` and `unreadable` for all scanned sources, or only the agent specified with `--from`.
+
 Project copies skip recorded versions by default, including sessions previously copied individually. The source ID, its version, the project and both storage locations determine a match. Records start with version 0.34. For a single session, the desktop lets you open the original or the previous copy before creating another one. A changed destination stays intact. Select the checkbox to create a new, independent chat.
 
 When a direct copy can preserve more native tool pairs or images than a verified, unchanged copy, the preview shows the difference. In a project, **Select only improved copies** clears other selections and leaves possible credential matches for individual review. Confirm to create separate chats. The CLI reports the extra counts in `review.gain` for a single session and `items[].improvements[agent].gain` for a project.

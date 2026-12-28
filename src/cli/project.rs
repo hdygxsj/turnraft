@@ -3,7 +3,7 @@ use super::{describe, describe_gain, messages, skipped_records};
 use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use turnraft::{Library, ProjectFilter, ProjectItem, Selection};
+use turnraft::{Library, ProjectFilter, ProjectItem, ScanIssues, Selection};
 
 #[derive(clap::Args, serde::Serialize)]
 pub struct ProjectArgs {
@@ -66,7 +66,7 @@ impl ProjectArgs {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
     }
 
-    fn plan(&self, lib: &Library) -> Result<Vec<ProjectItem>> {
+    fn plan(&self, lib: &Library) -> Result<(Vec<ProjectItem>, ScanIssues)> {
         let Self {
             project,
             from,
@@ -76,8 +76,12 @@ impl ProjectArgs {
         } = self;
         let subset: HashSet<_> = only.iter().collect();
         ensure!(subset.len() == only.len(), "Duplicate session in --only");
-        let keys = lib
-            .list_for(from.as_deref())
+        ensure!(
+            from.as_deref().is_none_or(|name| lib.has_agent(name)),
+            "Unknown source agent"
+        );
+        let catalog = lib.list_for(from.as_deref());
+        let keys = catalog
             .sessions
             .into_iter()
             .filter(|r| r.project == *project)
@@ -96,13 +100,14 @@ impl ProjectArgs {
             ProjectFilter::Full
         };
 
-        lib.preview_project_for(
+        let items = lib.preview_project_for(
             project,
             &keys,
             to,
             filter,
             self.copy_again && (self.dry_run || self.review.is_some()),
-        )
+        )?;
+        Ok((items, catalog.issues))
     }
 
     fn select<'a>(&self, plan: &'a [ProjectItem]) -> Result<Batch<'a>> {
@@ -283,7 +288,11 @@ impl ProjectArgs {
 
     pub fn run(mut self, lib: &Library, json: bool) -> Result<()> {
         self.only.sort();
-        let plan = self.plan(lib)?;
+        let (plan, issues) = self.plan(lib)?;
+        if !json && issues.total() > 0 {
+            eprintln!("Incomplete source scan. Some entries may belong to other projects.");
+            eprint!("{issues}");
+        }
         let batch = self.select(&plan)?;
         let token = if self.dry_run || self.review.is_some() {
             let current = self.token(&batch.ready)?;
@@ -324,6 +333,7 @@ impl ProjectArgs {
                     "{}",
                     serde_json::json!({
                         "project":project, "to":to, "items":plan, "ready":ready.len(),
+                        "unreadable":issues.total(), "issues":issues,
                         "selected":selected, "skipped":skipped, "sensitive":sensitive,
                         "previous":previous, "originals":originals, "duplicates":duplicates,
                         "review":{"token":token}
@@ -393,6 +403,8 @@ impl ProjectArgs {
         });
         if json {
             let mut report = serde_json::json!({"results":results,"skipped":skipped,"sensitive":sensitive,"previous":previous,"originals":originals,"duplicates":duplicates});
+            report["unreadable"] = serde_json::json!(issues.total());
+            report["issues"] = serde_json::to_value(issues)?;
             if !not_started.is_empty() {
                 report["not_started"] = serde_json::json!(not_started);
             }

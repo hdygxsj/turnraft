@@ -61,19 +61,18 @@ fn projects(base: &Path) -> HashMap<String, HashSet<PathBuf>> {
     }
     result
 }
-fn files(base: &Path) -> Vec<File> {
+fn files(base: &Path, issues: &mut ScanIssues) -> Vec<File> {
     let root = base.join(PROJECTS);
     if root.is_symlink() || !root.is_dir() {
         return vec![];
     }
     let map = projects(base);
     let mut files = vec![];
-    for e in WalkDir::new(&root)
-        .min_depth(4)
-        .max_depth(4)
-        .into_iter()
-        .flatten()
-    {
+    for entry in WalkDir::new(&root).min_depth(4).max_depth(4) {
+        let Ok(e) = entry else {
+            issues.record("cursor", "inaccessible");
+            continue;
+        };
         let p = e.path();
         if !e.file_type().is_file() || p.extension().is_none_or(|e| e != "jsonl") {
             continue;
@@ -141,7 +140,7 @@ fn turn_time(text: &str) -> Option<i64> {
     let local = chrono::NaiveDateTime::parse_from_str(date, "%A, %b %e, %Y, %I:%M %p").ok()?;
     Some(local.and_utc().timestamp_millis() - i64::from(offset) * 1000)
 }
-fn parse(file: &File, summary: bool) -> Result<Chat> {
+fn parse(file: &File, summary: bool) -> Result<(Chat, u64)> {
     let mut chat = Chat {
         project: file.project.clone(),
         ..Default::default()
@@ -209,7 +208,12 @@ fn parse(file: &File, summary: bool) -> Result<Chat> {
             break;
         }
     }
-    Ok(chat)
+    let updated = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    Ok((chat, updated))
 }
 const PROJECTS: &str = ".cursor/projects";
 impl Store for Cursor {
@@ -219,32 +223,25 @@ impl Store for Cursor {
     fn name(&self) -> &'static str {
         "cursor"
     }
-    fn list(&self, path: &Path) -> Result<Vec<Summary>> {
-        let mut rows = vec![];
-        for file in files(path) {
-            let updated = file
-                .path
-                .metadata()?
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let title = parse(&file, true)
-                .map(|chat| title(&chat))
-                .unwrap_or_default();
-            rows.push(Summary {
-                key: key(self.name(), &file.id),
-                app: self.name(),
-                title,
-                project: file.project,
-                updated,
-            });
-        }
-        Ok(rows)
+    fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
+        let rows = files(path, issues).into_iter().map(|file| {
+            let entry = match parse(&file, true) {
+                Ok((chat, updated)) => Entry::Ready(Summary {
+                    key: key(self.name(), &file.id),
+                    app: self.name(),
+                    title: title(&chat),
+                    project: file.project,
+                    updated,
+                }),
+                Err(_) => Entry::Invalid("transcript"),
+            };
+            (file.id, entry)
+        });
+        Ok(unique(self.name(), rows, issues).into_values().collect())
     }
     fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
         let mut entries = HashMap::new();
-        for file in files(path) {
+        for file in files(path, &mut ScanIssues::default()) {
             entries
                 .entry(file.id.clone())
                 .and_modify(|entry| *entry = None)
@@ -257,13 +254,15 @@ impl Store for Cursor {
                 .flatten()
                 .context("Missing or ambiguous Cursor transcript")?;
             crate::scan::check_directories(&file.path, &base)?;
-            parse(&file, false)
+            parse(&file, false).map(|(chat, _)| chat)
         }))
     }
     fn read(&self, path: &Path, id: &str) -> Result<Chat> {
-        let mut matches = files(path).into_iter().filter(|f| f.id == id);
+        let mut matches = files(path, &mut ScanIssues::default())
+            .into_iter()
+            .filter(|f| f.id == id);
         let file = matches.next().context("Cursor transcript unavailable")?;
         ensure!(matches.next().is_none(), "Ambiguous Cursor transcript");
-        parse(&file, false)
+        parse(&file, false).map(|(chat, _)| chat)
     }
 }

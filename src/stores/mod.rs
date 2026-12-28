@@ -5,12 +5,14 @@ mod opencode;
 mod parts;
 mod trae;
 
-use crate::{Chat, Detail, Format, Message, Preservation, Receipt, Role, Summary, Tools};
+use crate::{
+    Chat, Detail, Format, Message, Preservation, Receipt, Role, ScanIssues, Summary, Tools,
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
 
 pub(crate) static STORES: &[&dyn Store] = &[
@@ -30,7 +32,9 @@ pub(crate) trait Store: Sync {
     fn session_directory(&self, _home: &Path) -> Option<std::path::PathBuf> {
         None
     }
-    fn list(&self, path: &Path) -> Result<Vec<Summary>>;
+    // An individual malformed record must not discard other sessions.
+    // Return an error only when the store itself could not be scanned.
+    fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>>;
     fn read(&self, path: &Path, id: &str) -> Result<Chat>;
     fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
         let path = path.to_owned();
@@ -118,6 +122,98 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     }
     Ok(db)
 }
+// Reserve IDs before discarding malformed or incomplete entries. Otherwise
+// the same key could resolve to a different conversation when a store recovers.
+enum Entry<T> {
+    Ready(T),
+    Empty,
+    Invalid(&'static str),
+    Conflict(usize),
+}
+
+fn unique<T>(
+    app: &'static str,
+    rows: impl IntoIterator<Item = (String, Entry<T>)>,
+    issues: &mut ScanIssues,
+) -> BTreeMap<String, T> {
+    let mut index = BTreeMap::new();
+    for (id, item) in rows {
+        index
+            .entry(id)
+            .and_modify(|previous| {
+                *previous = Entry::Conflict(match previous {
+                    Entry::Conflict(n) => *n + 1,
+                    _ => 2,
+                });
+            })
+            .or_insert(item);
+    }
+    index
+        .into_iter()
+        .filter_map(|(id, entry)| {
+            match entry {
+                Entry::Ready(value) => return Some((id, value)),
+                Entry::Empty => {}
+                Entry::Invalid(reason) => issues.record(app, reason),
+                Entry::Conflict(n) => {
+                    for _ in 0..n {
+                        issues.record(app, "duplicate_id");
+                    }
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+// Both SQLite adapters select id, title, project and updated in that order.
+// A failed SQLite step invalidates the query. Conversion errors are local to a row.
+fn list_sql(
+    app: &'static str,
+    path: &Path,
+    sql: &str,
+    issues: &mut ScanIssues,
+) -> Result<Vec<Summary>> {
+    let db = open(path, false)?;
+    let mut stmt = db.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Some(id) = row
+            .get::<_, String>(0)
+            .ok()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            issues.record(app, "session_meta");
+            continue;
+        };
+        let entry = match (
+            row.get::<_, Option<String>>(1),
+            row.get::<_, String>(2),
+            row.get::<_, Option<u64>>(3),
+        ) {
+            (Ok(title), Ok(project), Ok(updated)) => Entry::Ready(Summary {
+                key: key(app, &id),
+                app,
+                title: title.unwrap_or_default(),
+                project: project.into(),
+                updated: updated.unwrap_or_default(),
+            }),
+            _ => Entry::Invalid("session_meta"),
+        };
+        entries.push((id, entry));
+    }
+    Ok(unique(app, entries, issues).into_values().collect())
+}
+
+fn unique_project(db: &Connection, query: &str, id: &str) -> Result<String> {
+    let mut stmt = db.prepare(query)?;
+    let mut rows = stmt.query([id])?;
+    let dir = rows.next()?.context("Session not found")?.get(2)?;
+    ensure!(rows.next()?.is_none(), "Ambiguous session ID");
+    Ok(dir)
+}
+
 fn title(chat: &Chat) -> String {
     chat.messages
         .iter()

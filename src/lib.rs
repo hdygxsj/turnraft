@@ -317,20 +317,8 @@ impl Library {
             ) {
                 continue;
             }
-            match store.list(path) {
-                Ok(rows) => {
-                    let mut counts = HashMap::with_capacity(rows.len());
-                    for row in &rows {
-                        *counts.entry(row.key.clone()).or_insert(0) += 1;
-                    }
-                    for row in rows {
-                        if counts[&row.key] == 1 {
-                            sessions.push(row);
-                        } else {
-                            issues.record(app, "duplicate_id");
-                        }
-                    }
-                }
+            match store.list(path, &mut issues) {
+                Ok(rows) => sessions.extend(rows),
                 Err(_) => issues.record(app, "store"),
             }
         }

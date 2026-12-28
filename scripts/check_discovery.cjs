@@ -39,6 +39,9 @@ async function check(browser, zh) {
     }
     if (cmd === "diagnostics") return cli("doctor");
     if (cmd === "preview") return cli("preview", args.key);
+    if (cmd === "preview_project")
+      return cli("copy-project", project, "--to", "claude", "--dry-run",
+        ...args.keys.flatMap(key => ["--only", key])).items;
     return {};
   });
   await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge } }; });
@@ -55,12 +58,15 @@ async function check(browser, zh) {
   assert.deepEqual(fs.readdirSync(home), []);
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(project);
+  fs.mkdirSync(join(home, ".claude"));
   const original = join(dir, "rollout-a-" + id + ".jsonl");
   const data = [
     { type:"session_meta", payload:{id, cwd:project} },
-    { type:"event_msg", payload:{type:"user_message",message:"Private question"} },
+    { type:"event_msg", payload:{type:"user_message",message:zh ? "检查订单金额" : "Check the order total"} },
   ].map(r => JSON.stringify(r)).join("\n");
   fs.writeFileSync(original, data);
+  const stamp = new Date("2026-06-15T02:03:00Z");
+  fs.utimesSync(original, stamp, stamp);
   fs.writeFileSync(duplicate, '{"type":"session_meta","payload":{"source":{"subagent":"review"}}}');
   fs.writeFileSync(db, "private broken database");
   await notice.locator(".primary").click();
@@ -89,8 +95,31 @@ async function check(browser, zh) {
   await dialog.locator(".desk-group .desk-group button.secondary").click();
   await page.locator(".diagnostic-table").waitFor();
   await page.keyboard.press("Escape");
+  // All sources must flag the broken store even if none of its sessions
+  // were readable. A Codex-only filter excludes that store from the scope.
+  await page.click("#back-project");
+  await page.click("#move-project");
+  const warning = page.locator("#project-scan-issues");
+  await warning.locator("summary").click();
+  assert.match(await warning.innerText(), /OpenCode/);
+  assert.equal(await page.locator("#write").isEnabled(), true);
+  assert.ok(await page.locator("#write").evaluate(b => b.getBoundingClientRect().bottom <= innerHeight));
+  await shot("project-scan");
+  await page.keyboard.press("Escape");
+  await page.click("#exit-batch");
+  await page.click("#choices button");
+  await page.locator("#confirm[open]").waitFor();
+  assert.equal(await warning.isVisible(), false);
+  await page.keyboard.press("Escape");
   await page.locator("#agent").click();
   await page.locator("#tree button").filter({ hasText: "Codex" }).click();
+  await page.click("#back-project");
+  await page.click("#move-project");
+  await page.locator("#confirm[open]").waitFor();
+  assert.equal(await warning.isVisible(), false);
+  await page.keyboard.press("Escape");
+  await page.click("#exit-batch");
+  assert.ok(!calls.some(cmd => cmd.startsWith("migrate")));
   await page.locator("#search").fill("no-such-query");
   await notice.locator(".secondary").click();
   assert.equal(await page.locator("#search").inputValue(), "no-such-query");
@@ -111,7 +140,7 @@ async function check(browser, zh) {
   assert.equal(fs.readFileSync(original, "utf8"), data);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log(lang, "first launch, conflict, partial recovery, filters and rescan passed");
+  console.log(lang, "first launch, conflict, partial recovery, project warnings, filters and rescan passed");
 }
 
 async function main() {

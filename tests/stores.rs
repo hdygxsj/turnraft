@@ -1120,3 +1120,243 @@ fn portable_call_ids_do_not_collide_or_mix_results_across_writers() {
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), src);
 }
+
+#[test]
+fn trae_workspace_isolation_preserves_search_copy_and_review_safety() {
+    let f = Fixture::new();
+    let root = f.dir.path().join("trae");
+    let project = f.project.to_str().unwrap();
+    let bad = root.join("bad");
+    fs::create_dir(&bad).unwrap();
+    fs::copy(root.join("abc/workspace.json"), bad.join("workspace.json")).unwrap();
+    let db = bad.join("state.vscdb");
+    fs::write(&db, b"private bad database").unwrap();
+    let list = f.run(&["list", "--agent", "trae"]);
+    assert_eq!(list["sessions"][0]["key"], "trae:demo");
+    assert_eq!(list["issues"], json!({"trae":{"store":1}}));
+    let preview = f.run(&["preview", "trae:demo"]);
+    let hits = f.run(&["search", "first", "--agent", "trae"]);
+    assert_eq!(hits["unreadable"], 1);
+    assert_eq!(hits["items"][0]["matched"], "first");
+    let batch = ["copy-project", project, "--from", "trae", "--to", "codex"];
+    let dry = f.run(&[batch.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(dry["ready"], 1);
+    assert_eq!(dry["issues"], list["issues"]);
+    let review = dry["review"]["token"].as_str().unwrap();
+    let apply = [batch.as_slice(), &["--review", review]].concat();
+    assert_eq!(fs::read(&db).unwrap(), b"private bad database");
+    // A repaired workspace now contains the same ID. Never bind the previous
+    // selection to an arbitrary copy, even when its content is identical.
+    fs::copy(root.join("abc/state.vscdb"), &db).unwrap();
+    assert_eq!(
+        f.run(&["list", "--issues-only", "--agent", "trae"]),
+        json!({"unreadable":2,"issues":{"trae":{"duplicate_id":2}}})
+    );
+    assert!(!f.command(&["preview", "trae:demo"]).status.success());
+    assert!(!f.command(&apply).status.success());
+    assert!(!f.dir.path().join("codex/sessions").exists());
+    fs::write(&db, b"private bad database").unwrap();
+    let result = f.run(&apply);
+    assert_eq!(result["issues"], list["issues"]);
+    let id = result["results"][0]["receipt"]["id"].as_str().unwrap();
+    assert_eq!(
+        f.run(&["preview", &format!("codex:{id}")])["chat"]["messages"],
+        preview["chat"]["messages"]
+    );
+}
+
+#[test]
+fn trae_cache_isolation_counts_bad_rows_without_exposing_contents() {
+    let f = Fixture::new();
+    let root = f.dir.path().join("trae");
+    let conn = Connection::open(root.join("abc/state.vscdb")).unwrap();
+    for (key, value) in [("bad", "private broken blob"), ("shape", r#"{"list":{}}"#)] {
+        conn.execute(
+            "INSERT INTO ItemTable VALUES(?1,?2)",
+            [
+                format!("memento/icube-ai-ng-chat-storage-{key}"),
+                value.into(),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO ItemTable VALUES('memento/other','unrelated')",
+        [],
+    )
+    .unwrap();
+    let bad = root.join("broken-map");
+    fs::create_dir(&bad).unwrap();
+    fs::write(bad.join("workspace.json"), "private invalid JSON").unwrap();
+    fs::copy(root.join("abc/state.vscdb"), bad.join("state.vscdb")).unwrap();
+    assert_eq!(
+        f.run(&["list", "--issues-only", "--agent", "trae"]),
+        json!({"unreadable":3,"issues":{"trae":{"workspace":1,"cache":2}}})
+    );
+    assert_eq!(
+        f.run(&["preview", "trae:demo"])["chat"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(f.run(&["search", "first", "--agent", "trae"])["total"], 1);
+}
+
+#[test]
+fn sql_row_isolation_keeps_readable_open_code_and_new_qoder_sessions() {
+    let f = Fixture::new();
+    for (agent,db,sql) in [
+        ("opencode","open.db","INSERT INTO session(id,title,directory,time_updated) VALUES('bad','private',NULL,1000)"),
+        ("new-qoder","qoder.db","INSERT INTO chat_sessions(session_id,title,cwd,updated_at,execution_kind) VALUES('bad','private',NULL,1000,'local')")
+    ] {
+        let copy = f.run(&["copy","trae:demo","--to",agent]);
+        let id = copy["id"].as_str().unwrap();
+        let conn = Connection::open(f.dir.path().join(db)).unwrap();
+        conn.execute(sql, []).unwrap();
+        let list = f.run(&["list","--agent",agent]);
+        assert_eq!(list["sessions"].as_array().unwrap().len(),1);
+        assert_eq!(list["sessions"][0]["key"], format!("{agent}:{id}"));
+        assert_eq!(list["issues"],json!({agent:{"session_meta":1}}));
+        assert_eq!(f.run(&["search","first","--agent",agent])["total"],1);
+    }
+}
+
+#[test]
+fn cursor_header_isolation_omits_bad_rows_without_hiding_valid_chats() {
+    let f = Fixture::new();
+    for data in [
+        r#"{"role":"user","message":{"content":[{"type":"text","text":"readable"}]}}"#,
+        "private invalid JSON",
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let dir = f
+            .dir
+            .path()
+            .join("cursor/.cursor/projects/p/agent-transcripts")
+            .join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.jsonl")), data).unwrap();
+    }
+    let list = f.run(&["list", "--agent", "cursor"]);
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["issues"], json!({"cursor":{"transcript":1}}));
+    let result = f.run(&["search", "readable", "--agent", "cursor"]);
+    assert_eq!(result["unreadable"], 1);
+    assert_eq!(result["total"], 1);
+}
+
+#[test]
+fn isolation_reserves_ids_of_invalid_incomplete_and_duplicate_trae_entries() {
+    let f = Fixture::new();
+    let db = Connection::open(f.dir.path().join("trae/abc/state.vscdb")).unwrap();
+    let cache = json!({"list":[
+        {"sessionId":"demo","messages":[]},
+        {"sessionId":"demo"},
+        {"sessionId":"valid","messages":[{"role":"user","content":"independent"}]},
+        {"sessionId":"busy","messages":[{"role":"user","status":"pending","content":"pending"}]},
+        {"sessionId":"broken","messages":"invalid"},
+        {"messages":[]}
+    ]});
+    db.execute(
+        "INSERT INTO ItemTable VALUES('memento/icube-ai-ng-chat-storage-second',?1)",
+        [cache.to_string()],
+    )
+    .unwrap();
+    let list = f.run(&["list", "--agent", "trae"]);
+    assert_eq!(
+        list["issues"],
+        json!({"trae":{"duplicate_id":3,"session_meta":2}})
+    );
+    assert_eq!(list["unreadable"], 5);
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["sessions"][0]["key"], "trae:valid");
+    assert!(!f.command(&["preview", "trae:demo"]).status.success());
+    assert_eq!(
+        f.run(&["search", "independent", "--agent", "trae"])["total"],
+        1
+    );
+    assert_eq!(f.run(&["search", "first", "--agent", "trae"])["total"], 0);
+    let dry = f.run(&[
+        "copy-project",
+        f.project.to_str().unwrap(),
+        "--from",
+        "trae",
+        "--to",
+        "claude",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["selected"], json!(["trae:valid"]));
+    assert_eq!(dry["unreadable"], 5);
+}
+
+#[test]
+fn sql_isolation_refuses_ambiguous_lookups_and_accepts_untitled_sessions() {
+    let f = Fixture::new();
+    for (agent, filename, table, id_col, title, timestamp, project_col) in [
+        (
+            "opencode",
+            "open.db",
+            "session",
+            "id",
+            "title",
+            "time_updated",
+            "directory",
+        ),
+        (
+            "new-qoder",
+            "qoder.db",
+            "chat_sessions",
+            "session_id",
+            "title",
+            "updated_at",
+            "cwd",
+        ),
+    ] {
+        let copy = f.run(&["copy", "trae:demo", "--to", agent]);
+        let key = format!("{agent}:{}", copy["id"].as_str().unwrap());
+        let db = Connection::open(f.dir.path().join(filename)).unwrap();
+        db.execute_batch(&format!("UPDATE {table} SET {title}=NULL,{timestamp}=NULL"))
+            .unwrap();
+        let listed = f.run(&["list", "--agent", agent]);
+        assert_eq!(listed["sessions"][0]["key"], key);
+        assert_eq!(listed["sessions"][0]["updated"], 0);
+        assert_eq!(listed["sessions"][0]["title"], "");
+        assert_eq!(listed["unreadable"], 0);
+        assert_eq!(
+            f.run(&["preview", &key])["chat"]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        // Unsupported schema without the primary key. The second row cannot be
+        // decoded as a summary but must still block direct access by ID.
+        db.execute_batch(&format!(
+            "ALTER TABLE {table} RENAME TO previous;
+            CREATE TABLE {table} AS SELECT * FROM previous;
+            UPDATE previous SET {project_col}=NULL;
+            INSERT INTO {table} SELECT * FROM previous;"
+        ))
+        .unwrap();
+        let listed = f.run(&["list", "--agent", agent]);
+        assert_eq!(listed["sessions"], json!([]));
+        assert_eq!(listed["issues"], json!({agent:{"duplicate_id":2}}));
+        let preview = f.command(&["preview", &key]);
+        assert!(!preview.status.success());
+        assert!(String::from_utf8_lossy(&preview.stderr).contains("Ambiguous session ID"));
+        assert!(!f
+            .command(&["copy", &key, "--to", "claude"])
+            .status
+            .success());
+        assert_eq!(
+            db.query_row(
+                &format!("SELECT count(distinct {id_col}) FROM {table}"),
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+}

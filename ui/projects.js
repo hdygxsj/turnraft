@@ -380,6 +380,7 @@ async function reviewProject(retry = null) {
   $("description").textContent =
     basename(project) + " · " + sessionCount(rows.length);
   $("description").title = project;
+  projectScanIssues(state.filter);
   const excluded = $("excluded");
   const selected = new Set();
   const imageChoices = new Map();

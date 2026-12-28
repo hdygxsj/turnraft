@@ -842,8 +842,22 @@ body:has(#workspace:not([hidden])) {
   font-weight: 600;
 }
 #scan-issues:hover { text-decoration: underline; }
-.scan-report .badge { font-size: 14px; }
-.scan-report section + section {
+#project-scan-issues {
+  margin-bottom: 10px;
+  border-radius: 9px;
+  padding: 9px 12px;
+  background: var(--warning);
+  font-size: 13px;
+}
+#project-scan-issues summary {
+  color: var(--hint);
+  font-weight: 600;
+  cursor: pointer;
+}
+#project-scan-issues section { margin-top: 10px; }
+#project-scan-issues section + section { margin-top: 12px; }
+:is(.scan-report, #project-scan-issues) .badge { font-size: 14px; }
+:is(.scan-report, #project-scan-issues) section + section {
   border-top: 1px solid var(--rule);
   padding-top: 14px;
 }

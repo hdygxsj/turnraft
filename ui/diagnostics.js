@@ -177,6 +177,38 @@ function showScanIssues() {
   const { d, body, bar, close } = sheet(t("scanIssues"));
   d.classList.add("scan-report");
   d.setAttribute("aria-label", t("scanIssues"));
+  appendIssueGroups(body, Object.entries(state.issues));
+  if (!body.childElementCount)
+    body.append(el("p", "", state.unreadable + t("unreadable")));
+  body.append(el("div", "diagnostic-note", txt(
+    "上次扫描的全部来源，包含当前筛选以外的记录。", "Last scan across all sources, including entries outside the current filters.",
+  )));
+  bar.replaceChildren(button(t("close"), close), group(
+    button(t("diagnostics"), () => { close(); showDiagnostics(); }),
+    button(t("reload"), () => { close(); return refreshPage(); }, true),
+  ));
+}
+
+function projectScanIssues(filter) {
+  const details = $("project-scan-issues");
+  details.replaceChildren();
+  details.open = false;
+  const sources = Object.entries(state.issues).filter(([app]) => filter === "all" || filter === app);
+  details.hidden = !sources.length;
+  if (details.hidden) return;
+  const count = sources.reduce((sum, [, issues]) =>
+    sum + Object.values(issues).reduce((n, value) => n + value, 0), 0);
+  details.append(
+    el("summary", "", txt("来源扫描异常", "Source scan issues") + " · " + count),
+    el("p", "", txt(
+      "上次扫描跳过了以下内容，可能涉及其他项目。",
+      "The last scan skipped these entries, possibly in other projects.",
+    )),
+  );
+  appendIssueGroups(details, sources);
+}
+
+function appendIssueGroups(body, sources) {
   const reasons = {
     duplicate_id: [
       txt("ID 重复的记录", "Entries with duplicate IDs"),
@@ -194,6 +226,18 @@ function showScanIssues() {
       txt("无法读取会话存储", "Cannot read session storage"),
       txt("检查访问权限和客户端版本。退出客户端后再扫描一次。", "Check permissions and client version. Close the client and rescan."),
     ],
+    workspace: [
+      txt("无法读取工作区信息", "Cannot read workspace metadata"),
+      txt("请检查 workspace.json 的格式和读取权限。", "Check the format and permissions of workspace.json."),
+    ],
+    cache: [
+      txt("无法解析会话缓存", "Cannot parse chat cache"),
+      txt("在原客户端确认会话可见，再退出客户端重新扫描。", "Check the chats in the original client, then close it and rescan."),
+    ],
+    session_meta: [
+      txt("会话信息不完整", "Invalid session metadata"),
+      txt("请在原客户端核对会话及所属项目，检查客户端版本。", "Check the session and its project in the original client, then verify the client version."),
+    ],
     transcript: [
       txt("无法读取会话文件", "Cannot read session file"),
       txt("检查文件权限和 UTF-8 编码，等客户端完成写入后重试。", "Check permissions and UTF-8 encoding. Retry after the client finishes writing."),
@@ -203,7 +247,7 @@ function showScanIssues() {
       txt("请检查目录和上级文件夹的读取权限。", "Check read access to the directory and its parent folders."),
     ],
   };
-  for (const [agent, issues] of Object.entries(state.issues)) {
+  for (const [agent, issues] of sources) {
     const block = el("section");
     block.append(badge(agent));
     for (const [code, count] of Object.entries(issues)) {
@@ -214,13 +258,4 @@ function showScanIssues() {
     }
     body.append(block);
   }
-  if (!body.childElementCount)
-    body.append(el("p", "", state.unreadable + t("unreadable")));
-  body.append(el("div", "diagnostic-note", txt(
-    "上次扫描的全部来源，包含当前筛选以外的记录。", "Last scan across all sources, including entries outside the current filters.",
-  )));
-  bar.replaceChildren(button(t("close"), close), group(
-    button(t("diagnostics"), () => { close(); showDiagnostics(); }),
-    button(t("reload"), () => { close(); return refreshPage(); }, true),
-  ));
 }

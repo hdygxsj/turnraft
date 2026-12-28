@@ -11,19 +11,8 @@ impl Store for OpenCode {
     fn writer(&self) -> Option<&dyn Writer> {
         Some(self)
     }
-    fn list(&self, path: &Path) -> Result<Vec<Summary>> {
-        let db = open(path, false)?;
-        let mut s = db.prepare(SESSIONS)?;
-        let rows = s.query_map([], |r| {
-            Ok(Summary {
-                key: key(self.name(), &r.get::<_, String>(0)?),
-                app: self.name(),
-                title: r.get(1)?,
-                project: r.get::<_, String>(2)?.into(),
-                updated: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
+        list_sql(self.name(), path, SESSIONS, issues)
     }
     fn read(&self, path: &Path, id: &str) -> Result<Chat> {
         let mut db = open(path, false)?;
@@ -56,7 +45,7 @@ impl Writer for OpenCode {
         Ok(())
     }
     fn load(&self, db: &Connection, id: &str) -> Result<Chat> {
-        let dir: String = db.query_row(&format!("{SESSIONS} AND id=?1"), [id], |r| r.get(2))?;
+        let dir: String = unique_project(db, &format!("{SESSIONS} AND id=?1"), id)?;
         let mut chat = Chat {
             project: dir.into(),
             ..Default::default()

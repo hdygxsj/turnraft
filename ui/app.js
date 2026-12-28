@@ -562,6 +562,7 @@ async function scan(preferred, copy) {
   }
 }
 function review(row, plan) {
+  $("project-scan-issues").hidden = true;
   $("description").removeAttribute("title");
   $("excluded").hidden = true;
   $("copy-records").hidden = true;
