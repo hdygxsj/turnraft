@@ -12,13 +12,17 @@
 
 ## 成员失败与恢复
 
-仅当本次会话的最后两条事件为成员指派和因执行失败产生的 `stopped`，且本轮仍有额度时，`show` 才返回 `reassignable_call`。用户可通过 `reassign` 指定组内成员，Turnraft 从已保存的指派读取原文，追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
+仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定组内成员，Turnraft 从已保存的指派读取原文，追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
 
 重新指派后，Codex 主 Agent 在收到回报时也会收到 `turnraft_reassignment`，标明失败编号、新编号、成员和任务。原始 CLI 错误不作为报告转交。其他主 Agent 可从历史事件中的 `retry_of` 识别改派。该字段由 Turnraft 生成，模型返回的指派仍只接受下方列出的字段。
 
 ## 主 Agent 汇总恢复
 
-`show` 仅在主 Agent 缺少最终答复且有可用报告时提供 `summary_reports`。对话从最后一个 `user` 开始，忽略末尾的 `stopped` 后必须以 `report` 结束。每份报告须与前一条 `delegate` 的编号和成员一致。一次性计划需收齐全部结果。
+`show` 仅在主 Agent 缺少最终答复且有可用报告时提供 `summary_reports`。对话只使用最后一个 `user` 之后的报告。每份报告须与前一条 `delegate` 的编号和成员一致。一次性计划需收齐全部结果。
+
+对话本轮已有报告，但最后一次指派失败或取消时，`show` 另返回 `summary_missing_call`。`summarize` 必须显式传入相同的 `skip_call`（CLI 为 `--skip-call`）。没有缺失任务时不可传入该参数。待确认或执行中的指派不可跳过。
+
+部分汇总的输入另含 `unreported` 对象，记录缺失任务的 `agent`、`call` 和 `task`。它不计入 `reports`，不包含原始错误。成功后 `reply.skipped_call` 标记该编号，本轮结束。原指派和停止事件保留。
 
 `summarize` 在工作区锁和运行锁内复核版本及协作组。请求携带 `request` 和 `reports`，每份报告包含 `agent`、`task`、`result`，对话另含 `call`。原生 Codex 使用原主线程，以不可信数据传递报告。其他模式通过 `TURNRAFT SUMMARY` 提示传入。只读主 Agent 可以返回纯文本或 `reply`，`delegate` 会被拒绝。失败后保留报告，重试时需读取最新版本。确认目标服务的令牌仅适用于对应操作。
 

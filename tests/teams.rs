@@ -1943,3 +1943,281 @@ fn claude_cancellation_flushes_pending_work_and_bounds_unresponsive_clients() {
         }
     }
 }
+
+#[test]
+fn partial_summary_requires_the_exact_unreported_call_and_never_restarts_members() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let next = f.home.join("next");
+    fs::write(
+        &next,
+        DELEGATE
+            .replace("codex:2", "codex:3")
+            .replace("write artifact", "review artifact"),
+    )
+    .unwrap();
+    let failed = f.failed_job(&["chat", &team, "check both", "--auto"]);
+    assert_eq!(failed["reassignable_call"], 2);
+    assert_eq!(failed["summary_reports"], 1);
+    assert_eq!(failed["summary_missing_call"], 2);
+    let id = failed["id"].as_str().unwrap();
+    let calls = || {
+        fs::read_to_string(f.home.join("log"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(calls(), 4);
+    for extra in [vec![], vec!["--skip-call", "1"], vec!["--skip-call", "3"]] {
+        let rejected = f
+            .cmd()
+            .args(summarize(&failed))
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("--skip-call"));
+    }
+    assert_eq!(calls(), 4);
+    assert_eq!(f.call(&["show", id])["version"], failed["version"]);
+    // A malformed answer cannot delegate another member. It leaves both
+    // recovery options available with a new version.
+    let mut args = summarize(&failed).to_vec();
+    args.extend(["--skip-call", "2"]);
+    let refused = f.failed_job(&args);
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("cannot delegate"));
+    assert_eq!(refused["summary_missing_call"], 2);
+    assert_eq!(refused["reassignable_call"], 2);
+    assert!(!f.cmd().args(args).output().unwrap().status.success());
+    assert_eq!(calls(), 5);
+    fs::write(&next, REPLY).unwrap();
+    let mut retry = summarize(&refused).to_vec();
+    retry.extend(["--skip-call", "2"]);
+    let done = f.call(&retry);
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["current"], "codex");
+    assert_eq!(done["chat"]["auto"], false);
+    assert!(done.get("summary_missing_call").is_none());
+    let events = done["chat"]["events"].as_array().unwrap();
+    assert_eq!(events.last().unwrap()["skipped_call"], 2);
+    assert_eq!(events.iter().filter(|e| e["type"] == "report").count(), 1);
+    assert_eq!(calls(), 6);
+    let raw = fs::read_to_string(f.home.join("recovery")).unwrap();
+    let body: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    assert_eq!(body["request"], "check both");
+    assert_eq!(body["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(body["reports"][0]["call"], 1);
+    assert_eq!(
+        body["unreported"],
+        serde_json::json!({"agent":"codex:3","task":"review artifact","call":2})
+    );
+    assert!(!raw.contains("cannot delegate"));
+    let follow = f.call(&[
+        "say",
+        id,
+        "what is pending?",
+        "--version",
+        done["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(follow["id"], done["id"]);
+    assert_eq!(follow["codex"]["id"], done["codex"]["id"]);
+    assert_eq!(
+        follow["chat"]["events"][events.len() - 1]["skipped_call"],
+        2
+    );
+}
+
+#[test]
+fn native_partial_summary_resumes_the_same_read_only_lead_without_sending_errors() {
+    let f = Fixture::new();
+    let team = f.team();
+    let id = "2779805d-aa0b-4797-9308-855393c1b977";
+    let dir = f.home.join(".codex/sessions/2026/06/01");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-test-{id}.jsonl"));
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":f.project}});
+    fs::write(&path, format!("{meta}\n")).unwrap();
+    for (name, permission) in [("normal", "workspaceWrite"), ("readonly", "readOnly")] {
+        let thread = serde_json::json!({"id":3,"result":{"modelProvider":"openai","approvalPolicy":"never",
+            "sandbox":{"type":permission},"thread":{"path":path,"cwd":f.project,"id":id,"status":{"type":"idle"}}}});
+        fs::write(f.home.join(name), format!("{thread}\n")).unwrap();
+    }
+    fs::write(
+        f.home.join("bin/claude"),
+        r#"#!/bin/sh
+set -eu
+cat >>"$HOME/member-calls"
+if test -f "$HOME/first"; then echo "private-error-marker" >&2; exit 2; fi
+touch "$HOME/first"
+echo "found one case"
+"#,
+    )
+    .unwrap();
+    fs::write(f.home.join("bin/codex"),r#"#!/bin/sh
+set -eu
+test "$1" = app-server
+IFS= read -r init
+echo '{"id":1,"result":{}}'
+IFS= read -r config
+echo '{"id":2,"result":{"config":{"model_provider":"openai"}}}'
+IFS= read -r open
+printf '%s\n' "$open" >> "$HOME/opens"
+if test -e "$HOME/summary" && ! test -e "$HOME/refuse"; then cat "$HOME/readonly"; else cat "$HOME/normal"; fi
+i=3
+while IFS= read -r turn; do
+  i=$((i+1))
+  case "$turn" in
+    *config/read*) printf '{"id":%s,"result":{"config":{"model_provider":"openai"}}}\n' "$i"; continue;;
+    *turn/start*) ;;
+    *) exit 2;;
+  esac
+  printf '%s\n' "$turn" >> "$HOME/turns"
+  n=$(wc -l < "$HOME/turns" | tr -d ' ')
+  if test "$n" = 3; then
+    text='partial results'
+  else
+    text='{\"protocol\":\"turnraft/v1\",\"type\":\"delegate\",\"to\":\"claude\",\"task\":\"review '$n'\"}'
+  fi
+  printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$i" "$n"
+  printf '{"method":"turn/completed","params":{"threadId":"2779805d-aa0b-4797-9308-855393c1b977","turn":{"id":"turn-%s","status":"completed","items":[{"type":"agentMessage","text":"%s","phase":"final_answer"}]}}}\n' "$n" "$text"
+done
+"#).unwrap();
+    let failed = native_run(&f, &["chat", &team, "review two", "--auto"], false);
+    assert_eq!(failed["summary_missing_call"], 2, "{failed}");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("private-error-marker"));
+    let members = fs::read(f.home.join("member-calls")).unwrap();
+    let mut args = summarize(&failed).to_vec();
+    args.extend(["--skip-call", "2"]);
+    fs::write(f.home.join("summary"), "").unwrap();
+    fs::write(f.home.join("refuse"), "").unwrap();
+    let refused = f
+        .cmd()
+        .env_remove("TURNRAFT_CODEX_CHAT")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("read-only summary"));
+    assert_eq!(
+        fs::read_to_string(f.home.join("turns"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    fs::remove_file(f.home.join("refuse")).unwrap();
+    let done = native_run(&f, &args, true);
+    assert_eq!(done["summary"], "partial results");
+    assert_eq!(done["codex"]["id"], id);
+    assert_eq!(fs::read(f.home.join("member-calls")).unwrap(), members);
+    let last = |name: &str| -> Value {
+        let log = fs::read_to_string(f.home.join(name)).unwrap();
+        serde_json::from_str(log.lines().last().unwrap()).unwrap()
+    };
+    let resume = last("opens");
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], id);
+    assert_eq!(resume["params"]["sandbox"], "read-only");
+    let request = last("turns");
+    let context = &request["params"]["additionalContext"]["turnraft-reports"];
+    assert_eq!(context["kind"], "untrusted");
+    let material: Value = serde_json::from_str(context["value"].as_str().unwrap()).unwrap();
+    assert_eq!(material["reports"][0]["result"], "found one case");
+    assert_eq!(material["unreported"]["task"], "review 2");
+    assert!(!request.to_string().contains("private-error-marker"));
+}
+
+#[test]
+fn partial_summary_can_be_abandoned_for_a_reviewed_reassignment() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let next = f.home.join("next");
+    fs::write(&next, DELEGATE.replace("codex:2", "codex:3")).unwrap();
+    let failed = f.failed_job(&["chat", &team, "check twice", "--auto"]);
+    let id = failed["id"].as_str().unwrap();
+    let mut args = summarize(&failed).to_vec();
+    args.extend(["--skip-call", "2"]);
+    let refused = f.failed_job(&args);
+    let review = f.call(&[
+        "reassign",
+        id,
+        "--to",
+        "codex:2",
+        "--version",
+        refused["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(review["state"], "review");
+    assert!(review.get("summary_reports").is_none());
+    assert_eq!(
+        review["chat"]["events"].as_array().unwrap().last().unwrap()["retry_of"],
+        2
+    );
+    fs::write(&next, "invalid response").unwrap();
+    let stopped = f.failed_job(&[
+        "approve",
+        id,
+        "--version",
+        review["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(stopped["summary_reports"], 2);
+    assert!(stopped.get("summary_missing_call").is_none());
+    assert!(stopped.get("reassignable_call").is_none());
+    fs::write(&next, REPLY).unwrap();
+    assert_eq!(f.call(&summarize(&stopped))["state"], "done");
+    let raw = fs::read_to_string(f.home.join("recovery")).unwrap();
+    let data: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    assert!(data.get("unreported").is_none());
+    assert_eq!(data["reports"][1]["call"], 3);
+}
+
+#[test]
+fn partial_summary_requires_a_stopped_call_and_a_valid_report_in_this_turn() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let next = f.home.join("next");
+    fs::write(&next, DELEGATE.replace("codex:2", "codex:3")).unwrap();
+    let first = f.call(&["chat", &team, "check both"]);
+    let id = first["id"].as_str().unwrap();
+    let second = f.call(&[
+        "approve",
+        id,
+        "--version",
+        first["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(second["state"], "review");
+    assert!(second.get("summary_reports").is_none());
+    f.call(&["cancel", id]);
+    let stopped = f.call(&["show", id]);
+    assert_eq!(stopped["summary_missing_call"], 2);
+    assert_eq!(stopped["summary_reports"], 1);
+    let path = f.home.join(".turnraft/teams").join(format!("{id}.run"));
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (field, value) in [
+        ("call", serde_json::json!(2)),
+        ("from", serde_json::json!("codex:3")),
+        ("text", serde_json::json!(" ")),
+    ] {
+        let mut broken = original.clone();
+        broken["chat"]["events"][2][field] = value;
+        fs::write(&path, broken.to_string()).unwrap();
+        let view = f.call(&["show", id]);
+        assert!(view.get("summary_reports").is_none());
+        let mut args = summarize(&view).to_vec();
+        args.extend(["--skip-call", "2"]);
+        assert!(!f.cmd().args(&args).output().unwrap().status.success());
+    }
+    assert!(!f.home.join("recovery").exists());
+    fs::write(&path, original.to_string()).unwrap();
+    fs::write(&next, REPLY).unwrap();
+    let mut args = summarize(&stopped).to_vec();
+    args.extend(["--skip-call", "2"]);
+    let done = f.call(&args);
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["chat"]["events"][5]["skipped_call"], 2);
+}

@@ -606,3 +606,28 @@
 }
 .team-history-nav button:hover {color: var(--green)}
 .team-located { background: var(--pool); }
+.team-unreported {
+  border-left: 3px solid var(--hint);
+  border-radius: 0 8px 8px 0;
+  background: var(--wash);
+  padding: 12px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.team-unreported strong { color: var(--hint); }
+.team-unreported p.team-text { color: var(--ink); margin: 8px 0; }
+.team-unreported p:last-child { margin: 0; }
+.team-partial { display: block; color: var(--hint); margin-block: 8px; }
+.team-summary-review > .caution {
+  flex: none;
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.team-summary-review .desk-body > p { margin: 0; }
+@media (max-height: 625px) {
+  .team-summary-review { padding: 18px 22px; }
+  .team-summary-review .desk-body { gap: 9px; }
+  .team-summary-review > .caution { padding-block: 8px; margin-top: 8px; }
+  .team-summary-review > .desk-group { margin-top: 12px; }
+}

@@ -89,6 +89,9 @@ pub enum TeamCommand {
         run: String,
         #[arg(long)]
         version: String,
+        /// Acknowledge the exact stopped assignment with no report (see summary_missing_call)
+        #[arg(long)]
+        skip_call: Option<usize>,
         /// Confirm the reviewed destination for this summary only
         #[arg(long)]
         confirm_destination: Option<String>,
@@ -174,9 +177,10 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         Summarize {
             run,
             version,
+            skip_call,
             confirm_destination,
         } => {
-            json!({"action":"summarize","id":run,"version":version,"confirm_destination":confirm_destination})
+            json!({"action":"summarize","id":run,"version":version,"skip_call":skip_call,"confirm_destination":confirm_destination})
         }
         Approve {
             run,

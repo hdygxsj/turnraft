@@ -20,7 +20,17 @@ async function check(browser, en) {
   for (const [name, body] of Object.entries({
     qodercli: `cat >"$HOME/lead"
 if grep -q '^TURNRAFT SUMMARY' "$HOME/lead"; then
-  echo "Ready to merge."
+  if grep -q '"unreported"' "$HOME/lead"; then
+    echo "Checkout verified. Refunds remain unverified."
+  else
+    echo "Ready to merge."
+  fi
+elif test -f "$HOME/partial"; then
+  if grep -q '"type":"report"' "$HOME/lead"; then
+    printf '%s\\n' '{"protocol":"turnraft/v1","type":"delegate","to":"claude","task":"${en ? "Check partial refunds." : "核对部分退款时优惠券金额的分摊。"}"}'
+  else
+    printf '%s\\n' '{"protocol":"turnraft/v1","type":"delegate","to":"codex:2","task":"${en ? "Check the checkout tests." : "检查结算测试和折扣抵扣顺序。"}"}'
+  fi
 elif grep -q '^TURNRAFT PLAN' "$HOME/lead"; then
   echo '{"assignments":[{"agent":"codex:2","task":"Check the totals."}]}'
 elif grep -Eq '^TURNRAFT FINAL|"type":"report"' "$HOME/lead"; then
@@ -98,7 +108,8 @@ fi`,
     if (action === "reassign")
       return cli(action, id, "--to", to, "--version", version);
     if (action === "approve" || action === "summarize")
-      return cli(action, id, "--version", version);
+      return cli(action, id, "--version", version,
+        ...(args.req.skip_call ? ["--skip-call", String(args.req.skip_call)] : []));
     throw new Error("Unexpected action " + action);
   });
   await page.addInitScript(() => {
@@ -216,11 +227,69 @@ fi`,
   await page.getByText("Ready to merge.", { exact: true }).waitFor();
   assert.equal(calls().length, before + 1);
   assert.equal(cli("show", planned.id).state, "done");
+
+  fs.writeFileSync(join(home, "partial"), "");
+  const request = en ? "Review checkout and refunds." : "请分别核对结算顺序和部分退款。";
+  const partial = cli("chat", team.id, request, "--auto");
+  assert.equal(partial.summary_missing_call, 2);
+  assert.equal(partial.reassignable_call, 2);
+  const prior = calls().length;
+  await page.reload();
+  await page.click("#view-teams");
+  await page.locator(".team-task").filter({hasText: request}).click();
+  await retry.waitFor();
+  await input.fill(draft);
+  await recover.click();
+  await dialog.waitFor();
+  const missing = dialog.locator(".team-unreported");
+  assert.match(await missing.innerText(), /Claude Code/);
+  assert.match(await missing.innerText(), /#2/);
+  assert.equal(await missing.locator(".team-text").innerText(), partial.chat.events[3].task);
+  assert.doesNotMatch(await dialog.innerText(), /sample-1/);
+  assert.equal(await dialog.locator("details").count(), 1);
+  assert.match(await dialog.locator("button.primary").innerText(), /#2/);
+  assert(await dialog.evaluate(d => [d, d.querySelector(".desk-body"), d.querySelector(".team-unreported")]
+    .every(n => n.scrollWidth <= n.clientWidth + 1) && d.scrollHeight <= d.clientHeight + 1));
+  const visibleCosts = () => dialog.evaluate(d => {
+    const cost = d.querySelector(".caution").getBoundingClientRect();
+    const confirm = d.querySelector("button.primary").getBoundingClientRect();
+    return cost.top >= d.getBoundingClientRect().top && cost.bottom <= confirm.top && confirm.bottom <= innerHeight;
+  });
+  assert(await visibleCosts());
+  await dialog.locator("summary").click();
+  assert(await visibleCosts());
+  await dialog.locator("summary").click();
+  if (process.env.SUMMARY_SCREENSHOTS) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({
+      path: join("target", en ? "team-partial-en.png" : "team-partial-zh.png"),
+      animations: "disabled",
+    });
+  }
+  await page.keyboard.press("Escape");
+  assert.equal(calls().length, prior);
+  assert.equal(await input.inputValue(), draft);
+  await recover.click();
+  await dialog.locator("button.primary").click();
+  await page.locator(".team-partial").waitFor();
+  assert.match(await page.locator(".team-partial").innerText(), /#2/);
+  assert.equal(calls().length, prior + 1);
+  assert(calls().at(-1).startsWith("qodercli "));
+  assert.equal(await input.inputValue(), draft);
+  assert.equal(await retry.count(), 0);
+  assert.equal(await recover.count(), 0);
+  const finished = cli("show", partial.id);
+  assert.equal(finished.chat.events.at(-1).skipped_call, 2);
+  assert.equal(finished.chat.events.filter(e => e.type === "report").length, 1);
+  const payload = JSON.parse(fs.readFileSync(join(home,"lead"),"utf8").trim().split("\n").at(-1));
+  assert.equal(payload.unreported.call, 2);
+  assert.equal(payload.reports.length, 1);
+  assert(!JSON.stringify(payload).includes("sample-1"));
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
     en ? "en" : "zh",
-    "member recovery, draft, explicit approval, single execution and chat/plan summary recovery passed",
+    "member recovery, draft, explicit approval, single execution, partial and complete summary recovery passed",
   );
 }
 

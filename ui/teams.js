@@ -891,7 +891,8 @@ function memberRecovery(job, team) {
         ? txt("可写", "Write")
         : txt("只读", "Read only")),
   ]);
-  const member = picker(members, job.current, null, {
+  const failed = job.chat.events.find((e) => e.type === "delegate" && e.call === job.reassignable_call);
+  const member = picker(members, failed?.to || job.current, null, {
     label: txt("重新指派给", "Reassign to"),
   });
   const prepare = button(txt("重新指派", "Reassign"), async () => {
@@ -991,7 +992,13 @@ function summaryRecovery(job, team) {
   const status = zh
     ? "已保存 " + count + " 份成员报告"
     : count + (count === 1 ? " member report saved" : " member reports saved");
-  const label = txt("仅重新汇总", "Retry summary only");
+  const missing = job.summary_missing_call
+    ? job.chat?.events.findLast((e) => e.type === "delegate" && e.call === job.summary_missing_call)
+    : null;
+  if (job.summary_missing_call && !missing) return null;
+  const label = missing
+    ? txt("汇总已有报告", "Summarize available reports")
+    : txt("仅重新汇总", "Retry summary only");
   const retry = button(label, () => {
     const x = sheet(label);
     x.d.classList.add("team-summary-review");
@@ -1007,6 +1014,19 @@ function summaryRecovery(job, team) {
     const original = el("div", "team-summary-request");
     original.append(el("strong", "", txt("本轮请求", "Request")), el("p", "", request));
     x.body.append(original);
+    if (missing) {
+      const block = el("section", "team-unreported");
+      block.append(
+        group(instanceBadge(missing.to), el("strong", "", "#" + missing.call +
+          txt(" · 未收到报告", " · No report"))),
+        el("p", "team-text", missing.task),
+        el("p", "", txt(
+          "文件可能已改动。主 Agent 会看到这项任务未交回报告。汇总成功后，本轮结束。",
+          "Files may have changed. The lead will receive this task marked as unreported. A successful summary ends this turn.",
+        )),
+      );
+      x.body.append(block);
+    }
     for (const {agent, task, text} of reports) {
       const detail = el("details");
       const summary = el("summary");
@@ -1023,12 +1043,17 @@ function summaryRecovery(job, team) {
           "请求和报告会交给主 Agent，可能产生费用。",
           "The lead will receive your request and the reports. Model charges may apply.",
         );
-    x.body.append(el("p", "caution", warning));
-    x.actions(txt("确认汇总", "Summarize"), async () => {
+    x.bar.before(el("p", "caution", warning));
+    const confirm = missing
+      ? txt("跳过 #" + missing.call + " 并汇总", "Skip #" + missing.call + " and summarize")
+      : txt("确认汇总", "Summarize");
+    x.actions(confirm, async () => {
       x.close();
       if (toolPage !== "teams" || teamPage.run !== job.id) return;
       try {
-        await launchTeam("summarize", {id:job.id, version:job.version}, team);
+        const options = { id: job.id, version: job.version };
+        if (missing) options.skip_call = missing.call;
+        await launchTeam("summarize", options, team);
       } catch (err) {
         feedback(String(err));
       }
@@ -1113,6 +1138,11 @@ function renderConversation(job, team) {
       if (external) line.title = txt("来自 Codex", "From Codex");
       batch.append(line);
     }
+    if (e.type === "reply" && e.skipped_call)
+      batch.append(el("small", "team-partial", txt(
+        "部分汇总 · 未收到指派 #" + e.skipped_call + " 的报告",
+        "Partial summary · No report for assignment #" + e.skipped_call,
+      )));
     if (e.type === "reply")
       batch.append(
         instanceBadge(job.team.lead),
@@ -1124,7 +1154,7 @@ function renderConversation(job, team) {
           "small",
           "team-note",
           e.reason === "failed"
-            ? events[i - 1]?.type === "report"
+            ? ["report", "stopped"].includes(events[i - 1]?.type)
               ? txt("主 Agent 汇总失败", "Lead summary failed")
               : teamStatus("failed")
             : txt("已停止本轮", "Turn stopped"),

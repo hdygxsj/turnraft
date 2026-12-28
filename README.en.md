@@ -213,6 +213,12 @@ If the lead fails after members report back, open the run and choose **Retry sum
 
 ![Reviewing a saved report with simulated clients](docs/team-summary-en.png)
 
+In a conversation, if the last assignment failed or was cancelled after another member reported back, choose **Summarize available reports**. Check which task has no report before confirming. The lead gets the missing task text and number without the member’s raw error. Files may already have changed. A successful partial summary ends this turn and marks the missing report. You can follow up in the same conversation.
+
+Run `turnraft teams show RUN_ID` first. If `summary_missing_call` is 2, use `turnraft teams summarize RUN_ID --version VERSION --skip-call 2` with the current version. One-shot plans still require all reports.
+
+![Checking the missing task before a partial summary with simulated clients](docs/team-partial-en.png)
+
 With Codex as lead, conversation mode uses the native Codex app server by default. Click the thread label to copy its full ID. A copied transcript and a copy resumed as a native thread have distinct labels. Only requests made through Turnraft can trigger team delegation.
 
 If you continue the lead thread in Codex, choose **Review delegation** to compare your latest message with the original assignment. Approve to run that exact task or cancel and send new instructions. Another turn in Codex invalidates an open review. Your draft stays in Turnraft.

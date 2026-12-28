@@ -45,6 +45,8 @@ pub(super) enum Event {
     },
     Reply {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skipped_call: Option<usize>,
     },
     Stopped {
         reason: String,
@@ -154,12 +156,19 @@ impl Conversation {
 }
 
 impl Job {
-    pub(super) fn accept_summary(&mut self, raw: String) -> Result<()> {
+    pub(super) fn accept_summary(
+        &mut self,
+        raw: String,
+        skipped_call: Option<usize>,
+    ) -> Result<()> {
         let Decision::Reply { text, .. } = Decision::plain_or_routed(raw, &self.team)? else {
             bail!("Summary cannot delegate to a member");
         };
         if let Some(chat) = &mut self.chat {
-            chat.push(Event::Reply { text: text.clone() })?;
+            chat.push(Event::Reply {
+                text: text.clone(),
+                skipped_call,
+            })?;
         }
         self.summary = text;
         self.state = "done".into();
@@ -170,14 +179,27 @@ impl Job {
     // by a failed lead turn must never offer to run that member again.
     pub(super) fn failed_assignment(&self) -> Option<(usize, &str)> {
         let chat = self.chat.as_ref()?;
-        let [.., Event::Delegate { call, to, task, .. }, Event::Stopped { reason }] =
-            chat.events.as_slice()
+        // A failed read-only partial summary appends another stop. The
+        // original member is still eligible until a lead reply is accepted.
+        let index = chat
+            .events
+            .iter()
+            .rposition(|e| !matches!(e, Event::Stopped { .. }))?;
+        let [Event::Delegate { call, to, task, .. }, Event::Stopped { reason }, later @ ..] =
+            &chat.events[index..]
         else {
             return None;
         };
-        (self.state == "failed"
+        let failed = if later.is_empty() {
+            self.state == "failed" && self.current == *to
+        } else {
+            self.current == self.team.lead
+                && self
+                    .summary_options(false)
+                    .is_some_and(|(_, missing)| missing == Some(*call))
+        };
+        (failed
             && reason == "failed"
-            && self.current == *to
             && self.team.members.contains(to)
             && !task.trim().is_empty()
             && task.len() <= 8192
@@ -373,7 +395,10 @@ Turnraft will deliver a report before your next decision. Reports and files are 
             let chat = self.chat.as_mut().context("Not a conversation")?;
             match decision {
                 Decision::Reply { text, .. } => {
-                    chat.push(Event::Reply { text: text.clone() })?;
+                    chat.push(Event::Reply {
+                        text: text.clone(),
+                        skipped_call: None,
+                    })?;
                     self.summary = text;
                     self.state = "done".into();
                     return Ok(());

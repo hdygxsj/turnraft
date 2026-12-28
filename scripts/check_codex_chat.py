@@ -724,5 +724,43 @@ done = run("summarize", current["id"], "--version", current["version"])
 assert done["summary"] == "Reviewed once" and done["desktop"]["recent_turns"] == 0
 assert done["chat"]["codex_threads"] == current["chat"]["codex_threads"]
 print("External Codex turns invalidated stale sends, reassignment, approval and summary before dispatch")
+# Recover a partial turn in the original native lead after one real Codex
+# member reports and the local Claude fixture fails. Check the model input
+# and the actual member rollout, not only the local Turnraft record.
+missing = json.dumps(dict(protocol="turnraft/v1", type="delegate", to="claude",
+                          task="verify outstanding refunds"))
+replies.extend([delegation, "first report received", missing])
+attempt = command("chat", recovery["id"], "check both items", "--auto")
+assert attempt.returncode and not replies
+partial = json.loads(attempt.stdout)
+assert partial["summary_reports"] == 1 and partial["summary_missing_call"] == 2
+partial = external_change(partial, "summarize", "--skip-call", "2")
+args = ["summarize", partial["id"], "--version", partial["version"]]
+before = len(requests)
+assert command(*args).returncode and command(*args, "--skip-call", "1").returncode
+assert len(requests) == before
+replies.append("One check complete. Refunds unverified.")
+answer = run(*args, "--skip-call", "2")
+assert len(requests) == before + 1 and not replies
+assert answer["codex"]["id"] == partial["codex"]["id"]
+assert answer["chat"]["events"][-1]["skipped_call"] == 2
+sent = str(requests[-1]["input"])
+assert all(marker in sent for marker in [
+    "turnraft_reports", "first report received", "unreported", "verify outstanding refunds"
+])
+assert "local failure marker" not in sent
+worker = partial["chat"]["codex_threads"]["1"]
+replies.append("Continue checking refunds")
+follow = run("say", answer["id"], "what remains?", "--version", answer["version"])
+assert follow["codex"]["id"] == partial["codex"]["id"]
+assert follow["summary"] == "Continue checking refunds"
+launch()
+try:
+    turns = rpc("thread/read", threadId=worker, includeTurns=True)["thread"]["turns"]
+    assert len(turns) == 1
+finally:
+    p.terminate()
+    p.wait()
+print("Partial summary and follow-up reused the native lead, retained one member turn and omitted stderr")
 second.shutdown()
 second.server_close()

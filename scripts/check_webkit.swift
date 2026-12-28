@@ -22,9 +22,20 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
   if (cmd === "desk_request" && args.req.op === "teams") {
     const team = { id:"group", lead:"codex", members:["claude"], writers:[], name:"Review", workspace:row.project };
     if (args.req.action === "list") return {teams:[team], clients:[], jobs:[
-      {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title}
+      {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
+      {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
     ]};
     if (args.req.action !== "show") throw new Error("Unexpected team command");
+    if (args.req.id==="partial") return {
+      id:"partial", team, version:"2", current:"claude", state:"failed",
+      summary_reports:1, summary_missing_call:2, reassignable_call:2, chat:{events:[
+        {type:"user",text:"Review receipts and refunds"},
+        {type:"delegate",call:1,to:"claude",task:"Check totals"},
+        {type:"report",call:1,from:"claude",text:"Receipt checked. ".repeat(200)},
+        {type:"delegate",call:2,to:"claude",task:"Review refunds"},
+        {type:"stopped",reason:"failed"}
+      ]}
+    };
     return { id:"review", team, version:"1", state:"done", chat:{events:[
       {type:"delegate",call:1,to:"claude",task:"Check totals"},
       {type:"report",call:1,from:"claude",text:"The receipt is correct."},
@@ -137,6 +148,19 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
     "Team quote or auto-approve");
   document.querySelector(".team-history-nav button:last-child").click();
   require(get("workspace").textContent.includes("Later reply 249"), "Return to latest");
+  document.querySelectorAll(".team-task")[1].click();
+  await wait();
+  document.querySelector(".team-summary-recovery button").click();
+  const dialog = document.querySelector(".team-summary-review[open]");
+  require(dialog.querySelector(".team-unreported").innerText.includes("Review refunds"), "Unreported task");
+  dialog.querySelector("summary").click();
+  const cost = dialog.querySelector(".caution").getBoundingClientRect();
+  const confirm = dialog.querySelector("button.primary");
+  const boundsConfirm = confirm.getBoundingClientRect();
+  require(cost.top > 0 && cost.bottom <= boundsConfirm.top && boundsConfirm.bottom <= innerHeight &&
+    confirm.innerText.includes("#2"), "Partial summary confirmation offscreen");
+  dialog.querySelector("button.secondary").click();
+  require(document.querySelector(".team-reassign"), "Cannot reassign after dismissing summary");
   report("OK");
 })().catch(e => report(String(e)));
 })();

@@ -259,8 +259,11 @@ impl Job {
         }
         data["version"] = json!(version);
         let interrupted = self.interrupted();
-        if let Some(count) = self.summary_count(interrupted) {
+        if let Some((count, missing)) = self.summary_options(interrupted) {
             data["summary_reports"] = json!(count);
+            if let Some(call) = missing {
+                data["summary_missing_call"] = json!(call);
+            }
         }
         if interrupted {
             data["state"] = json!("interrupted");
@@ -689,10 +692,13 @@ pub fn run(req: &Value) -> Result<Value> {
         }
         "summarize" => {
             let job = read_job(param("id")?)?;
-            ensure!(
-                record == digest(&job)? && job.summary_count(job.interrupted()).is_some(),
-                "No saved reports awaiting summary, or run changed. Refresh first."
-            );
+            ensure!(record == digest(&job)?, "Run changed. Refresh first.");
+            let (_, missing) = job
+                .summary_options(job.interrupted())
+                .context("No saved reports awaiting summary. Refresh first.")?;
+            // This check runs before launching even a native app-server.
+            ensure!(req["skip_call"] == json!(missing),
+                "Review summary_missing_call and pass exactly that number with --skip-call only for an incomplete turn.");
             if job.chat.is_none() {
                 Plan::parse(
                     &json!({"assignments":job.assignments}).to_string(),

@@ -128,7 +128,7 @@ turnraft teams approve RUN_ID --version REVIEW_VERSION
 
 ![临时工作区和模拟客户端中的汇总确认窗口](team-summary.png)
 
-- 对话只汇总本轮已收到的报告。最后一次指派仍在等待确认或执行失败时，先处理那次指派。一次性计划要等全部成员返回结果才能汇总。
+- 对话只汇总本轮已收到的报告。待确认的指派需要先确认或取消。一次性计划要等全部成员返回结果才能汇总。
 - Turnraft 以只读权限调用原主 Agent 一次，关闭自动指派，不重跑成员，也不会撤销之前的文件改动。确认前请检查报告中是否有敏感内容。调用可能产生费用。
 - Codex 原生对话沿用主线程，服务端可能接收到之前的会话历史。地址变化时需要单独确认。协作组或版本已变化时，请先刷新并核对记录。
 
@@ -137,6 +137,20 @@ turnraft teams approve RUN_ID --version REVIEW_VERSION
 ```sh
 turnraft teams show RUN_ID
 turnraft teams summarize RUN_ID --version VERSION
+```
+
+### 汇总已有报告
+
+假设第一位成员已检查结算顺序，第二位负责核对退款，却在交回报告前停止。要补做退款核对，可在执行失败且仍有指派额度时点「重新指派」。只想先看已有结论，点「汇总已有报告」，检查缺失的任务和收到的报告，再点「跳过 #2 并汇总」。
+
+![模拟客户端中核对缺失的退款任务和已有报告](team-partial-zh.png)
+
+此操作仅适用于本轮至少收到一份报告的对话。只读主 Agent 会收到缺失任务的原文和编号，不会收到成员的原始报错。成员可能已改过文件，请自行核对。汇总成功后，本轮结束，回复会标明缺失的报告。可以在原对话中继续追问。
+
+命令行先执行 `turnraft teams show RUN_ID`。如果输出含 `summary_missing_call`，必须用 `--skip-call` 明确确认该编号。以下示例适用于编号 2，请同时使用最新的 `version`。
+
+```sh
+turnraft teams summarize RUN_ID --version VERSION --skip-call 2
 ```
 
 ### 续聊前确认 Codex 服务

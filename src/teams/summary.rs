@@ -12,20 +12,30 @@ struct Report<'a> {
 }
 
 #[derive(Serialize)]
+struct Unreported<'a> {
+    call: usize,
+    agent: &'a str,
+    task: &'a str,
+}
+
+#[derive(Serialize)]
 struct Material<'a> {
     request: &'a str,
     reports: Vec<Report<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreported: Option<Unreported<'a>>,
 }
 
 impl Job {
-    // Only inspect the current user turn. A stopped member call, a new user
-    // request or a completed lead answer takes precedence over older reports.
+    // Only a current-turn report can support a summary. A stopped assignment
+    // is separate metadata, never a fabricated report or a reason to rerun it.
     fn summary_material(&self) -> Option<Material<'_>> {
-        if self.current != self.team.lead || !self.summary.is_empty() {
+        if !self.summary.is_empty() {
             return None;
         }
         let Some(chat) = &self.chat else {
-            if self.assignments.is_empty()
+            if self.current != self.team.lead
+                || self.assignments.is_empty()
                 || self.results.len() != self.assignments.len()
                 || self.results.iter().any(|s| s.trim().is_empty())
             {
@@ -33,6 +43,7 @@ impl Job {
             }
             return Some(Material {
                 request: &self.task,
+                unreported: None,
                 reports: self
                     .assignments
                     .iter()
@@ -53,55 +64,88 @@ impl Job {
         let Event::User { text } = &chat.events[start] else {
             return None;
         };
-        let events = &chat.events[start + 1..];
-        // A second failed summary appends another stop, never another report.
-        let last = events
-            .iter()
-            .rev()
-            .find(|e| !matches!(e, Event::Stopped { .. }))?;
-        if !matches!(last, Event::Report { .. }) {
-            return None;
-        }
+        let mut events = &chat.events[start + 1..];
         let mut reports = Vec::new();
-        for pair in events.windows(2) {
-            if let Event::Report { from, text, call } = &pair[1] {
-                let Event::Delegate {
-                    to,
-                    task,
-                    call: assigned,
-                    ..
-                } = &pair[0]
-                else {
-                    return None;
-                };
-                if assigned != call
-                    || from != to
-                    || text.trim().is_empty()
-                    || !self.team.members.contains(from)
+        let mut unreported: Option<Unreported<'_>> = None;
+        let mut previous_call = 0;
+        // Each reassignment must resolve the preceding failed assignment.
+        // Subsequent failed summary attempts add only trailing stop events.
+        while let [Event::Delegate {
+            call,
+            to,
+            task,
+            retry_of,
+        }, outcome, rest @ ..] = events
+        {
+            if *call <= previous_call
+                || !self.team.members.contains(to)
+                || task.trim().is_empty()
+                || task.len() > 8192
+                || *retry_of != unreported.as_ref().map(|m| m.call)
+                || unreported.as_ref().is_some_and(|m| m.task != task)
+            {
+                return None;
+            }
+            previous_call = *call;
+            match outcome {
+                Event::Report {
+                    from,
+                    text,
+                    call: reported,
+                } if reported == call && from == to && !text.trim().is_empty() => {
+                    reports.push(Report {
+                        agent: from,
+                        task,
+                        result: text,
+                        call: Some(*call),
+                    });
+                    unreported = None;
+                }
+                Event::Stopped { reason } if reason == "failed" || reason == "cancelled" => {
+                    unreported = Some(Unreported {
+                        call: *call,
+                        agent: to,
+                        task,
+                    });
+                }
+                _ => return None,
+            }
+            events = rest;
+            // A failed partial summary can be followed by a manually
+            // approved replacement. Never treat the lead's stop as a report.
+            while let [Event::Stopped { reason }, tail @ ..] = events {
+                if !matches!(reason.as_str(), "failed" | "cancelled")
+                    || (unreported.is_none()
+                        && !tail.is_empty()
+                        && !matches!(tail[0], Event::Stopped { .. }))
                 {
                     return None;
                 }
-                reports.push(Report {
-                    agent: from,
-                    task,
-                    result: text,
-                    call: Some(*call),
-                });
+                events = tail;
             }
         }
-        (!reports.is_empty()).then_some(Material {
+        if reports.is_empty()
+            || !events.is_empty()
+            || (self.current != self.team.lead
+                && unreported.as_ref().is_none_or(|m| m.agent != self.current))
+        {
+            return None;
+        }
+        Some(Material {
             request: text,
             reports,
+            unreported,
         })
     }
 
-    pub(super) fn summary_count(&self, interrupted: bool) -> Option<usize> {
+    pub(super) fn summary_options(&self, interrupted: bool) -> Option<(usize, Option<usize>)> {
         match self.state.as_str() {
             "failed" | "cancelled" => {}
             "summarizing" if interrupted => {}
             _ => return None,
         }
-        self.summary_material().map(|m| m.reports.len())
+        self.summary_material()
+            .map(|m| (m.reports.len(), m.unreported.map(|u| u.call)))
     }
 
     pub(super) fn summarize_only(
@@ -114,6 +158,13 @@ impl Job {
             .summary_material()
             .context("No complete reports to summarize")?;
         let data = serde_json::to_string(&input)?;
+        let skipped_call = input.unreported.map(|u| u.call);
+        let instructions = if skipped_call.is_some() {
+            format!("{INSTRUCTIONS} The assignment in unreported has NO member report. Explicitly identify that missing result and the related unresolved work. Do not infer success, failure of the underlying task, or absence of file changes.")
+        } else {
+            INSTRUCTIONS.to_string()
+        };
+        self.current.clone_from(&self.team.lead);
         self.state = "summarizing".into();
         self.error.clear();
         if let Some(chat) = self.chat.as_mut() {
@@ -122,14 +173,18 @@ impl Job {
         self.persist()?;
         let raw = if let Some(mut server) = native {
             let context = json!({
-                "turnraft": {"kind":"application","value":format!("Only for this Turnraft input ({}): {INSTRUCTIONS}",uuid())},
+                "turnraft": {"kind":"application","value":format!("Only for this Turnraft input ({}): {instructions}",uuid())},
                 "turnraft-reports":{"kind":"untrusted","name":"turnraft_reports","value":data}
             });
-            self.native_request(&mut server, "Turnraft · Summarize saved reports", context)?
+            let label = skipped_call.map_or_else(
+                || "Turnraft · Summarize saved reports".to_owned(),
+                |call| format!("Turnraft · Partial summary · No report for #{call}"),
+            );
+            self.native_request(&mut server, &label, context)?
         } else {
-            let prompt = format!("TURNRAFT SUMMARY\n{INSTRUCTIONS}\n{data}");
+            let prompt = format!("TURNRAFT SUMMARY\n{instructions}\n{data}");
             runner::invoke(&self.team.lead, false, &self.team.workspace, &prompt, stop)?
         };
-        self.accept_summary(raw)
+        self.accept_summary(raw, skipped_call)
     }
 }

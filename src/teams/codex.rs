@@ -101,7 +101,7 @@ impl Job {
             && (self.state == "done"
                 || (self.chat.is_some()
                     && (matches!(self.state.as_str(), "failed" | "cancelled")
-                        || self.summary_count(true).is_some())))
+                        || self.summary_options(true).is_some())))
     }
 
     fn transcript(&self) -> Chat {
@@ -117,7 +117,7 @@ impl Job {
             for event in &history.events {
                 match event {
                     Event::User { text } => push(Role::User, text.clone()),
-                    Event::Reply { text } => push(Role::Assistant, text.clone()),
+                    Event::Reply { text, .. } => push(Role::Assistant, text.clone()),
                     Event::Delegate { to, task, .. } => {
                         push(Role::Assistant, format!("→ {to}\n{task}"))
                     }
