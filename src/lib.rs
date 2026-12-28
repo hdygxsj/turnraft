@@ -8,7 +8,8 @@ mod history;
 mod image_review;
 pub mod interrupt;
 pub use history::{
-    Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, ToolReason, ToolResultKind,
+    Detail, Preservation, ToolBlock, ToolFailure, ToolIdChange, ToolIssue, ToolReason,
+    ToolResultKind,
 };
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};

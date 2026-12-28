@@ -2758,3 +2758,157 @@ fn copy_check_cli_is_private_read_only_and_compatible_with_old_journals() {
     );
     assert_eq!(fs::read(journal).unwrap(), db);
 }
+
+#[test]
+fn codex_completion_errors_follow_the_exact_call_and_survive_returning_with_images() {
+    let s = Store::new();
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let call = |id, name| json!({"type":"response_item","payload":{"type":"function_call","name":name,"call_id":id,"arguments":"{}","internal_chat_message_metadata_passthrough":{"turn_id":"one"}}});
+    let result = |id, output: Value| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":output,"internal_chat_message_metadata_passthrough":{"turn_id":"one"}}});
+    let finished = |item: Value| json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":item}});
+    let (key,path)=s.add("codex",vec![
+        s.meta(), item("user","Check"),
+        call("cmd","exec_command"),call("mcp","mcp__books__inspect"),call("ok","exec_command"),
+        finished(json!({"type":"McpToolCall","id":"mcp","server":"books","tool":"inspect","status":"failed","result":{"isError":true,"_meta":{"private":"opaque-marker"}}})),
+        finished(json!({"type":"CommandExecution","id":"ok","status":"completed","exit_code":0})),
+        result("ok",json!("[Tool error]\nthis is literal output")),
+        result("mcp",json!([{"type":"input_text","text":"before"},{"type":"input_image","image_url":format!("data:image/gif;base64,{gif}")},{"type":"input_text","text":"after"}])),
+        result("cmd",json!("exit 7")),
+        finished(json!({"type":"CommandExecution","id":"cmd","exit_code":7,"aggregated_output":"opaque-marker"})),
+        item("assistant","Done")
+    ]);
+    let before = fs::read(&path).unwrap();
+    let preview = s.lib.preview(&key).unwrap();
+    let check = |p: &turnraft::Preview| {
+        let msgs = &p.chat.messages;
+        assert_eq!(msgs.len(), 8);
+        for (i, error) in [(4, false), (5, true), (6, true)] {
+            assert_eq!(
+                serde_json::to_value(&msgs[i]).unwrap()["detail"]["error"],
+                error,
+                "record {i}"
+            );
+        }
+        assert_eq!(msgs[4].text, "[Tool error]\nthis is literal output");
+        assert_eq!(msgs[5].text, "before\n[Image · image/gif]\nafter");
+        assert_eq!(msgs[6].text, "exit 7");
+        assert!(!serde_json::to_string(p).unwrap().contains("opaque-marker"));
+    };
+    check(&preview);
+    let mut source = key;
+    for target in ["claude", "codex", "claude", "codex"] {
+        let plan = s.lib.preview(&source).unwrap();
+        let report = serde_json::to_value(&plan.preservation[target]).unwrap();
+        let category = if target == "codex" {
+            "codex_marker"
+        } else {
+            "flag"
+        };
+        assert_eq!(
+            report["tool_failures"][category],
+            json!({"count":2,"first_index":5})
+        );
+        let receipt = s.lib.migrate(&source, target, &plan.version).unwrap();
+        let raw = fs::read_to_string(receipt.path).unwrap();
+        assert!(!raw.contains("opaque-marker"));
+        assert_eq!(raw.matches(gif).count(), 1);
+        if target == "codex" {
+            assert_eq!(raw.matches("[Tool error]").count(), 3);
+        }
+        source = format!("{target}:{}", receipt.id);
+        check(&s.lib.preview(&source).unwrap());
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn codex_completion_status_never_crosses_turns_or_overrides_explicit_success() {
+    let s = Store::new();
+    let call = |id, name| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":name,"arguments":"{}","turn_id":"A"}});
+    let output = |id| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":"Process exited with code 8"}});
+    let failure = |id, turn| json!({"type":"event_msg","payload":{"type":"exec_command_end","turn_id":turn,"call_id":id,"exit_code":1}});
+    let mut ok = output("ok");
+    ok["payload"]["is_error"] = json!(false);
+    let (key,_)=s.add("codex",vec![
+        s.meta(),item("user","first"),call("run","exec_command"),failure("run","A"),output("run"),
+        item("user","second"),call("run","exec_command"),output("run"),
+        call("other","exec_command"),failure("other","B"),output("other"),
+        call("ok","exec_command"),failure("ok","A"),ok,
+        call("mismatch","Read"),failure("mismatch","A"),output("mismatch"),
+        call("double","exec_command"),failure("double","A"),output("double"),output("double"),
+        call("lookup","mcp__books__lookup"),json!({"type":"event_msg","payload":{"type":"mcp_tool_call_end","call_id":"lookup","invocation":{"server":"other","tool":"lookup"},"result":{"Err":"opaque-marker"}}}),output("lookup"),
+        call("legacy","mcp__books__lookup"),json!({"type":"event_msg","payload":{"type":"mcp_tool_call_end","call_id":"legacy","invocation":{"server":"books","tool":"lookup"},"result":{"Ok":{"isError":true}}}}),output("legacy"),
+        item("assistant","Done")
+    ]);
+    let plan = s.lib.preview(&key).unwrap();
+    let errors = plan
+        .chat
+        .messages
+        .iter()
+        .filter_map(|m| match &m.detail {
+            Some(turnraft::Detail::Result { error, .. }) => Some(*error),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        errors,
+        [true, false, false, false, false, false, false, false, true]
+    );
+}
+
+#[test]
+fn claude_failed_image_only_results_stay_visible_without_duplicating_notes() {
+    let s = Store::new();
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let image = json!({"type":"input_image","image_url":format!("data:image/gif;base64,{gif}")});
+    let note = "[Turnraft · Failed tool result contains locally stored images]";
+    let call = |id| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"inspect","arguments":"{}"}});
+    let result = |id, failed, output: Value| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"is_error":failed,"output":output}});
+    let (key, path) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "inspect images"),
+            call("a"),
+            call("b"),
+            call("c"),
+            result("c", true, json!([image, image])),
+            result("a", false, json!([image])),
+            result("b", true, json!([{"type":"input_text","text":note},image])),
+            item("assistant", "Done"),
+        ],
+    );
+    let original = fs::read(&path).unwrap();
+    let p = s.lib.preview(&key).unwrap();
+    let report = &p.preservation["claude"];
+    assert_eq!((report.images, report.resume_limited_images), (4, 3));
+    for (i, limited) in [(1, true), (2, true), (3, false), (4, true)] {
+        let review = s
+            .lib
+            .inspect_image(&key, &p.version, i, Some("claude"), false)
+            .unwrap();
+        assert_eq!(review.status, turnraft::ImageStatus::Embedded);
+        assert_eq!(review.resume_limited, limited);
+    }
+    let excluded = s.lib.preview_excluding(&key, &[1, 2, 4]).unwrap();
+    let report = &excluded.preservation["claude"];
+    assert_eq!((report.images, report.resume_limited_images), (1, 0));
+    let mut source = key;
+    for to in ["claude", "codex", "claude"] {
+        let plan = s.lib.preview(&source).unwrap();
+        let receipt = s.lib.migrate(&source, to, &plan.version).unwrap();
+        let raw = fs::read_to_string(&receipt.path).unwrap();
+        assert_eq!(raw.matches(gif).count(), 4);
+        assert_eq!(
+            raw.matches(note).count(),
+            if to == "claude" { 2 } else { 1 }
+        );
+        source = format!("{to}:{}", receipt.id);
+        let back = s.lib.preview(&source).unwrap();
+        for (i, msg) in back.chat.messages.iter().enumerate() {
+            assert_eq!(msg.text, p.chat.messages[i].text);
+            assert_eq!(msg.detail, p.chat.messages[i].detail);
+        }
+    }
+    assert_eq!(fs::read(path).unwrap(), original);
+}

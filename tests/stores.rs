@@ -269,11 +269,8 @@ fn paired_tools_round_trip_through_all_five_destinations() {
         assert_eq!(msgs[2]["detail"]["id"], "call_01");
         assert_eq!(msgs[2]["text"], "ok: 中文");
         assert_eq!(msgs[3]["detail"]["id"], "call_02");
-        if target != "codex" {
-            assert_eq!(msgs[4]["detail"]["error"], true);
-        } else {
-            assert_eq!(msgs[4]["text"], "[Tool error]\nfailed");
-        }
+        assert_eq!(msgs[4]["detail"]["error"], true);
+        assert_eq!(msgs[4]["text"], "failed");
         assert_eq!(msgs[5]["text"], "done");
         assert_eq!(preview["chat"]["skipped"]["tools"], 0);
     }

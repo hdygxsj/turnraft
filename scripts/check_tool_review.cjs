@@ -286,6 +286,41 @@ async function check(browser, en) {
   await hit.waitFor();
   assert.match(await hit.innerText(), /manual-marker/);
   assert.equal(await page.locator("#stream .activity-record.hit code").innerText(), "remote");
+  // A status record can precede or follow its output. Neither its raw fields
+  // nor the result body belong in a project or single-chat review.
+  const failed = randomUUID();
+  const payloads = [
+    ["session_meta", { id: failed, cwd: project }],
+    ["response_item", message("user", en ? "Check the checkout service" : "检查结算服务")],
+    ["response_item", { ...call("lookup"), namespace: "mcp__books", name: "inspect" }],
+    ["event_msg", { type: "item_completed", item: {
+      type: "McpToolCall", server: "books", tool: "inspect", id: "lookup",
+      status: "failed", result: { isError: true, _meta: { token: "opaque-marker" } },
+    } }],
+    ["response_item", result("lookup")],
+    ["response_item", { ...result("unpaired"), is_error: true }],
+    ["response_item", message("assistant", "OK")],
+  ];
+  fs.writeFileSync(join(dir, "rollout-demo-" + failed + ".jsonl"),
+    payloads.map(([type,payload]) => JSON.stringify({ type,payload })).join("\n"));
+  await page.reload();
+  await select("codex:" + failed);
+  assert.match(await page.locator("#losses").innerText(), /2 条历史工具结果标记为失败|2 historical tool failures/);
+  await open.click();
+  assert.match(await panel.innerText(), /保留工具的失败状态|Keep the failed status/);
+  assert.match(await panel.innerText(), /历史文本中标明失败|Mark the failure in history text/);
+  assert.doesNotMatch(await panel.innerText(), /opaque-marker|private-marker|lookup/);
+  assert.ok(await panel.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
+  if (process.env.TOOL_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve("target/tool-failures-" + (en ? "en" : "zh") + ".png"),
+      animations: "disabled",
+    });
+  await panel.locator(".tool-reason").filter({ hasText: /保留工具的失败状态|Keep the failed status/ }).locator("button").click();
+  await hit.waitFor();
+  assert.match(await hit.innerText(), /private-marker/);
+  assert.match(await page.locator("#stream .activity-record.hit").innerText(), /失败|Error/);
+  assert.doesNotMatch(await page.locator("#stream").textContent(), /opaque-marker/);
   assert.deepEqual(errors, []);
   console.log(en ? "en" : "zh", "tool reviews, filtering, batch selection and links passed");
 }

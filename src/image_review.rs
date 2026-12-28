@@ -24,6 +24,8 @@ pub struct ImageReview {
     pub height: u32,
     pub bytes: usize,
     pub status: ImageStatus,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resume_limited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
 }
@@ -175,6 +177,9 @@ impl Library {
                 width,
                 height,
                 bytes,
+                resume_limited: status == ImageStatus::Embedded
+                    && error == Some(true)
+                    && format.is_some_and(Format::limits_error_images),
                 status,
                 preview,
             });

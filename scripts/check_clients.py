@@ -212,12 +212,12 @@ def check_models(options, claude_id, codex_id):
     print("Claude Code --resume included all four messages in the loopback request")
 
 
-def check_hosted(options, home, migrate):
+def check_hosted(options, home, migrate, *, failed=False, image_only=False):
     # Only the fixture represents server-side activity. Neither client should
     # need its service state to resume a copy with ordinary tool responses.
     session = str(uuid.uuid4())
     folder = home / ".claude/projects/server-fixture"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{session}.jsonl"
     records = []
     for i, (role, text) in enumerate(PAIRS):
@@ -238,9 +238,11 @@ def check_hosted(options, home, migrate):
                         dict(type="tool_reference", tool_name="FindNotes82", extra="opaque-marker")])),
                 dict(type="mcp_tool_use", id="mcptoolu_view82", name="view",
                      server_name="manual", input=dict(page=2)),
-                dict(type="mcp_tool_result", tool_use_id="mcptoolu_view82", is_error=False, content=[
+                dict(type="mcp_tool_result", tool_use_id="mcptoolu_view82", is_error=failed, content=[
                     dict(type="text", text="MCP-PAGE-82"),
                     dict(type="image", source=dict(type="base64", media_type="image/png", data=PNG))])]
+            if image_only:
+                content[3]["content"].pop(0)
         records.append(dict(type=role, uuid=str(uuid.uuid4()), cwd=str(options["cwd"]),
                             parentUuid=records[-1]["uuid"] if records else None,
                             message=dict(role=role, content=content)))
@@ -250,7 +252,18 @@ def check_hosted(options, home, migrate):
     assert set(codex["preservation"]["structured_results"]) == {"web_search", "tool_search", "mcp"}
     claude = migrate("codex:" + codex["id"], "claude")
     assert path.read_bytes() == before
+    if failed:
+        assert codex["preservation"]["tool_failures"]["codex_marker"]["count"] == 1
+        assert claude["preservation"]["tool_failures"]["flag"]["count"] == 1
+    assert claude["preservation"].get("resume_limited_images", 0) == int(failed)
+    saved = Path(claude["path"]).read_text(encoding="utf8")
+    assert saved.count(PNG) == 1 and ("turnraft_image_notes" in saved) == image_only
     history, blocks = resumed_history(options, claude["id"], codex["id"])
+    assert "turnraft_tool_error" not in json.dumps([history, blocks])
+    assert "turnraft_image_notes" not in json.dumps([history, blocks])
+    tool_result = next(r for r in blocks if r.get("tool_use_id") == "mcptoolu_view82")
+    assert bool(tool_result.get("is_error")) == failed and "[Tool error]" not in str(tool_result["content"])
+    assert json.dumps(history).count("[Tool error]") == int(failed)
     for rows, call, result, call_id, result_id, output in [
         (history, "function_call", "function_call_output", "call_id", "call_id", "output"),
         (blocks, "tool_use", "tool_result", "id", "tool_use_id", "content"),
@@ -266,8 +279,21 @@ def check_hosted(options, home, migrate):
         assert [key for key, _ in results] == [key for key, _ in calls]
         assert "GUIDE-82" in results[0][1] and "https://example.test/guide" in results[0][1]
         assert "FindNotes82" in results[1][1]
-        assert "MCP-PAGE-82" in results[2][1] and PNG in results[2][1]
-    print("Codex and Claude Code resumed hosted search, tool references and an MCP screenshot as paired history")
+        if not image_only:
+            assert "MCP-PAGE-82" in results[2][1]
+        if call == "function_call" or not failed:
+            assert PNG in results[2][1]
+        else:
+            # The client may filter failed screenshots. Require meaningful text
+            # and the actual failure flag even when no image reaches the model.
+            text = "locally stored images" if image_only else "MCP-PAGE-82"
+            assert text in results[2][1]
+            print("Claude Code failed MCP result:", "image forwarded" if PNG in results[2][1]
+                  else "image stored locally only", "with", text)
+    if failed:
+        print("Codex resumed the failed result with a screenshot and a single error label")
+    else:
+        print("Codex and Claude Code resumed hosted search, tool references and an MCP screenshot")
 
 
 def timed_out(*_):
@@ -371,6 +397,8 @@ def main(root, cli):
     print("Native Codex read and resume preserved the link to the Claude Code copy")
     check_models(options, claude["id"], codex["id"])
     check_hosted(options, home, migrate)
+    check_hosted(options, home, migrate, failed=True)
+    check_hosted(options, home, migrate, failed=True, image_only=True)
 
     def usage():
         return json.loads(subprocess.check_output(

@@ -449,6 +449,8 @@ function transferSummary(plans, to) {
     const report = plan.preservation?.[to] || {};
     for (const issue of Object.values(report.tool_id_changes || {}))
       counts.remapped = (counts.remapped || 0) + issue.count;
+    for (const issue of Object.values(report.tool_failures || {}))
+      counts.failed = (counts.failed || 0) + issue.count;
     for (const issue of Object.values(report.structured_results || {}))
       counts.projected = (counts.projected || 0) + issue.count;
     for (const [key, count] of Object.entries(report))
@@ -462,6 +464,7 @@ function transferSummary(plans, to) {
   add(counts.native_pairs, "对原生工具调用与结果", "native tool pair", "native tool pairs");
   add(counts.remapped, "对在副本中更换调用 ID", "pair with a new ID in the copy", "pairs with new IDs in the copy");
   add(counts.tool_text, "条工具记录转为历史文本", "tool record as text", "tool records as text");
+  add(counts.failed, "条历史工具结果标记为失败", "historical tool failure", "historical tool failures");
   if (counts.projected)
     lines.push(zh ? "其中 " + counts.projected + " 条结构化结果保留可读内容"
       : "Includes " + counts.projected + (counts.projected === 1 ? " structured result" : " structured results") + " with readable fields");
@@ -469,6 +472,10 @@ function transferSummary(plans, to) {
   const attached = counts.tool_attachments || 0;
   add(counts.images - attached, "张内嵌图片", "embedded image", "embedded images");
   add(attached, "张图片附在工具结果的文字后", "image attached after tool output", "images attached after tool output");
+  if (counts.resume_limited_images) lines.push(txt(
+    "失败结果中的 " + counts.resume_limited_images + " 张图片会存入副本，Claude Code 续聊时可能不发送。",
+    "Claude Code may omit images from failed results on resume (" + counts.resume_limited_images + " saved locally).",
+  ));
   add(counts.references, "个附件仅保留引用", "attachment reference only", "attachment references only");
   add(counts.excluded_images, "张图片由你排除", "image excluded by you", "images excluded by you");
   add(counts.omitted_images, "张图片无法复制", "image omitted", "images omitted");

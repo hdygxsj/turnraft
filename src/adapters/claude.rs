@@ -4,6 +4,57 @@ use chrono::SecondsFormat;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
+// Claude Code 2.1.86 drops images from failed tool results when resuming.
+// Keep the bytes in their original block. Supply a non-empty text fallback
+// only if filtering the images would otherwise leave no readable content.
+const IMAGE_NOTE: &str = "[Turnraft · Failed tool result contains locally stored images]";
+
+fn image_only(parts: &[Value]) -> bool {
+    parts.iter().any(|p| p["type"] == "image")
+        && parts.iter().all(|p| {
+            p["type"] == "image"
+                || (p["type"] == "text" && p["text"].as_str().is_some_and(|s| s.trim().is_empty()))
+        })
+}
+
+fn restore_image_results(record: &mut Value) {
+    let Some(indices) = record
+        .get_mut("turnraft_image_notes")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+    else {
+        return;
+    };
+    let Some(results) = record
+        .get_mut("message")
+        .and_then(|m| m.get_mut("content"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for index in indices {
+        let Some(block) = index
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|i| results.get_mut(i))
+        else {
+            continue;
+        };
+        if block["type"] != "tool_result" || block["is_error"] != true {
+            continue;
+        }
+        if let Some(parts) = block.get_mut("content").and_then(Value::as_array_mut) {
+            if parts.len() >= 2
+                && parts[0]["type"] == "text"
+                && parts[0]["text"] == IMAGE_NOTE
+                && image_only(&parts[1..])
+            {
+                parts.remove(0);
+            }
+        }
+    }
+}
+
 pub(super) struct Claude;
 impl Adapter for Claude {
     fn format(&self) -> Format {
@@ -65,6 +116,7 @@ pub(super) fn encode_chain(
             DateTime::<Utc>::from_timestamp_millis(last).context("Invalid message timestamp")?;
         let uuid = Uuid::new_v4();
         let mut content = Vec::new();
+        let mut image_notes = Vec::new();
         let mut role = m.role;
         let mut stop = "end_turn";
         match &m.detail {
@@ -90,7 +142,15 @@ pub(super) fn encode_chain(
                     let Some(Detail::Result { id, error, .. }) = &result.detail else {
                         unreachable!()
                     };
-                    content.push(json!({"type":"tool_result","tool_use_id":id,"content":result.result_content(Tools::Blocks)?,"is_error":error}));
+                    let mut output = result.result_content(Tools::Blocks)?;
+                    if *error {
+                        if let Some(parts) = output.as_array_mut().filter(|parts| image_only(parts))
+                        {
+                            image_notes.push(content.len());
+                            parts.insert(0, json!({"type":"text","text":IMAGE_NOTE}));
+                        }
+                    }
+                    content.push(json!({"type":"tool_result","tool_use_id":id,"content":output,"is_error":error}));
                     match records.next_if(|n| matches!(n.detail, Some(Detail::Result { .. }))) {
                         Some(n) => result = n,
                         None => break,
@@ -112,13 +172,13 @@ pub(super) fn encode_chain(
                     "type":"message","model":"<synthetic>","stop_reason":stop,"stop_sequence":null,
                     "content":content}),
         };
-        writeln!(
-            out,
-            "{}",
-            json!({"type":role,"sessionId":id.to_string(),"uuid":uuid.to_string(),
+        let mut record = json!({"type":role,"sessionId":id.to_string(),"uuid":uuid.to_string(),
                 "parentUuid":parent,"isSidechain":false,"cwd":chat.project,"message":payload,
-                "timestamp":dt.to_rfc3339_opts(SecondsFormat::Millis,true),"userType":"external"})
-        )?;
+                "timestamp":dt.to_rfc3339_opts(SecondsFormat::Millis,true),"userType":"external"});
+        if !image_notes.is_empty() {
+            record["turnraft_image_notes"] = json!(image_notes);
+        }
+        writeln!(out, "{record}")?;
         parent = Some(uuid.to_string());
     }
     Ok(())
@@ -135,10 +195,13 @@ struct ClaudeReader {
     entries: Vec<Entry>,
 }
 impl Reader for ClaudeReader {
-    fn accept(&mut self, v: Value) -> Result<()> {
+    fn accept(&mut self, mut v: Value) -> Result<()> {
         if v["isSidechain"] == true {
             self.chat.skipped.other += 1;
             return Ok(());
+        }
+        if v["type"] == "user" && v.get("turnraft_image_notes").is_some() {
+            restore_image_results(&mut v);
         }
         let Some(id) = v["uuid"].as_str() else {
             return Ok(());

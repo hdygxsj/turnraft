@@ -52,7 +52,8 @@ function addToolReview(parent, plans, to) {
   const changes = toolGroups(plans, to, "tool_id_changes");
   const fallback = toolGroups(plans, to, "tool_text_reasons");
   const projected = toolGroups(plans, to, "structured_results");
-  const details = changes.size || projected.size;
+  const failures = toolGroups(plans, to, "tool_failures");
+  const details = changes.size || projected.size || failures.size;
   if (!details && !fallback.size) return;
   const title = details
     ? txt("工具记录的变化", "Tool record changes")
@@ -62,6 +63,9 @@ function addToolReview(parent, plans, to) {
     : txt("查看转换原因", "Why text?");
   const open = action(label, "inspect-tools", () => {
     const reasons = {
+      flag: txt("保留工具的失败状态", "Keep the failed status"),
+      codex_marker: txt("Codex 显示 [Tool error] 标记", "Codex shows a [Tool error] label"),
+      history_text: txt("在历史文本中标明失败", "Mark the failure in history text"),
       reused: txt("不同轮次使用了相同 ID", "ID reused across turns"),
       non_portable: txt("原 ID 超长或含特殊字符", "Long ID or special characters"),
       mcp: txt("MCP · 文字与支持的图片", "MCP · text and supported images"),
@@ -85,7 +89,12 @@ function addToolReview(parent, plans, to) {
     };
     const panel = sheet(title);
     panel.d.classList.add("tool-reasons");
-    const note = projected.size
+    const note = failures.size
+      ? txt(
+          "这些调用在原会话中已失败。复制只保留记录，不会重新执行工具。查看原文会退出预览。",
+          "These calls failed in the original chat. Copying keeps their history without running the tools. Opening a record closes this preview.",
+        )
+      : projected.size
       ? txt(
           "同一结果可同时列在配对和内容变化中。查看原文会退出预览。",
           "A result can appear under both pairing and content changes. Opening a record closes this preview.",
@@ -99,6 +108,10 @@ function addToolReview(parent, plans, to) {
           "Calls and results count separately and stay in order as text. Opening a record closes this preview.",
         );
     panel.body.append(el("p", "", note));
+    if (failures.size) {
+      panel.body.append(el("h3", "", txt("原会话中的失败记录", "Failures in the original chat")));
+      appendToolRows(panel, reasons, failures, false);
+    }
     if (changes.size) {
       panel.body.append(el("h3", "", txt("更换调用 ID", "New call IDs")));
       appendToolRows(panel, reasons, changes, true);

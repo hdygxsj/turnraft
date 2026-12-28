@@ -83,6 +83,11 @@ fn describe(report: &Preservation) -> String {
         ToolIdChange::Reused => "ID reused across turns",
         ToolIdChange::NonPortable => "non-portable ID",
     });
+    let failures = tool_details(&report.tool_failures, |kind| match kind {
+        turnraft::ToolFailure::Flag => "native error status",
+        turnraft::ToolFailure::CodexMarker => "Codex error label",
+        turnraft::ToolFailure::HistoryText => "error as history text",
+    });
     let projections = tool_details(&report.structured_results, |kind| {
         use turnraft::ToolResultKind::*;
         match kind {
@@ -114,10 +119,12 @@ fn describe(report: &Preservation) -> String {
     let omitted = counts(&[(report.omitted_images, "image", "images")]);
     [
         (!kept.is_empty()).then(|| format!("Preserved: {kept}")),
+        (!failures.is_empty()).then(|| format!("Historical tool failures: {failures}")),
         (!changes.is_empty()).then(|| format!("Native pairs with new IDs in the copy: {changes}")),
         (!reasons.is_empty()).then(|| format!("Tool records as text: {reasons}")),
         (!projections.is_empty())
             .then(|| format!("Readable fields within these results: {projections}")),
+        (report.resume_limited_images>0).then(||format!("Claude Code may omit images from failed tool results on resume ({} stored locally).", report.resume_limited_images)),
         (!attached.is_empty())
             .then(|| format!("Stored after result text as attachments: {attached}")),
         (report.hidden_records > 0).then(|| format!("Records withheld: {}", report.hidden_records)),
@@ -666,6 +673,11 @@ fn main() -> Result<()> {
                     review.bytes,
                     review.status
                 );
+                if review.resume_limited {
+                    println!(
+                        "Claude Code may omit this image from the failed tool result on resume."
+                    );
+                }
             }
         }
         Command::Preview {

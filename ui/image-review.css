@@ -82,6 +82,7 @@ dialog.image-review {
   min-height: 44px;
 }
 .image-details strong { color: var(--green); font-weight: 550; }
+.image-details [data-status="resume_limited"],
 .image-details [data-status="omitted"] { color: var(--hint); }
 
 .image-selection {

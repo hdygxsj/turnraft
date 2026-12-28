@@ -365,13 +365,15 @@ pub enum ActivityHistory {
 
 impl ActivityHistory {
     fn filter(self, hits: &mut Vec<Hit>, app: &str, copied: &[Message]) {
-        // Verified Codex copies have unique call IDs. Only interpret the
-        // writer's error marker inside that prefix, never in later output.
+        // Legacy Codex copies had only a visible label. Limit the fallback
+        // to the verified prefix and respect explicitly marked literal text.
         let mut errors = HashSet::new();
         if app == "codex" {
             for m in copied {
                 if let Some(Detail::Result { id, .. }) = &m.detail {
-                    if m.text.starts_with(history::CODEX_ERROR_PREFIX) {
+                    if !matches!(m.origin, history::ToolOrigin::CodexLiteral)
+                        && m.text.starts_with(history::CODEX_ERROR_PREFIX)
+                    {
                         errors.insert(id);
                     }
                 }

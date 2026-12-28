@@ -1,4 +1,6 @@
+mod outcomes;
 use super::*;
+use crate::history::{ToolOrigin, CODEX_ERROR_PREFIX};
 use anyhow::ensure;
 use chrono::SecondsFormat;
 use serde_json::json;
@@ -83,19 +85,31 @@ impl Adapter for Codex {
                     Detail::Call { id, name } => {
                         json!({"type":"function_call","name":name,"arguments":m.text,"call_id":id})
                     }
-                    Detail::Result { id, .. } => {
-                        json!({"type":"function_call_output","call_id":id,"output":m.result_content(Tools::Responses)?})
+                    Detail::Result { id, error, .. } => {
+                        let mut output = m.result_content(Tools::Responses)?;
+                        if *error {
+                            match &mut output {
+                                Value::String(text) => text.insert_str(0,CODEX_ERROR_PREFIX),
+                                Value::Array(blocks) => blocks.insert(0,json!({"type":"input_text","text":CODEX_ERROR_PREFIX.trim_end()})),
+                                _ => bail!("Invalid Codex tool output"),
+                            }
+                        }
+                        json!({"type":"function_call_output","call_id":id,"output":output})
                     }
                     Detail::Image { mime, data } => {
                         json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:{mime};base64,{data}")}]})
                     }
                     _ => bail!("Unsupported history record"),
                 };
-                writeln!(
-                    out,
-                    "{}",
-                    json!({"timestamp":time,"type":"response_item","payload":payload})
-                )?;
+                let mut row = json!({"timestamp":time,"type":"response_item","payload":payload});
+                // The label is visible to Codex. The boolean belongs to the
+                // local rollout envelope only, never the model input.
+                if let Detail::Result { error, .. } = detail {
+                    if *error || m.text.starts_with(CODEX_ERROR_PREFIX) {
+                        row["turnraft_tool_error"] = json!(error);
+                    }
+                }
+                writeln!(out, "{row}")?;
                 continue;
             }
             let (block, event) = match m.role {
@@ -122,6 +136,8 @@ impl Adapter for Codex {
 #[derive(Default)]
 struct CodexReader {
     chat: Chat,
+    outcomes: outcomes::Outcomes,
+    turnraft: bool,
     events: Vec<(usize, Message)>,
     history_turn: usize,
     display_turn: usize,
@@ -134,11 +150,13 @@ impl Reader for CodexReader {
             self.history_turn
         }
     }
-    fn accept(&mut self, v: Value) -> Result<()> {
-        let p = &v["payload"];
+    fn accept(&mut self, mut v: Value) -> Result<()> {
         let ts = timestamp(&v);
+        let mut payload = v.get_mut("payload").map(Value::take).unwrap_or_default();
+        let p = &mut payload;
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("session_meta"), _) => {
+                self.turnraft = p["originator"] == "turnraft";
                 if p["source"].get("subagent").is_some() {
                     bail!("Subagent sessions are not supported");
                 }
@@ -146,6 +164,13 @@ impl Reader for CodexReader {
                     self.chat.project = s.into();
                 }
             }
+            (Some("turn_context"), _) | (Some("event_msg"), Some("task_started")) => {
+                self.outcomes.context(p, &mut self.chat);
+            }
+            (
+                Some("event_msg"),
+                Some("item_completed" | "exec_command_end" | "mcp_tool_call_end"),
+            ) => self.outcomes.event(p, &self.chat),
             (Some("event_msg"), Some("thread_rolled_back")) => {
                 bail!(
                     "This thread was rolled back. Copy stopped to avoid restoring discarded turns."
@@ -153,6 +178,7 @@ impl Reader for CodexReader {
             }
             (Some("event_msg"), Some(kind @ ("user_message" | "agent_message"))) => {
                 let r = if kind == "user_message" {
+                    self.outcomes.flush(&mut self.chat);
                     Role::User
                 } else {
                     Role::Assistant
@@ -166,10 +192,14 @@ impl Reader for CodexReader {
                 if let Some(r) = role(&p["role"]) {
                     let start = self.chat.messages.len();
                     blocks(&mut self.chat, r, &p["content"], ts);
-                    self.history_turn += self.chat.messages[start..]
+                    let turns = self.chat.messages[start..]
                         .iter()
                         .filter(|m| m.user_text())
                         .count();
+                    if turns > 0 {
+                        self.outcomes.flush(&mut self.chat);
+                        self.history_turn += turns;
+                    }
                 } else {
                     self.chat.skipped.other += 1;
                 }
@@ -190,21 +220,37 @@ impl Reader for CodexReader {
                     _ => name,
                 };
                 let id = p.get("call_id").unwrap_or(&p["id"]);
-                self.chat.push_tool(Message::call(&name, id, &input, ts));
+                let call = Message::call(&name, id, &input, ts);
+                if call.is_some() {
+                    self.outcomes.call(id, p, self.chat.messages.len());
+                }
+                self.chat.push_tool(call);
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
                 // Some imported outputs only carry a record ID. Never use it to
                 // invent a link to a call, retain the output as history instead.
                 let missing = json!("");
-                let m = Message::result(
+                let marker = v["turnraft_tool_error"].as_bool().filter(|_| self.turnraft);
+                let labelled = marker == Some(true) && strip_error_label(&mut p["output"]);
+                let mut m = Message::result(
                     p.get("call_id")
                         .filter(|v| v.is_string())
                         .unwrap_or(&missing),
                     &p["output"],
-                    p["is_error"] == true,
+                    p["is_error"] == true || labelled,
                     ts,
                     &mut self.chat.skipped,
                 );
+                if let Some(result) = &mut m {
+                    if marker == Some(false) {
+                        result.origin = ToolOrigin::CodexLiteral;
+                    }
+                    self.outcomes.result(
+                        p,
+                        self.chat.messages.len(),
+                        marker.is_some() || p["is_error"].is_boolean(),
+                    );
+                }
                 self.chat.push_tool(m);
             }
             (Some("response_item"), Some("web_search_call")) if p["action"].is_object() => {
@@ -222,6 +268,7 @@ impl Reader for CodexReader {
         Ok(())
     }
     fn finish(mut self: Box<Self>) -> Result<Chat> {
+        self.outcomes.flush(&mut self.chat);
         if !self.chat.messages.iter().any(|m| m.detail.is_none()) {
             // Event-only transcripts may have tied or missing timestamps. Insert
             // displayed text at its original position among response records.
@@ -252,4 +299,23 @@ impl Reader for CodexReader {
         }
         Ok(self.chat)
     }
+}
+
+// Only undo one label emitted by this writer. A successful tool can print
+// the same literal text, including at the start of an image-bearing result.
+fn strip_error_label(output: &mut Value) -> bool {
+    match output {
+        Value::String(s) if s.starts_with(CODEX_ERROR_PREFIX) => {
+            s.drain(..CODEX_ERROR_PREFIX.len());
+        }
+        Value::Array(blocks)
+            if blocks.len() > 1
+                && blocks[0]["type"] == "input_text"
+                && blocks[0]["text"] == CODEX_ERROR_PREFIX.trim_end() =>
+        {
+            blocks.remove(0);
+        }
+        _ => return false,
+    }
+    true
 }

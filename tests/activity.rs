@@ -183,7 +183,7 @@ fn activity_distinguishes_verified_copies_continuations_and_edited_history() {
         emit(
             "user",
             json!([
-                {"type":"tool_result","tool_use_id":"b","content":"private-result","is_error":failed},
+                {"type":"tool_result","tool_use_id":"b","content":if i==1 {"[Tool error]\nprivate-result"} else {"private-result"},"is_error":failed},
                 {"type":"tool_result","tool_use_id":"a","content":"private-result"}
             ]),
         );

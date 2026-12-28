@@ -70,6 +70,8 @@ pub struct ToolIssue {
 #[derive(Default, Debug, Serialize, Clone, PartialEq)]
 pub struct Preservation {
     pub native_pairs: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_failures: BTreeMap<ToolFailure, ToolIssue>,
     /// Result records whose original typed fields were projected to visible text.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub structured_results: BTreeMap<ToolResultKind, ToolIssue>,
@@ -86,6 +88,17 @@ pub struct Preservation {
     pub excluded_images: usize,
     pub hidden_records: usize,
     pub tool_attachments: usize,
+    /// Stored images that the destination may filter from a follow-up request.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub resume_limited_images: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolFailure {
+    Flag,
+    CodexMarker,
+    HistoryText,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -113,6 +126,7 @@ fn observe<K: Ord>(entries: &mut BTreeMap<K, ToolIssue>, kind: K, index: usize) 
 pub(crate) enum ToolOrigin {
     #[default]
     Standard,
+    CodexLiteral,
     References,
     McpCall,
     McpResult,
@@ -120,7 +134,15 @@ pub(crate) enum ToolOrigin {
     HostedResult(ToolResultKind, &'static [&'static str]),
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Format {
+    pub(crate) fn limits_error_images(self) -> bool {
+        self.images && self.tools == Tools::Blocks
+    }
+
     pub(crate) fn tool_images(self, native: bool, error: bool) -> bool {
         native && self.images && !(self.tools == Tools::Parts && error)
     }
@@ -168,25 +190,6 @@ impl Message {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-            }
-            if native && format.tools == Tools::Responses && *error {
-                self.text.insert_str(0, CODEX_ERROR_PREFIX);
-                if !blocks.is_empty() {
-                    for block in blocks.iter_mut() {
-                        if let ToolBlock::Text { start, end } = block {
-                            *start += CODEX_ERROR_PREFIX.len();
-                            *end += CODEX_ERROR_PREFIX.len();
-                        }
-                    }
-                    blocks.insert(
-                        0,
-                        ToolBlock::Text {
-                            start: 0,
-                            end: CODEX_ERROR_PREFIX.len() - 1,
-                        },
-                    );
-                }
-                *error = false;
             }
         }
     }
@@ -517,8 +520,21 @@ impl Chat {
                 count -= 1;
             }
             if let Some(Detail::Result { error, .. }) = &m.detail {
+                if *error {
+                    let kind = if !native {
+                        ToolFailure::HistoryText
+                    } else if format.tools == Tools::Responses {
+                        ToolFailure::CodexMarker
+                    } else {
+                        ToolFailure::Flag
+                    };
+                    observe(&mut report.tool_failures, kind, index);
+                }
                 if format.tool_images(native, *error) {
                     report.images += count;
+                    if *error && format.limits_error_images() {
+                        report.resume_limited_images += count;
+                    }
                     if format.tools == Tools::Parts {
                         report.tool_attachments += count;
                     }

@@ -49,6 +49,7 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 - [工具记录](docs/tool-changes-zh.png)。五个可写目标都能保留完整的并行调用批次。遇到中断时仍会保留连续、完整的部分。不同轮次重复使用同一 ID 时，能独立配对的后续调用会在副本中换用新 ID。
 - [结构化结果](docs/structured-fields-zh.png)。从 Claude Code 复制时，可核对工具搜索、网页检索、代码执行和 MCP 结果保留了哪些内容，按类型跳回原记录。[支持范围](docs/guide.md#结构化工具结果)
+- [历史工具失败](docs/tool-failures-zh.png)。确认复制前可查看失败记录，点「查看原文」核对。Codex 的命令和 MCP 失败状态会随可匹配的结果一起复制。Claude Code 会保存失败截图，续聊时可能只发送文字。[各目标的处理方式](docs/guide.md#工具失败和续聊)
 - [内嵌图片](docs/inspect-image.png)。可以逐张查看并[排除敏感截图](docs/exclude-image.png)。Codex、Claude Code 和 OpenCode 支持工具截图。OpenCode 把截图附在结果文字后，复制回来时 Turnraft 可恢复原来的图文顺序。
 
 右键项目可以批量复制。默认[跳过已有副本的版本](docs/guide.md#重复复制与重试)，未修改的副本也不会自动写回原 Agent。能多保留工具对或图片时，确认框会显示具体数量。[停止复制](docs/guide.md#停止批量复制)会等当前会话写完，失败和未开始的会话会列在[待处理](docs/pending-list-zh.png)中。重启后可按项目和目标重新核对。

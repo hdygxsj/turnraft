@@ -84,6 +84,7 @@ function showImages(sources, total, start, to, edits) {
     const labels = {
       original: txt("仅在本机查看", "Local preview"),
       embedded: txt("保留原图", "Original included"),
+      resume_limited: txt("原图保存在副本中，续聊时可能不发送", "Saved in the copy, may be omitted on resume"),
       attached: txt("附在工具结果文字后", "Attached after tool output"),
       omitted: txt("目标不支持此图", "Unsupported image"),
       excluded: txt("本次已排除", "Excluded this time"),
@@ -199,7 +200,7 @@ function showImages(sources, total, start, to, edits) {
         : (image.bytes / 1048576).toFixed(1) + " MiB";
       size.textContent = [type, image.width + " × " + image.height, bytes,
         txt("静态预览", "Static preview")].join("  ·  ");
-      handling = image.status;
+      handling = image.resume_limited ? "resume_limited" : image.status;
       describe();
     } catch (error) {
       if (valid()) showError(String(error));
