@@ -33,6 +33,7 @@ struct Row {
     app: &'static str,
     project: String,
     model: String,
+    provider: String,
     #[serde(flatten)]
     tokens: Tokens,
     total: u64,
@@ -48,13 +49,14 @@ pub struct Usage {
     pub unpriced_tokens: u64,
     pricing: &'static pricing::Catalog,
 }
-type Groups = BTreeMap<(String, &'static str, String, String), (Tokens, pricing::Cost)>;
+type Groups = BTreeMap<(String, &'static str, String, String, String), (Tokens, pricing::Cost)>;
 fn record(
     groups: &mut Groups,
     ms: i64,
     app: &'static str,
     project: &str,
     model: &str,
+    provider: &str,
     tokens: Tokens,
 ) {
     if tokens.total() == 0 {
@@ -63,7 +65,7 @@ fn record(
     if let Some(date) = DateTime::from_timestamp_millis(ms) {
         let day = date.with_timezone(&Local).date_naive().to_string();
         let (counts, cost) = groups
-            .entry((day, app, project.into(), model.into()))
+            .entry((day, app, project.into(), model.into(), provider.into()))
             .or_default();
         counts.add(tokens);
         cost.add(pricing::estimate(model, tokens, date));
@@ -105,11 +107,12 @@ fn delta(info: &Value, prev: &mut Tokens) -> Tokens {
     t.input -= t.read;
     t
 }
+type MessageUsage = (i64, String, String, String, Tokens);
 #[derive(Default)]
 struct Logs {
     groups: Groups,
     // Streaming assistant records may repeat or refine the same message.
-    messages: HashMap<(&'static str, String), (i64, String, String, Tokens)>,
+    messages: HashMap<(&'static str, String), MessageUsage>,
     events: HashSet<(i64, u64, u64, u64)>,
     anthropic: HashSet<String>,
 }
@@ -119,6 +122,7 @@ impl Logs {
         let file = File::open(&source.path)?;
         let mut project = String::new();
         let mut model = String::new();
+        let mut provider = String::new();
         let mut prev = Tokens::default();
         let mut partial = false;
         let mut input = BufReader::new(file);
@@ -150,6 +154,9 @@ impl Logs {
                         if let Some(s) = p["cwd"].as_str() {
                             project = s.into()
                         }
+                        if let Some(s) = p["model_provider"].as_str() {
+                            provider = s.to_string();
+                        }
                         if let Some(s) = p["model"].as_str() {
                             model = s.into()
                         }
@@ -161,7 +168,7 @@ impl Logs {
                             if t.total() > 0
                                 && self.events.insert((ms, prev.input, prev.output, prev.read))
                             {
-                                record(&mut self.groups, ms, app, &project, &model, t)
+                                record(&mut self.groups, ms, app, &project, &model, &provider, t)
                             }
                         }
                     }
@@ -201,6 +208,7 @@ impl Logs {
             {
                 t.input = t.input.saturating_sub(t.read + t.write);
             }
+            let provider = v["customProviderId"].as_str().unwrap_or_default();
             let name = m["model"].as_str().unwrap_or_default();
             let name = if app == "qoder-cli" {
                 v["customProviderId"]
@@ -218,15 +226,15 @@ impl Logs {
                 let entry = self
                     .messages
                     .entry((app, id.into()))
-                    .or_insert_with(|| (ms, project.clone(), name.into(), t));
-                let old = &mut entry.3;
+                    .or_insert_with(|| (ms, project.clone(), name.into(), provider.into(), t));
+                let old = &mut entry.4;
                 old.input = old.input.max(t.input);
                 old.output = old.output.max(t.output);
                 old.read = old.read.max(t.read);
                 old.write = old.write.max(t.write);
                 old.extended_write = old.extended_write.max(t.extended_write);
             } else {
-                record(&mut self.groups, ms, app, &project, name, t)
+                record(&mut self.groups, ms, app, &project, name, provider, t)
             }
         }
         ensure!(!partial, "Incomplete log");
@@ -249,6 +257,7 @@ impl Logs {
                     app,
                     &r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                     &r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    "",
                     Tokens {
                         other: r.get::<_, u32>(3)?.into(),
                         ..Default::default()
@@ -276,6 +285,7 @@ impl Logs {
                     app,
                     &r.get::<_, String>(1)?,
                     m["modelID"].as_str().unwrap_or_default(),
+                    m["providerID"].as_str().unwrap_or_default(),
                     t,
                 );
             }
@@ -283,8 +293,16 @@ impl Logs {
         Ok(())
     }
     fn finish(mut self, unreadable: usize) -> Usage {
-        for ((app, _), (ms, project, model, tokens)) in self.messages {
-            record(&mut self.groups, ms, app, &project, &model, tokens)
+        for ((app, _), (ms, project, model, provider, tokens)) in self.messages {
+            record(
+                &mut self.groups,
+                ms,
+                app,
+                &project,
+                &model,
+                &provider,
+                tokens,
+            )
         }
         let mut combined = pricing::Cost::default();
         let total = self
@@ -298,16 +316,19 @@ impl Logs {
         let rows = self
             .groups
             .into_iter()
-            .map(|((day, app, project, model), (tokens, cost))| Row {
-                cost_usd: cost.usd(tokens.total()),
-                unpriced_tokens: cost.unpriced,
-                day,
-                app,
-                project,
-                model,
-                tokens,
-                total: tokens.total(),
-            })
+            .map(
+                |((day, app, project, model, provider), (tokens, cost))| Row {
+                    cost_usd: cost.usd(tokens.total()),
+                    unpriced_tokens: cost.unpriced,
+                    day,
+                    provider,
+                    app,
+                    project,
+                    model,
+                    tokens,
+                    total: tokens.total(),
+                },
+            )
             .collect();
         Usage {
             rows,

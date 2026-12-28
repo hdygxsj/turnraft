@@ -1,0 +1,363 @@
+//! Bind a native lead to its last reviewed provider and API destination. Use
+//! the app-server's workspace settings. Never store headers, keys or raw URLs.
+use super::*;
+use crate::config::codex_resume::{self, ResumeProfile};
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+pub(super) struct Destination {
+    stamp: String,
+    // Pinned destinations combine two routes. Keep the lead component
+    // separately so we can match its complete URL after the default changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lead_stamp: Option<String>,
+    origin: Option<String>,
+    configured: bool,
+    pub(super) pinned: bool,
+    default_origin: Option<String>,
+}
+
+pub(super) struct Route {
+    pub destination: Destination,
+    pub provider: String,
+    pub temporary: Option<ResumeProfile>,
+}
+
+pub(super) enum Selection {
+    Ready(Box<Route>),
+    Review(Value),
+}
+
+fn environment() -> Option<String> {
+    std::env::var("OPENAI_BASE_URL").ok()
+}
+
+impl Destination {
+    pub(super) fn settings(server: &mut runner::CodexServer, workspace: &Path) -> Result<Value> {
+        let mut response = server
+            .rpc(
+                "config/read",
+                json!({"cwd":workspace,"includeLayers":false}),
+            )
+            .map_err(|_| anyhow::anyhow!("Cannot verify the Codex destination"))?;
+        let mut config = response
+            .get_mut("config")
+            .context("Cannot verify the Codex destination")?
+            .take();
+        ensure!(config.is_object(), "Cannot verify the Codex destination");
+        if let Some(endpoint) = server.temporary_endpoint.as_deref() {
+            Self::insert_temporary(&mut config, endpoint)?;
+        }
+        Ok(config)
+    }
+
+    // config/read returns the workspace default, excluding thread overrides.
+    // Reject a concurrent change to that provider instead of merging settings.
+    fn insert_temporary(config: &mut Value, endpoint: &str) -> Result<()> {
+        ensure!(
+            config["model_provider"] != "turnraft"
+                && (config["model_providers"].is_object() || config["model_providers"].is_null())
+                && config["model_providers"]["turnraft"].is_null(),
+            "Codex destination changed during this turn"
+        );
+        config["model_providers"]["turnraft"] = json!({"base_url":endpoint});
+        Ok(())
+    }
+
+    pub(super) fn check(
+        config: &Value,
+        pinned: Option<&str>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        Ok(Self::resolve(config, environment().as_deref(), pinned, previous)?.0)
+    }
+
+    pub(super) fn select(
+        mut config: Value,
+        pinned: Option<&str>,
+        job: &Job,
+        action: &Action,
+        auto: bool,
+        confirmation: Option<&str>,
+    ) -> Result<Selection> {
+        let old = job.codex.as_ref().and_then(|c| c.destination.as_ref());
+        let env = environment();
+        if pinned == Some("turnraft") && config["model_providers"]["turnraft"].is_null() {
+            let previous = old.context(
+                "Codex thread provider unavailable. Restore its configuration before continuing.",
+            )?;
+            let (default, _) = Self::from_config(&config, env.as_deref())?;
+            let scope = Self::scope(job, action, auto, &default.stamp)?;
+            let mut choices = vec![];
+            for profile in codex_resume::profiles()? {
+                if !previous.matches(profile.endpoint(), &default)? {
+                    continue;
+                }
+                let token = digest(&("temporary-profile-v1", &scope, profile.revision()?))?;
+                if confirmation == Some(&token) {
+                    Self::insert_temporary(&mut config, profile.endpoint())?;
+                    let (destination, provider) =
+                        Self::resolve(&config, env.as_deref(), pinned, old)?;
+                    return Ok(Selection::Ready(Box::new(Route {
+                        destination,
+                        provider,
+                        temporary: Some(profile),
+                    })));
+                }
+                choices.push(profile.choice(&token));
+            }
+            ensure!(
+                !choices.is_empty(),
+                "Codex thread provider unavailable. Restore its configuration before continuing."
+            );
+            return Ok(Selection::Review(
+                json!({"state":"destination_review","destination_review":{
+                    "temporary_profiles":choices,"current":previous.origin,"default_origin":default.origin,
+                    "pinned":true,"expired":confirmation.is_some()
+                }}),
+            ));
+        }
+        let (destination, provider) = Self::resolve(&config, env.as_deref(), pinned, old)?;
+        if let Some(review) = destination.review(old, job, action, auto, confirmation)? {
+            return Ok(Selection::Review(review));
+        }
+        Ok(Selection::Ready(Box::new(Route {
+            destination,
+            provider,
+            temporary: None,
+        })))
+    }
+
+    fn matches(&self, endpoint: &str, default: &Self) -> Result<bool> {
+        let candidate = Self::for_provider(
+            &json!({"model_providers":{"turnraft":{"base_url":endpoint}}}),
+            None,
+            "turnraft",
+        )?
+        .0;
+        if !self.configured || self.origin != candidate.origin {
+            return Ok(false);
+        }
+        if !self.pinned {
+            return Ok(self.stamp == candidate.stamp);
+        }
+        if let Some(lead) = &self.lead_stamp {
+            return Ok(*lead == candidate.stamp);
+        }
+        // 0.44 only recorded a combined stamp. It can still prove an exact
+        // match when the default provider hasn't changed since then.
+        Ok(self.stamp == digest(&("pinned", &candidate.stamp, &default.stamp))?)
+    }
+
+    // A resumed native thread keeps its own provider. Standalone Codex members
+    // run against the workspace default, which can differ from the lead.
+    fn resolve(
+        config: &Value,
+        env: Option<&str>,
+        pinned: Option<&str>,
+        previous: Option<&Self>,
+    ) -> Result<(Self, String)> {
+        let (default, active) = Self::from_config(config, env)?;
+        let Some(id) = pinned.filter(|id| *id != active) else {
+            return Ok((default, active));
+        };
+        if (previous.is_some_and(|old| old.configured) || id == "turnraft")
+            && !config["model_providers"][id].is_object()
+        {
+            bail!(
+                "Codex thread provider unavailable. Restore its configuration before continuing."
+            );
+        }
+        let (mut lead, provider) = Self::for_provider(config, env, id)?;
+        lead.pinned = true;
+        lead.lead_stamp = Some(lead.stamp.clone());
+        lead.stamp = digest(&("pinned", &lead.stamp, &default.stamp))?;
+        lead.default_origin = default.origin;
+        Ok((lead, provider))
+    }
+
+    pub(super) fn workspace_default(config: &Value) -> Result<(Self, String)> {
+        Self::from_config(config, environment().as_deref())
+    }
+
+    fn from_config(config: &Value, env: Option<&str>) -> Result<(Self, String)> {
+        const ERROR: &str = "Cannot verify the Codex destination";
+        ensure!(config.is_object(), ERROR);
+        let provider = match &config["model_provider"] {
+            Value::Null => "openai",
+            v => v.as_str().filter(|s| !s.trim().is_empty()).context(ERROR)?,
+        };
+        Self::for_provider(config, env, provider)
+    }
+
+    fn for_provider(config: &Value, env: Option<&str>, provider: &str) -> Result<(Self, String)> {
+        const ERROR: &str = "Cannot verify the Codex destination";
+        ensure!(!provider.trim().is_empty(), ERROR);
+        let built_in = provider == "openai";
+        let custom = &config["model_providers"][provider];
+        let url = custom["base_url"].as_str();
+        let openai = built_in
+            .then(|| config["openai_base_url"].as_str())
+            .flatten();
+        let env = env.filter(|s| built_in && !s.is_empty());
+        let chatgpt = config["chatgpt_base_url"]
+            .as_str()
+            .filter(|s| built_in && s.trim_end_matches('/') != "https://chatgpt.com/backend-api");
+        let stamp = digest(&(provider, url, openai, env, chatgpt))?;
+        let origin = url
+            .or(openai)
+            .or(env)
+            .or(chatgpt)
+            .map(|address| {
+                let parsed = url::Url::parse(address).ok().context(ERROR)?;
+                ensure!(
+                    matches!(parsed.scheme(), "http" | "https") && parsed.has_host(),
+                    ERROR
+                );
+                Ok::<_, anyhow::Error>(parsed.origin().ascii_serialization())
+            })
+            .transpose()?;
+        Ok((
+            Self {
+                stamp,
+                lead_stamp: None,
+                origin,
+                configured: custom.is_object(),
+                pinned: false,
+                default_origin: None,
+            },
+            provider.to_owned(),
+        ))
+    }
+
+    fn scope(job: &Job, action: &Action, auto: bool, stamp: &str) -> Result<String> {
+        let task = match action {
+            Action::FollowUp(text, _) => Some(text),
+            Action::Approve => None,
+            Action::Summarize => return digest(&("summary-v1", job, job.desktop_stamp(), stamp)),
+            _ => bail!("Invalid Codex destination review"),
+        };
+        digest(&(
+            "destination-v1",
+            job,
+            job.desktop_stamp(),
+            task,
+            auto,
+            stamp,
+        ))
+    }
+
+    // Bind confirmation to the exact operation. Changing the draft, roster,
+    // auto-approval, run version or destination invalidates the previous review.
+    fn review(
+        &self,
+        old: Option<&Self>,
+        job: &Job,
+        action: &Action,
+        auto: bool,
+        confirmation: Option<&str>,
+    ) -> Result<Option<Value>> {
+        if matches!(action, Action::Start) || old == Some(self) {
+            ensure!(confirmation.is_none(), "Codex destination review expired");
+            return Ok(None);
+        }
+        let token = Self::scope(job, action, auto, &self.stamp)?;
+        if confirmation == Some(&token) {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "state":"destination_review",
+            "destination_review":{
+                "previous":old.and_then(|v|v.origin.as_deref()),
+                "unknown_previous":old.is_none(),
+                "current":self.origin,
+                "pinned":self.pinned,
+                "default_origin":self.default_origin,
+                "token":token,
+                "expired":confirmation.is_some()
+            }
+        })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_origin_is_disclosed_and_paths_are_bound() {
+        let config = |path: &str, token: &str| json!({"model_provider":"demo","model_providers":{"demo":{"base_url":format!("https://user:password@chat.example:8080/{path}?key=secret"),"experimental_bearer_token":token}}});
+        let dest = |path: &str, token: &str| {
+            Destination::from_config(&config(path, token), None)
+                .unwrap()
+                .0
+        };
+        let a = dest("private-route", "first-key");
+        assert_eq!(a.origin.as_deref(), Some("https://chat.example:8080"));
+        assert_eq!(a, dest("private-route", "second-key"));
+        assert_ne!(a, dest("other", "first-key"));
+        let raw = serde_json::to_string(&a).unwrap();
+        for marker in ["private-route", "user", "password", "secret", "first-key"] {
+            assert!(!raw.contains(marker));
+        }
+    }
+
+    #[test]
+    fn default_configuration_tracks_overrides_and_ignores_model_changes() {
+        let dest = |config: Value, env| Destination::from_config(&config, env).unwrap().0;
+        let first = dest(json!({}), None);
+        assert_eq!(
+            first,
+            dest(json!({"model":"different","model_provider":"openai"}), None)
+        );
+        assert_ne!(first, dest(json!({}), Some("https://other.example/v1")));
+        assert_ne!(
+            first,
+            dest(json!({"openai_base_url":"https://other.example/v1"}), None)
+        );
+        assert_ne!(
+            first,
+            dest(json!({"chatgpt_base_url":"https://other.example"}), None)
+        );
+        assert_ne!(first, dest(json!({"model_provider":"other"}), None));
+        assert!(Destination::from_config(&Value::Null, None).is_err());
+        assert!(Destination::from_config(&json!({"openai_base_url":"file:///tmp"}), None).is_err());
+    }
+
+    #[test]
+    fn temporary_profile_matches_exact_route_including_legacy_pinned_records() {
+        let endpoint = "https://host.example/old/v1";
+        let mut config = json!({"model_provider":"demo","model_providers":{"demo":{"base_url":"https://other.example/v1"}}});
+        let default = Destination::from_config(&config, None).unwrap().0;
+        Destination::insert_temporary(&mut config, endpoint).unwrap();
+        assert!(Destination::insert_temporary(&mut config, "https://other.example/v1").is_err());
+        let mut pinned = Destination::resolve(&config, None, Some("turnraft"), None)
+            .unwrap()
+            .0;
+        let changed = Destination::from_config(&json!({}), None).unwrap().0;
+        assert!(pinned.matches(endpoint, &changed).unwrap());
+        assert!(!pinned
+            .matches("https://host.example/new/v1", &default)
+            .unwrap());
+        pinned.lead_stamp = None;
+        let legacy = serde_json::to_value(&pinned).unwrap();
+        assert!(legacy.get("lead_stamp").is_none());
+        assert!(pinned.matches(endpoint, &default).unwrap());
+        assert!(!pinned.matches(endpoint, &changed).unwrap());
+        assert!(!pinned
+            .matches("https://host.example/new/v1", &default)
+            .unwrap());
+    }
+
+    #[test]
+    fn temporary_profile_never_overwrites_an_existing_provider() {
+        for mut config in [
+            json!({"model_provider":"turnraft"}),
+            json!({"model_providers":{"turnraft":{"name":"current"}}}),
+            json!({"model_providers":true}),
+        ] {
+            let original = config.clone();
+            assert!(Destination::insert_temporary(&mut config, "https://host.example/v1").is_err());
+            assert_eq!(original, config);
+        }
+    }
+}

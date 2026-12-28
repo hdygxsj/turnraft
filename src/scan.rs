@@ -1,0 +1,209 @@
+//! A short-lived lookup for one operation. Never reuse a preflight index to
+//! publish copies, persist messages to disk, or accept a path from the UI.
+use super::*;
+use std::collections::hash_map::Entry;
+
+pub(super) struct Scan<'a> {
+    lib: &'a Library,
+    files: Option<HashMap<String, Option<Source>>>,
+    store_projects: HashMap<&'static str, HashMap<String, PathBuf>>,
+    originals: HashMap<&'static str, HashMap<[u8; 32], String>>,
+    readers: HashMap<&'static str, stores::BatchReader>,
+}
+
+impl<'a> Scan<'a> {
+    pub fn new(lib: &'a Library) -> Self {
+        Self {
+            lib,
+            files: None,
+            store_projects: HashMap::new(),
+            originals: HashMap::new(),
+            readers: HashMap::new(),
+        }
+    }
+
+    pub fn catalog(&mut self, agent: Option<&str>) -> Catalog {
+        let (files, unreadable) = self.lib.sources_for(agent);
+        let catalog = self.lib.catalog(&files, unreadable, agent);
+        self.files = Some(index(files));
+        catalog
+    }
+
+    fn file(&mut self, key: &str) -> Result<&Source> {
+        let file = self
+            .files
+            .get_or_insert_with(|| index(self.lib.sources().0))
+            .get(key)
+            .context("Session not found. Refresh the list.")?
+            .as_ref()
+            .context("Duplicate session ID. Resolve the duplicate files first.")?;
+        check_directories(&file.path, &self.lib.homes[file.app.name()])?;
+        Ok(file)
+    }
+
+    // Check only the referenced JSONL summaries. For SQLite-backed
+    // targets, load each agent's visible session list once for the batch.
+    pub fn listed(&mut self, app: &'static str, id: &str, project: &Path) -> bool {
+        let key = format!("{app}:{id}");
+        if ADAPTERS.iter().any(|a| a.name() == app) {
+            return self
+                .file(&key)
+                .ok()
+                .and_then(|f| summarize(f).ok().flatten())
+                .is_some_and(|row| row.project == project);
+        }
+        let projects = self.store_projects.entry(app).or_insert_with(|| {
+            self.lib
+                .catalog(&[], 0, Some(app))
+                .sessions
+                .into_iter()
+                .map(|row| (row.key, row.project))
+                .collect()
+        });
+        projects.get(&key).is_some_and(|p| p == project)
+    }
+
+    // Resolve the original in memory only. The journal stores no source ID.
+    pub fn original(
+        &mut self,
+        app: &'static str,
+        digest: [u8; 32],
+        project: &Path,
+    ) -> Option<String> {
+        let ids = self.originals.entry(app).or_insert_with(|| {
+            let (files, unreadable) = self.lib.sources_for(Some(app));
+            self.lib
+                .catalog(&files, unreadable, Some(app))
+                .sessions
+                .into_iter()
+                .filter(|s| s.project == project)
+                .filter_map(|s| {
+                    s.key
+                        .split_once(':')
+                        .map(|(_, id)| (copies::id_digest(id), id.to_owned()))
+                })
+                .collect()
+        });
+        ids.get(&digest).cloned()
+    }
+
+    // Search, storage and activity are source-only. In particular, they must
+    // not open unrelated destination databases with write permissions.
+    pub fn inspect(
+        &mut self,
+        key: &str,
+        observe: impl FnMut(&Value),
+    ) -> Result<(Chat, Option<u64>)> {
+        let (app, id) = key.split_once(':').context("Invalid session key")?;
+        if let Some(store) = STORES.iter().copied().find(|s| s.name() == app) {
+            return Ok((self.store_chat(store, id)?, None));
+        }
+        let f = self.file(key)?;
+        let (chat, _) = read_observed(f.app, &f.path, observe)?;
+        Ok((chat, fs::metadata(&f.path).ok().map(|m| m.len())))
+    }
+
+    fn store_chat(&mut self, store: &'static dyn stores::Store, id: &str) -> Result<Chat> {
+        let name = store.name();
+        let reader = match self.readers.entry(name) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let path = self.lib.homes.get(name).context("Source unavailable")?;
+                entry.insert(store.batch_reader(path)?)
+            }
+        };
+        reader(id)
+    }
+
+    pub fn preview(&mut self, key: &str) -> Result<Preview> {
+        self.prepare(key, false)
+    }
+
+    // Writes get a new Scan, reread each file and re-resolve workspace
+    // mappings. A previous in-memory snapshot is never a publication source.
+    pub fn recheck(&mut self, key: &str) -> Result<Preview> {
+        self.prepare(key, true)
+    }
+
+    fn prepare(&mut self, key: &str, fresh: bool) -> Result<Preview> {
+        let (app, _) = key.split_once(':').context("Invalid session key")?;
+        let (chat, version) = self.source(key, fresh)?;
+        self.lib.plan(key, app, chat, version)
+    }
+
+    // Inspecting an embedded image needs the exact source snapshot, but must
+    // not open any destination database or depend on its write availability.
+    pub(super) fn source(&mut self, key: &str, fresh: bool) -> Result<(Chat, String)> {
+        let (app, id) = key.split_once(':').context("Invalid session key")?;
+        if let Some(store) = STORES.iter().copied().find(|s| s.name() == app) {
+            if fresh {
+                let path = self.lib.homes.get(app).context("Source unavailable")?;
+                stores::read(store, path, id)
+            } else {
+                stores::versioned(self.store_chat(store, id)?)
+            }
+        } else {
+            let f = self.file(key)?;
+            read(f.app, &f.path)
+        }
+    }
+}
+
+pub(crate) fn check_directories(path: &Path, base: &Path) -> Result<()> {
+    let relative = path.strip_prefix(base)?;
+    for parent in relative
+        .ancestors()
+        .skip(1)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        ensure!(
+            base.join(parent).symlink_metadata()?.is_dir(),
+            "Session directory changed"
+        );
+    }
+    Ok(())
+}
+
+fn index(files: Vec<Source>) -> HashMap<String, Option<Source>> {
+    let mut map = HashMap::with_capacity(files.len());
+    for file in files {
+        map.entry(file.key.clone())
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(file));
+    }
+    map
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn reject_redirects_after_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let lib = Library::new(root.join("claude"), root.join("codex"));
+        let dir = root.join("codex/sessions/2026/02/01");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("rollout-demo-{}.jsonl", Uuid::new_v4()));
+        fs::write(
+            &path,
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"readable"}}"#,
+        )
+        .unwrap();
+        let mut scan = Scan::new(&lib);
+        let key = scan.catalog(None).sessions.remove(0).key;
+        assert!(scan.inspect(&key, |_| {}).is_ok());
+        let other = root.join("other.jsonl");
+        fs::rename(&path, &other).unwrap();
+        symlink(&other, &path).unwrap();
+        assert!(scan.inspect(&key, |_| {}).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::rename(&other, &path).unwrap();
+        let outside = root.join("outside");
+        fs::rename(&dir, &outside).unwrap();
+        symlink(&outside, &dir).unwrap();
+        assert!(scan.inspect(&key, |_| {}).is_err());
+    }
+}

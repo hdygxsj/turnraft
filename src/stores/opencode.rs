@@ -1,3 +1,4 @@
+mod tools;
 use super::*;
 use rusqlite::{params, OptionalExtension};
 
@@ -36,11 +37,17 @@ fn native_id(prefix: &str, stamp: i64) -> String {
     let random = Uuid::new_v4().simple().to_string();
     format!(
         "{prefix}_{:012x}{}",
-        (stamp as u64 * 4096) & 0xffffffffffff,
+        (stamp as u64).wrapping_mul(4096) & 0xffffffffffff,
         &random[..14]
     )
 }
 impl Writer for OpenCode {
+    fn format(&self) -> Format {
+        Format {
+            tools: Tools::Parts,
+            images: true,
+        }
+    }
     fn check(&self, db: &Connection) -> Result<()> {
         db.prepare(SESSIONS)?;
         db.prepare("SELECT project_id,slug,version FROM session LIMIT 0")?;
@@ -56,6 +63,7 @@ impl Writer for OpenCode {
         };
         let mut stmt=db.prepare("SELECT m.id,m.time_created,m.data,p.data FROM message m LEFT JOIN part p ON p.message_id=m.id AND p.session_id=m.session_id WHERE m.session_id=?1 ORDER BY m.time_created,m.id,p.id")?;
         let mut rows = stmt.query([id])?;
+        let mut batch = tools::Batch::default();
         let mut current = String::new();
         let mut who = None;
         let mut parts = Vec::new();
@@ -63,6 +71,7 @@ impl Writer for OpenCode {
         while let Some(row) = rows.next()? {
             let mid: String = row.get(0)?;
             if mid != current {
+                batch.finish(&mut chat);
                 if let Some(r) = who {
                     plain(&mut chat, r, parts.join("\n"), when);
                 }
@@ -79,6 +88,22 @@ impl Writer for OpenCode {
                 continue;
             };
             let p: Value = serde_json::from_str(&data)?;
+            let tool = p["type"] == "tool"
+                && who == Some(Role::Assistant)
+                && p["ignored"] != true
+                && p["synthetic"] != true;
+            if !tool {
+                batch.finish(&mut chat);
+            }
+            if let Some(r) = who {
+                if !matches!(
+                    p["type"].as_str(),
+                    Some("text" | "step-start" | "step-finish")
+                ) {
+                    plain(&mut chat, r, parts.join("\n"), when);
+                    parts.clear();
+                }
+            }
             match p["type"].as_str() {
                 Some("text") if who.is_some() && p["synthetic"] != true && p["ignored"] != true => {
                     parts.push(
@@ -88,12 +113,16 @@ impl Writer for OpenCode {
                             .to_owned(),
                     )
                 }
-                Some("tool") => chat.skipped.tools += 1,
-                Some("reasoning") => chat.skipped.reasoning += 1,
+                Some("tool") if tool => batch.push(&mut chat, &p, when),
+                Some("file") if who.is_some() && p["ignored"] != true && p["synthetic"] != true => {
+                    chat.push_attachment(&p, who.unwrap(), when)
+                }
+                Some("reasoning") if who == Some(Role::Assistant) => chat.push_summary(&p, when),
                 Some("step-start" | "step-finish") => {}
                 _ => chat.skipped.other += 1,
             }
         }
+        batch.finish(&mut chat);
         if let Some(r) = who {
             plain(&mut chat, r, parts.join("\n"), when);
         }
@@ -127,12 +156,24 @@ impl Writer for OpenCode {
             |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?))
         ).optional()?.unwrap_or_else(||("turnraft".into(),"imported".into()));
         let mut parent = String::new();
-        let mut last = 0;
-        for m in &chat.messages {
-            let ts = m.ts.unwrap_or(now).max(last + 1);
+        let mut last = 0i64;
+        let mut iter = chat.messages.iter().peekable();
+        while let Some(m) = iter.next() {
+            let ts =
+                m.ts.unwrap_or(now)
+                    .max(last.checked_add(1).context("OpenCode timestamp overflow")?);
             last = ts;
             let mid = native_id("msg", ts);
-            let pid = native_id("prt", ts);
+            let parts = match &m.detail {
+                Some(Detail::Call { .. }) => tools::encode(m, &mut iter, &id, &mid, ts)?,
+                Some(Detail::Image { mime, data }) => {
+                    vec![
+                        json!({"type":"file","mime":mime,"url":format!("data:{mime};base64,{data}")}),
+                    ]
+                }
+                None => vec![json!({"type":"text","text":m.text})],
+                _ => anyhow::bail!("Unexpected OpenCode record"),
+            };
             let data = match m.role {
                 Role::User => {
                     parent = mid.clone();
@@ -143,7 +184,12 @@ impl Writer for OpenCode {
                 }
             };
             db.execute("INSERT INTO message(id,session_id,time_created,time_updated,data) VALUES(?1,?2,?3,?3,?4)",params![mid,id,ts,data.to_string()])?;
-            db.execute("INSERT INTO part(id,message_id,session_id,time_created,time_updated,data) VALUES(?1,?2,?3,?4,?4,?5)",params![pid,mid,id,ts,json!({"type":"text","text":m.text}).to_string()])?;
+            // OpenCode reads a message's parts in lexicographic ID order.
+            let mut ids: Vec<_> = parts.iter().map(|_| native_id("prt", ts)).collect();
+            ids.sort_unstable();
+            for (pid, part) in ids.into_iter().zip(parts) {
+                db.execute("INSERT INTO part(id,message_id,session_id,time_created,time_updated,data) VALUES(?1,?2,?3,?4,?4,?5)",params![pid,mid,id,ts,part.to_string()])?;
+            }
         }
         Ok((id.clone(), format!("opencode --session {id}")))
     }

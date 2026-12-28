@@ -63,6 +63,7 @@ impl Fixture {
     }
     fn command(&self, args: &[&str]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        c.env_clear().env("HOME", self.dir.path());
         for (name, sub) in [
             ("CLAUDE_CONFIG_DIR", "claude"),
             ("CODEX_HOME", "codex"),
@@ -187,7 +188,14 @@ fn unsupported_database_is_not_a_target() {
 fn cursor_resolves_only_known_projects_and_excludes_subagents() {
     let f = Fixture::new();
     let base = f.dir.path().join("cursor");
-    let meta = base.join("Library/Application Support/Cursor/User/workspaceStorage/example");
+    let support = if cfg!(target_os = "linux") {
+        ".config"
+    } else {
+        "Library/Application Support"
+    };
+    let meta = base
+        .join(support)
+        .join("Cursor/User/workspaceStorage/example");
     fs::create_dir_all(&meta).unwrap();
     fs::write(
         meta.join("workspace.json"),
@@ -220,4 +228,533 @@ fn cursor_resolves_only_known_projects_and_excludes_subagents() {
     );
     fs::remove_file(meta.join("workspace.json")).unwrap();
     assert_eq!(f.run(&["preview", key])["targets"], json!([]));
+}
+
+#[test]
+fn paired_tools_round_trip_through_all_five_destinations() {
+    let f = Fixture::new();
+    let id = Uuid::new_v4();
+    let dir = f.dir.path().join("codex/sessions/2026/12/19");
+    fs::create_dir_all(&dir).unwrap();
+    let rows = [
+        json!({"type":"session_meta","payload":{"cwd":f.project}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"go"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"call_01","name":"Read","arguments":"{\"path\":\"foo\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call_01","output":"ok: 中文"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"call_02","name":"Write","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call_02","output":"failed","is_error":true}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"done"}}),
+    ];
+    fs::write(
+        dir.join(format!("rollout-demo-{id}.jsonl")),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let mut key = format!("codex:{id}");
+    for target in ["opencode", "new-qoder", "qoder-cli", "claude", "codex"] {
+        let receipt = f.run(&["migrate", &key, "--to", target]);
+        assert_eq!(receipt["preservation"]["native_pairs"], 2);
+        key = format!("{target}:{}", receipt["id"].as_str().unwrap());
+        let preview = f.run(&["preview", &key]);
+        let msgs = preview["chat"]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 6);
+        assert_eq!(msgs[1]["detail"]["name"], "Read");
+        assert_eq!(msgs[2]["detail"]["id"], "call_01");
+        assert_eq!(msgs[2]["text"], "ok: 中文");
+        assert_eq!(msgs[3]["detail"]["id"], "call_02");
+        if target != "codex" {
+            assert_eq!(msgs[4]["detail"]["error"], true);
+        } else {
+            assert_eq!(msgs[4]["text"], "[Tool error]\nfailed");
+        }
+        assert_eq!(msgs[5]["text"], "done");
+        assert_eq!(preview["chat"]["skipped"]["tools"], 0);
+    }
+}
+
+#[test]
+fn cursor_activity_uses_turn_date_and_camel_case_tool() {
+    let f = Fixture::new();
+    let id = Uuid::new_v4().to_string();
+    let folder = f
+        .dir
+        .path()
+        .join("cursor/.cursor/projects/demo/agent-transcripts")
+        .join(&id);
+    fs::create_dir_all(&folder).unwrap();
+    let user = json!({"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Jun 2, 2026, 2:46 PM (UTC+8)</timestamp>\n<user_query>test</user_query>"}]}});
+    let tool = json!({"role":"assistant","message":{"content":[{"type":"tool_use","name":"CallMcpTool","id":"a","input":{"server":"docs","toolName":"search"}}]}});
+    fs::write(
+        folder.join(format!("{id}.jsonl")),
+        format!("{user}\n{tool}"),
+    )
+    .unwrap();
+    let data = f.run(&["activity"]);
+    let hit = &data["sessions"][0]["hits"][0];
+    assert_eq!(hit["name"], "docs");
+    assert_eq!(hit["tool"], "search");
+    assert_eq!(hit["turn_time"], true);
+    assert_eq!(
+        hit["ts"],
+        chrono::DateTime::parse_from_rfc3339("2026-06-02T06:46:00Z")
+            .unwrap()
+            .timestamp_millis()
+    );
+}
+
+#[test]
+fn scoped_search_and_preflight_read_trae_without_destination_probes() {
+    let f = Fixture::new();
+    let project = f.project.to_str().unwrap();
+    let file = f.dir.path().join("open.db");
+    fs::write(&file, b"incompatible database").unwrap();
+    let result = f.run(&["search", "FIRST", "--agent", "trae", "--project", project]);
+    assert_eq!(result["unreadable"], 0);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["matched"], "first");
+    assert_eq!(result["items"][0]["kind"], "user");
+    let batch = f.run(&[
+        "copy-project",
+        project,
+        "--from",
+        "trae",
+        "--to",
+        "codex",
+        "--dry-run",
+    ]);
+    assert_eq!(batch["ready"], 1);
+    assert_eq!(
+        batch["items"][0]["version"],
+        f.run(&["preview", "trae:demo"])["version"]
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"incompatible database");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_reads_workspace_metadata_from_xdg_and_isolates_alternate_cursor_homes() {
+    let f = Fixture::new();
+    let root = f.dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let config = root.join("Desktop config");
+    let project = f.project.canonicalize().unwrap();
+    let slug = project
+        .to_str()
+        .unwrap()
+        .trim_start_matches('/')
+        .replace('/', "-");
+    let uid = Uuid::new_v4().to_string();
+    let transcript = home
+        .join(".cursor/projects")
+        .join(slug)
+        .join("agent-transcripts")
+        .join(&uid);
+    fs::create_dir_all(&transcript).unwrap();
+    let record =
+        json!({"role":"user","message":{"content":[{"type":"text","text":"Synthetic example"}]}});
+    fs::write(transcript.join(format!("{uid}.jsonl")), record.to_string()).unwrap();
+    let metadata = config.join("Cursor/User/workspaceStorage/demo");
+    fs::create_dir_all(&metadata).unwrap();
+    let folder = Url::from_directory_path(&project).unwrap().to_string();
+    fs::write(
+        metadata.join("workspace.json"),
+        json!({"folder":folder}).to_string(),
+    )
+    .unwrap();
+    let trae = config.join("Trae/User/workspaceStorage");
+    fs::create_dir_all(trae.parent().unwrap()).unwrap();
+    fs::rename(root.join("trae"), &trae).unwrap();
+    let list = |custom: bool, setting: &std::path::Path| {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        cli.env_clear()
+            .current_dir(&root)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", setting);
+        if custom {
+            cli.env("TURNRAFT_CURSOR_HOME", &home);
+        }
+        let out = cli.args(["list", "--json"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = list(false, &config);
+    assert_eq!(rows.len(), 2);
+    let cursor = rows.iter().find(|row| row["app"] == "cursor").unwrap();
+    assert_eq!(cursor["project"], json!(project));
+    assert!(rows.iter().any(|r| r["app"] == "trae"));
+    assert!(list(true, &config)
+        .iter()
+        .any(|r| r["app"] == "cursor" && r["project"] == ""));
+    let relative = list(false, std::path::Path::new("Desktop config"));
+    assert_eq!(relative.len(), 1);
+    assert_eq!(relative[0]["project"], "");
+    fs::rename(config, home.join(".config")).unwrap();
+    assert_eq!(list(false, std::path::Path::new("")).len(), 2);
+}
+
+#[test]
+fn single_copy_is_remembered_by_batches_across_all_destination_formats() {
+    let f = Fixture::new();
+    for target in ["new-qoder", "opencode", "claude", "codex", "qoder-cli"] {
+        let receipt = f.run(&["copy", "trae:demo", "--to", target]);
+        let skip = f.run(&["copy", "trae:demo", "--to", target, "--if-new"]);
+        assert_eq!(skip["created"], false);
+        assert_eq!(skip["review"]["previous"]["id"], receipt["id"]);
+        assert_eq!(
+            skip["review"]["previous"]["status"], "unchanged",
+            "{target}"
+        );
+        let command = [
+            "copy-project",
+            f.project.to_str().unwrap(),
+            "--from",
+            "trae",
+            "--to",
+            target,
+        ];
+        let preview = f.run(&[command.as_slice(), &["--dry-run"]].concat());
+        assert_eq!(preview["items"][0]["listed"][target], true, "{target}");
+        let repeat = f.run(&command);
+        assert_eq!(repeat["results"], json!([]));
+        assert_eq!(repeat["previous"]["trae:demo"], receipt["id"]);
+        let forced = f.run(&[command.as_slice(), &["--copy-again"]].concat());
+        assert_ne!(forced["results"][0]["receipt"]["id"], receipt["id"]);
+        assert_eq!(
+            f.run(&command)["previous"]["trae:demo"],
+            forced["results"][0]["receipt"]["id"]
+        );
+    }
+}
+
+#[test]
+fn project_round_trips_do_not_multiply_unchanged_branches() {
+    let f = Fixture::new();
+    let project = f.project.to_str().unwrap();
+    let id = Uuid::new_v4();
+    let home = f.dir.path().join("codex/sessions/2026/01/01");
+    fs::create_dir_all(&home).unwrap();
+    let source = home.join(format!("rollout-initial-{id}.jsonl"));
+    let records = format!(
+        "{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":id,"cwd":project}}),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"independent question"}})
+    );
+    fs::write(&source, &records).unwrap();
+    let root = format!("codex:{id}");
+    let batch = |to: &str| f.run(&["copy-project", project, "--to", to]);
+    // The fixture also includes a separate, read-only TRAE source.
+    let first = f.run(&["copy-project", project, "--from", "codex", "--to", "claude"]);
+    let child = format!(
+        "claude:{}",
+        first["results"][0]["receipt"]["id"].as_str().unwrap()
+    );
+    let reverse = f.run(&["copy-project", project, "--from", "claude", "--to", "codex"]);
+    assert_eq!(reverse["results"], json!([]));
+    assert_eq!(reverse["originals"][&child], id.to_string());
+    let preview = f.run(&["copy-project", project, "--to", "qoder-cli", "--dry-run"]);
+    assert_eq!(preview["ready"], 2);
+    assert_eq!(preview["duplicates"][&child], root);
+    for agent in ["qoder-cli", "new-qoder", "opencode", "codex", "claude"] {
+        let next = batch(agent);
+        assert_eq!(
+            next["results"].as_array().unwrap().len(),
+            if matches!(agent, "codex" | "claude") {
+                1
+            } else {
+                2
+            },
+            "{agent}"
+        );
+    }
+    for agent in ["claude", "codex", "new-qoder", "opencode", "qoder-cli"] {
+        assert_eq!(batch(agent)["results"], json!([]), "{agent}");
+    }
+    assert_eq!(f.run(&["list"])["sessions"].as_array().unwrap().len(), 11);
+    assert_eq!(fs::read_to_string(&source).unwrap(), records);
+    let journal = fs::read(f.dir.path().join(".turnraft/copies.sqlite")).unwrap();
+    assert!(!String::from_utf8_lossy(&journal).contains(&id.to_string()));
+}
+
+#[test]
+fn multi_hop_copy_tracks_verified_database_versions_and_preserves_edits() {
+    let f = Fixture::new();
+    let project = f.project.to_str().unwrap();
+    let receipt = f.run(&["copy", "trae:demo", "--to", "opencode"]);
+    let id = receipt["id"].as_str().unwrap();
+    let open = format!("opencode:{id}");
+    let batch = |key: &str, to: &str| f.run(&["copy-project", project, "--only", key, "--to", to]);
+    let change = |value: &str| {
+        let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+        let count=db.execute("UPDATE part SET data=json_set(data,'$.text',?1) WHERE session_id=?2 AND id=(SELECT id FROM part WHERE session_id=?2 ORDER BY id DESC LIMIT 1)",[value,id]).unwrap();
+        assert_eq!(count, 1);
+    };
+    change("edited in OpenCode");
+    let mut current = open.clone();
+    for agent in ["new-qoder", "codex", "claude", "qoder-cli"] {
+        let r = batch(&current, agent);
+        let copy = &r["results"][0]["receipt"];
+        assert_eq!(copy["count"], 4);
+        current = format!("{}:{}", agent, copy["id"].as_str().unwrap());
+        let back = batch(&current, "opencode");
+        assert_eq!(back["originals"][&current], id);
+        assert_eq!(back["results"], json!([]));
+    }
+    let sibling = batch(&current, "new-qoder");
+    assert!(sibling["previous"][&current].is_string());
+    assert_eq!(sibling["results"], json!([]));
+    change("separate follow-up");
+    let changed = batch(&open, "new-qoder");
+    let next = changed["results"][0]["receipt"]["id"].as_str().unwrap();
+    let updated = f.run(&["preview", &format!("new-qoder:{next}")]);
+    assert_eq!(updated["chat"]["messages"][3]["text"], "separate follow-up");
+    assert_ne!(next, sibling["previous"][&current]);
+}
+
+const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+fn parallel_source(f: &Fixture) -> String {
+    let id = Uuid::new_v4();
+    let dir = f.dir.path().join("codex/sessions/2026/12/19");
+    fs::create_dir_all(&dir).unwrap();
+    let image = json!({"type":"input_image","image_url":format!("data:image/gif;base64,{GIF}")});
+    let call = |id| json!({"type":"function_call","call_id":id,"name":"Read","arguments":"{}"});
+    let mut rows = vec![json!({"type":"session_meta","payload":{"cwd":f.project}}).to_string()];
+    for payload in [
+        json!({"type":"message","role":"user","content":"go"}),
+        call("first"),
+        call("second"),
+        call("err"),
+        json!({"type":"function_call_output","call_id":"err","is_error":true,
+            "output":[{"type":"input_text","text":"failed"},image]}),
+        json!({"type":"function_call_output","call_id":"second","output":[image]}),
+        json!({"type":"function_call_output","call_id":"first","output":[
+            {"type":"input_text","text":"中文\n"},image,
+            {"type":"input_text","text":""},image,{"type":"input_text","text":"end"}]}),
+        json!({"type":"message","role":"assistant","content":"done"}),
+    ] {
+        rows.push(json!({"type":"response_item","payload":payload}).to_string());
+    }
+    fs::write(
+        dir.join(format!("rollout-demo-{id}.jsonl")),
+        rows.join("\n"),
+    )
+    .unwrap();
+    format!("codex:{id}")
+}
+
+#[test]
+fn opencode_keeps_parallel_parts_and_restores_the_original_blocks() {
+    let f = Fixture::new();
+    let key = parallel_source(&f);
+    let preview = f.run(&["preview", &key]);
+    let plan = &preview["preservation"]["opencode"];
+    assert_eq!(plan["native_pairs"], 3);
+    assert_eq!(plan["tool_text"], 0);
+    assert_eq!(plan["images"], 3);
+    assert_eq!(plan["tool_attachments"], 3);
+    assert_eq!(plan["omitted_images"], 1);
+    let receipt = f.run(&["copy", &key, "--to", "opencode"]);
+    assert_eq!(&receipt["preservation"], plan);
+    let session = receipt["id"].as_str().unwrap();
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    let mut stmt = db.prepare("SELECT message_id,data FROM part WHERE session_id=?1 AND json_extract(data,'$.type')='tool' ORDER BY id").unwrap();
+    let parts: Vec<(String, Value)> = stmt
+        .query_map([session], |r| {
+            Ok((
+                r.get(0)?,
+                serde_json::from_str(&r.get::<_, String>(1)?).unwrap(),
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|p| p.0 == parts[0].0));
+    let first = &parts[0].1["state"];
+    assert_eq!(first["output"], "中文\n\n\nend");
+    assert_eq!(
+        first["metadata"]["turnraftLayout"],
+        json!([7, null, 0, null, 3])
+    );
+    assert_eq!(first["attachments"][0]["sessionID"], session);
+    assert_eq!(first["attachments"][0]["messageID"], parts[0].0);
+    assert_ne!(first["attachments"][0]["id"], first["attachments"][1]["id"]);
+    assert_eq!(parts[1].1["state"]["output"], "");
+    assert_eq!(
+        parts[2].1["state"]["error"],
+        "failed\n[Image omitted · image/gif]"
+    );
+    assert!(parts[2].1["state"]["attachments"].is_null());
+    let source = format!("opencode:{session}");
+    let read = f.run(&["preview", &source]);
+    assert!(!read.to_string().contains(GIF));
+    for i in [1, 2, 3, 5, 6] {
+        for field in ["detail", "text"] {
+            assert_eq!(
+                read["chat"]["messages"][i][field],
+                preview["chat"]["messages"][i][field]
+            );
+        }
+    }
+    let back = f.run(&["copy", &source, "--to", "claude"]);
+    let raw = fs::read_to_string(back["path"].as_str().unwrap()).unwrap();
+    assert_eq!(raw.matches(GIF).count(), 3);
+    let results = raw
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .find(|r| r["message"]["content"][0]["type"] == "tool_result")
+        .unwrap();
+    let blocks = &results["message"]["content"];
+    assert_eq!(blocks[0]["tool_use_id"], "err");
+    assert_eq!(blocks[0]["is_error"], true);
+    assert_eq!(blocks[1]["content"][0]["type"], "image");
+    assert_eq!(blocks[2]["content"][2]["text"], "");
+    assert_eq!(blocks[2]["content"][4]["text"], "end");
+    let inspect = [
+        "inspect-image",
+        &source,
+        "1",
+        "--source-version",
+        read["version"].as_str().unwrap(),
+        "--to",
+        "claude",
+        "--include-preview",
+    ];
+    let image = f.run(&inspect);
+    assert_eq!(image["status"], "embedded");
+    assert_eq!(image["record"], 6);
+    assert!(image["preview"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
+    db.execute(
+        "UPDATE part SET data = replace(data,?1,?2) WHERE json_extract(data,'$.callID')='second'",
+        [GIF, &GIF.replace("AAAAAAP///y", "AAAAAAD///y")],
+    )
+    .unwrap();
+    let stale = f.command(&inspect);
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale_image"));
+}
+
+#[test]
+fn opencode_invalid_layout_cannot_hide_text_or_invent_images() {
+    let f = Fixture::new();
+    let key = parallel_source(&f);
+    let receipt = f.run(&["copy", &key, "--to", "opencode"]);
+    let source = format!("opencode:{}", receipt["id"].as_str().unwrap());
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    // Duplicate permutation entries and a split inside a UTF-8 character.
+    db.execute_batch(
+        "UPDATE part SET data=json_set(data,'$.state.metadata.turnraftResultIndex',0)
+        WHERE json_extract(data,'$.type')='tool';
+        UPDATE part SET data=json_set(data,'$.state.metadata.turnraftLayout',json('[1,null,null]'))
+        WHERE json_extract(data,'$.callID')='first';",
+    )
+    .unwrap();
+    let files = json!([
+        {"type":"file","mime":"image/png","url":format!("data:image/gif;base64,{GIF}")},
+        {"type":"file","mime":"image/gif","url":format!("data:image/gif;base64,{GIF}"),"ignored":true},
+        {"type":"file","mime":"image/gif","url":"https://example.invalid/no-fetch","filename":"keep.gif"},
+        {"type":"file","mime":"image/gif","url":"data:image/gif;base64,INVALID!"},
+    ]);
+    db.execute("UPDATE part SET data=json_set(data,'$.state.attachments',json(?1)) WHERE json_extract(data,'$.callID')='second'",[files.to_string()]).unwrap();
+    let read = f.run(&["preview", &source]);
+    let msgs = &read["chat"]["messages"];
+    assert_eq!(msgs[4]["detail"]["id"], "first");
+    assert_eq!(
+        msgs[4]["text"],
+        "中文\n\n\nend\n[Image · image/gif]\n[Image · image/gif]"
+    );
+    assert_eq!(msgs[5]["text"], "");
+    assert_eq!(msgs[7]["text"], "keep.gif");
+    assert_eq!(read["chat"]["skipped"]["other"], 3);
+    assert_eq!(read["preservation"]["claude"]["images"], 2);
+    for hidden in [GIF, "INVALID!", "example.invalid"] {
+        assert!(!read.to_string().contains(hidden));
+    }
+}
+
+#[test]
+fn opencode_rolls_back_when_a_stored_attachment_is_missing() {
+    let f = Fixture::new();
+    let key = parallel_source(&f);
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER drop_files AFTER INSERT ON part
+        WHEN json_extract(new.data,'$.type')='tool'
+        BEGIN UPDATE part SET data=json_remove(data,'$.state.attachments') WHERE id=new.id; END;",
+    )
+    .unwrap();
+    let attempt = f.command(&["copy", &key, "--to", "opencode"]);
+    assert!(!attempt.status.success());
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("did not preserve"));
+    for table in ["project", "session", "message", "part"] {
+        let count: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    db.execute_batch("DROP TRIGGER drop_files").unwrap();
+    let retry = f.run(&["copy", &key, "--to", "opencode", "--if-new"]);
+    assert_eq!(retry["preservation"]["tool_attachments"], 3);
+}
+
+#[test]
+fn image_selection_preserves_parallel_calls_and_opencode_attachments() {
+    let f = Fixture::new();
+    let key = parallel_source(&f);
+    let args = ["copy", &key, "--to", "opencode", "--exclude-image", "2,3"];
+    let plan = f.run(&[&args[..], &["--dry-run"]].concat());
+    let token = plan["review"]["token"].as_str().unwrap();
+    let receipt = f.run(&[&args[..], &["--review", token]].concat());
+    let p = &receipt["preservation"];
+    assert_eq!(p["native_pairs"], 3);
+    assert_eq!(p["images"], 1);
+    assert_eq!(p["tool_attachments"], 1);
+    assert_eq!(p["excluded_images"], 2);
+    assert_eq!(p["omitted_images"], 1);
+    let session = receipt["id"].as_str().unwrap();
+    let db = Connection::open(f.dir.path().join("open.db")).unwrap();
+    let values:String=db.query_row("SELECT group_concat(data) FROM part WHERE session_id=?1 AND json_extract(data,'$.type')='tool'",[session], |r|r.get(0)).unwrap();
+    assert_eq!(values.matches("[Image excluded]").count(), 2);
+    assert_eq!(values.matches(GIF).count(), 1);
+}
+
+#[test]
+fn image_selection_rechecks_initial_user_record_for_structured_targets() {
+    let f = Fixture::new();
+    let id = Uuid::new_v4();
+    let dir = f.dir.path().join("codex/sessions/2026/12/19");
+    fs::create_dir_all(&dir).unwrap();
+    let mut rows = vec![json!({"type":"session_meta","payload":{"cwd":f.project}}).to_string()];
+    for payload in [
+        json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:image/gif;base64,{GIF}")}]}),
+        json!({"type":"message","role":"assistant","content":"Image description"}),
+        json!({"type":"message","role":"user","content":"continue"}),
+    ] {
+        rows.push(json!({"type":"response_item","payload":payload}).to_string());
+    }
+    fs::write(
+        dir.join(format!("rollout-demo-{id}.jsonl")),
+        rows.join("\n"),
+    )
+    .unwrap();
+    let key = format!("codex:{id}");
+    let args = ["copy", &key, "--to", "opencode", "--dry-run"];
+    assert_eq!(f.run(&args)["review"]["preservation"]["images"], 1);
+    let result = f.command(&[&args[..], &["--exclude-all-images"]].concat());
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Destination unavailable"));
 }

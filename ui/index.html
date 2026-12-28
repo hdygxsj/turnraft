@@ -6,10 +6,39 @@
     <title>Turnraft</title>
     <link rel="stylesheet" href="app.css" />
     <script defer src="filters.js"></script>
+    <script defer src="management.js"></script>
     <script defer src="projects.js"></script>
+    <script defer src="copy-review.js"></script>
     <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="skills.css" />
+    <script defer src="skills.js"></script>
+    <script defer src="plugins.js"></script>
     <script defer src="workspace.js"></script>
     <script defer src="providers.js"></script>
+    <link rel="stylesheet" href="image-review.css" />
+    <script defer src="image-review.js"></script>
+    <script defer src="reader.js"></script>
+    <link rel="stylesheet" href="desk.css" />
+    <script defer src="picker.js"></script>
+    <script defer src="desk.js"></script>
+    <link rel="stylesheet" href="teams.css" />
+    <script defer src="codex-list.js"></script>
+    <script defer src="teams.js"></script>
+    <script defer src="extensions.js"></script>
+    <script defer src="backups.js"></script>
+    <link rel="stylesheet" href="activity.css" />
+    <script defer src="activity.js"></script>
+    <link rel="stylesheet" href="studio.css" />
+    <script defer src="sprites.js"></script>
+    <link rel="stylesheet" href="pastimes.css" />
+    <script defer src="pastimes.js"></script>
+    <script defer src="care.js"></script>
+    <script defer src="nursery.js"></script>
+    <link rel="stylesheet" href="routine.css" />
+    <script defer src="gameplay.js"></script>
+    <script defer src="routine.js"></script>
+    <script defer src="studio.js"></script>
+    <script defer src="diagnostics.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -20,10 +49,34 @@
         >
       </div>
       <nav class="views">
-        <button id="view-projects"></button><button id="view-usage"></button
-        ><button id="view-api"></button>
+        <button id="view-projects"></button>
+        <button id="view-teams"></button>
+        <button id="view-find"></button>
+        <hr />
+        <button id="view-skills"></button>
+        <button id="view-mcp"></button>
+        <button id="view-rules"></button>
+        <hr />
+        <button id="view-usage"></button>
+        <button id="view-api"></button>
+        <button id="view-history"></button>
+        <button id="view-storage"></button>
+        <button id="view-pets"></button>
+        <button id="view-inbox"></button>
       </nav>
+      <span id="desk-caption"></span>
       <div class="utilities">
+        <button
+          class="icon"
+          id="diagnostics"
+          data-label="diagnostics"
+          aria-haspopup="dialog"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.25" />
+            <path d="M6 12h3l2-5 2.5 10 2-5H18" />
+          </svg>
+        </button>
         <button class="icon" id="reload" data-label="reload">
           <svg viewBox="0 0 24 24">
             <path
@@ -78,7 +131,7 @@
         </div>
       </div>
       <div class="list-info">
-        <span id="total"></span><span data-t="recent"></span>
+        <span id="total"></span><button id="archives"></button>
       </div>
       <div id="list"></div>
       <footer class="side-foot">
@@ -113,12 +166,14 @@
             ></span
           ></label>
           <span id="project-total"></span>
+          <button type="button" id="check-project" class="check-codex" aria-haspopup="dialog" hidden></button>
         </div>
         <div id="project-items"></div>
         <footer class="project-actions">
           <div>
             <strong id="selection"></strong>
           </div>
+          <button id="archive-selection" class="secondary"></button>
           <button
             id="move-project"
             class="primary"
@@ -128,14 +183,19 @@
       </section>
       <section id="reader" hidden>
         <header class="session-head">
+          <h1 id="title"></h1>
           <div class="meta">
             <span id="provider"></span><span id="cwd"></span
             ><span id="when"></span><span id="amount"></span
             ><button id="back-project" hidden></button>
           </div>
-          <h1 id="title"></h1>
         </header>
-        <div id="stream" tabindex="0"></div>
+        <div
+          id="stream"
+          tabindex="0"
+          role="region"
+          aria-labelledby="title"
+        ></div>
         <footer id="actions">
           <div class="limits">
             <strong id="scope"></strong>
@@ -147,6 +207,42 @@
     </main>
     <aside id="tool-side" hidden></aside>
     <section id="workspace" hidden></section>
+    <div id="item-menu" role="menu" hidden></div>
+    <div id="item-status" role="status"></div>
+    <dialog id="skill-dialog" aria-labelledby="skill-title">
+      <h2 id="skill-title"></h2>
+      <div id="skill-body"></div>
+      <div class="buttons" id="skill-actions"></div>
+    </dialog>
+    <dialog id="name-dialog" aria-labelledby="name-label">
+      <form id="name-form" autocomplete="off">
+        <h2 id="name-label" data-t="renameSession"></h2>
+        <input
+          id="item-name"
+          maxlength="200"
+          aria-labelledby="name-label"
+          autofocus
+        />
+        <p data-t="nameHint"></p>
+        <div class="buttons">
+          <button type="button" id="reset-name" data-t="resetName"></button>
+          <button
+            type="button"
+            id="cancel-name"
+            class="secondary"
+            data-t="cancel"
+          ></button>
+          <button type="submit" class="primary" data-t="save"></button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="manual-copy" aria-labelledby="manual-label">
+      <h2 id="manual-label" data-t="manual"></h2>
+      <input readonly aria-labelledby="manual-label" />
+      <form method="dialog" class="buttons">
+        <button class="secondary" data-t="close"></button>
+      </form>
+    </dialog>
     <dialog id="editor" aria-labelledby="editor-title">
       <form autocomplete="off" id="profile-form">
         <header class="provider-heading">
@@ -240,8 +336,11 @@
     </dialog>
     <dialog id="switcher" aria-labelledby="switch-title">
       <h2 id="switch-title"></h2>
-      <dl id="change-fields"></dl>
-      <p id="change-warning" class="caution"></p>
+      <div id="switch-body">
+        <div id="history-impact"></div>
+        <dl id="change-fields"></dl>
+        <p id="change-warning" class="caution"></p>
+      </div>
       <div class="problem" role="alert"></div>
       <div class="buttons">
         <button class="secondary" data-t="cancel"></button
@@ -258,20 +357,21 @@
             role="radiogroup"
             aria-labelledby="confirm-title"
           ></div>
-          <p id="losses"></p>
+          <p id="losses" aria-live="polite"></p>
+          <div id="copy-records" hidden></div>
           <details id="excluded" hidden>
             <summary></summary>
             <div></div>
           </details>
-          <p
-            class="caution"
-            id="storage-warning"
-            role="status"
-            data-t="sql"
-            hidden
-          ></p>
-          <p class="privacy" data-t="privacy"></p>
         </div>
+        <p
+          class="caution"
+          id="storage-warning"
+          role="status"
+          data-t="sql"
+          hidden
+        ></p>
+        <p class="privacy" data-t="privacy"></p>
         <div class="buttons">
           <button class="secondary" value="cancel" data-t="cancel"></button
           ><button
@@ -287,6 +387,7 @@
     <dialog id="report" aria-labelledby="report-title">
       <h2 id="report-title"></h2>
       <p id="report-info"></p>
+      <button id="check-copies" type="button" class="check-codex" aria-haspopup="dialog" hidden></button>
       <div id="report-rows"></div>
       <form method="dialog" class="buttons">
         <button class="secondary" value="close" data-t="close"></button
@@ -298,17 +399,19 @@
         ></button>
       </form>
     </dialog>
-    <dialog id="done" aria-labelledby="done-title">
+    <dialog id="done" aria-labelledby="done-title" aria-describedby="result">
       <h2 id="done-title"></h2>
       <p id="result"></p>
-      <p class="folder" id="resumedir"></p>
-      <div class="command">
-        <code id="resume"></code><button id="copy" data-t="copy"></button>
-      </div>
-      <div class="buttons">
-        <button id="close" class="secondary" data-t="close"></button
-        ><button class="primary" id="open" data-t="open"></button>
-      </div>
+      <button id="check-copy" class="check-codex" type="button" data-t="checkCodex" hidden></button>
+      <form method="dialog" class="buttons">
+        <button
+          id="close"
+          class="secondary"
+          value="close"
+          data-t="close"
+        ></button>
+        <button id="open" class="primary" value="view" data-t="open"></button>
+      </form>
     </dialog>
     <dialog id="error">
       <h2 data-t="error"></h2>

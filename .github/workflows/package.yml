@@ -1,0 +1,83 @@
+name: Package
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - run: python3 scripts/package_source.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnraft-source
+          path: |
+            target/dist/*-source.zip
+            target/dist/*-source.zip.sha256
+          if-no-files-found: error
+  macos:
+    needs: source
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Turnraft-source
+      - run: |
+          shasum -a 256 -c Turnraft-*-source.zip.sha256
+          unzip -q Turnraft-*-source.zip
+          mv Turnraft-*-source build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: build
+        run: |
+          python3 scripts/check_source.py
+          node --test tests/*.test.cjs
+          cargo test --workspace --locked
+          cargo install tauri-cli --version '=2.10.1' --locked
+          python3 scripts/package_macos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnraft-macOS-${{ runner.arch }}
+          path: |
+            build/target/dist/*-macos-*.zip
+            build/target/dist/*-macos-*.zip.sha256
+          if-no-files-found: error
+  linux-cli:
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Turnraft-source
+      - run: |
+          sha256sum -c Turnraft-*-source.zip.sha256
+          unzip -q Turnraft-*-source.zip
+          mv Turnraft-*-source build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: build
+        run: |
+          python3 scripts/check_source.py
+          cargo test --locked -p turnraft
+          bash scripts/package_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Turnraft-Linux-CLI-${{ runner.arch }}
+          path: |
+            build/target/dist/*.tar.gz
+            build/target/dist/*.tar.gz.sha256
+          if-no-files-found: error

@@ -1,0 +1,489 @@
+// Exercise the desktop collaboration UI through the real Turnraft CLI. All
+// agent processes below are local fixtures running in a disposable home.
+"use strict";
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+
+const binary = resolve(process.argv[2] || "target/debug/turnraft");
+const root = fs.realpathSync(
+  fs.mkdtempSync(join(tmpdir(), "turnraft-destination-")),
+);
+async function check(browser, en) {
+  const home = join(root, en ? "en" : "zh");
+  const project = join(home, "bookstore");
+  const bin = join(home, "bin");
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(bin);
+  const setRoute = (route) => fs.writeFileSync(join(home, "route"), route);
+  const initial = "https://studio.example/v1";
+  setRoute(initial);
+  const thread = "bd5c85e5-bf7b-4be0-886d-9cf41a52fed4";
+  const dir = join(home, ".codex/sessions/2026/12/01");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    join(dir, "rollout-demo-" + thread + ".jsonl"),
+    JSON.stringify({
+      type: "session_meta",
+      payload: { id: thread, cwd: project, model_provider: "turnraft" },
+    }) + "\n",
+  );
+  const member = "4320d7b7-e287-4839-b46c-20817d6e25b8";
+  const stub = String.raw`
+const fs=require("node:fs");
+const home=process.env.HOME;
+let id="bd5c85e5-bf7b-4be0-886d-9cf41a52fed4";
+let worker=false;
+const en=process.env.TEST_LANGUAGE==="en";
+const assignment=en?"Run the checkout tests.":"运行结算测试，检查优惠券和会员折扣的计算顺序。";
+function record(op) {fs.appendFileSync(home+"/log",op+"\n")}
+function emit(msg){ console.log(JSON.stringify(msg)); }
+if(process.argv[2]!=="app-server"){
+  process.exit(2);
+} else require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const req=JSON.parse(line);
+  const ok=result=>emit({id:req.id,result});
+  if(req.method==="initialize")return ok({});
+  if(req.method==="config/read"){
+    const url=fs.readFileSync(home+"/route","utf8");
+    const providers={other:{base_url:"https://new.example/v1"}};
+    if(url!=="missing")providers.turnraft={base_url:url==="pinned"?"https://studio.example/v1":url,experimental_bearer_token:"private-key"};
+    return ok({config:{model_provider:url.startsWith("https:")?"turnraft":"other",model_providers:providers}});
+  }
+  if(req.method.startsWith("thread/")){
+    record(req.method);
+    worker=req.method==="thread/start" && fs.readFileSync(home+"/route","utf8")==="pinned";
+    if(worker) {
+      if(req.params.config || req.params.approvalPolicy!=="never" || req.params.sandbox!=="read-only" || req.params.threadSource!=="user")process.exit(4);
+      id="4320d7b7-e287-4839-b46c-20817d6e25b8";
+    }
+    if(req.params.config){
+      const selected=req.params.config.model_providers.turnraft;
+      if(selected.experimental_bearer_token!=="private-key-research" || selected.base_url!=="https://studio.example/v1")process.exit(3);
+      record("temporary");
+    }
+    return ok({approvalPolicy:"never",sandbox:{type:"readOnly"},modelProvider:worker?"other":"turnraft",model:req.params.model,thread:{cwd:process.cwd(),id,path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",status:{type:"idle"}}});
+  }
+  if(req.method!=="turn/start")process.exit(2);
+  if(worker && (req.params.threadId!==id || req.params.input[0].text!==assignment || !req.params.additionalContext["turnraft-assignment"]))process.exit(5);
+  record(worker?"member":"turn");
+  const count=fs.readFileSync(home+"/log","utf8").split("turn\n").length-1;
+  const turn="lead-"+count;
+  const text=worker?(en?"Tests passed.":"12 项测试全部通过。先计算会员折扣，再抵扣优惠券。"):
+    count===2?JSON.stringify({protocol:"turnraft/v1",type:"delegate",to:"codex:2",task:assignment}):
+    count===1?(en?"Ready.":"好的，先检查折扣顺序和应付金额。"):(en?"All checks passed.":"结算顺序符合预期，所有测试均已通过。");
+  if(worker){
+    const rows = [{type:"session_meta",payload:{id,cwd:process.cwd()}}];
+    for(const payload of [
+      {type:"task_started",turn_id:turn},
+      {type:"user_message",message:assignment},
+      {type:"agent_message",phase:"final_answer",message:text},
+      {type:"task_complete",turn_id:turn}
+    ]) rows.push({type:"event_msg",payload});
+    fs.writeFileSync(home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",rows.map(r=>JSON.stringify(r)+"\n").join(""));
+  }else{
+    const records = ["task_started","task_complete"].map(type => JSON.stringify({
+      type:"event_msg",payload:{type,turn_id:turn},
+    }) + "\n").join("");
+    fs.appendFileSync(home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",records);
+  }
+  ok({turn:{id:turn}});
+  emit({method:"turn/completed",params:{threadId:id,turn:{id:turn,status:"completed",items:[{type:"agentMessage",phase:"final_answer",text}]}}});
+});
+`;
+  fs.writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + stub, {
+    mode: 0o700,
+  });
+  const calls = () =>
+    fs.readFileSync(join(home, "log"), "utf8").trim().split("\n");
+  function cli(...args) {
+    const result = spawnSync(binary, ["teams", ...args], {
+      cwd: project,
+      env: { HOME: home, PATH: bin + ":/usr/bin:/bin", TEST_LANGUAGE: en ? "en" : "zh" },
+      encoding: "utf8",
+      timeout: 14000,
+    });
+    if (!result.stdout) throw new Error(result.stderr || String(result.error));
+    assert(!/private-key|private-path/.test(result.stdout + result.stderr));
+    const data = JSON.parse(result.stdout);
+    if (result.status !== 0 && data.state !== "destination_review")
+      throw new Error(result.stderr + result.stdout.slice(-240));
+    return data;
+  }
+  const team = cli(
+    "create",
+    en ? "Checkout" : "结算流程复核",
+    "--workspace",
+    project,
+    "--lead",
+    "codex",
+    "--members",
+    "codex:2",
+  );
+  const job = cli(
+    "chat",
+    team.id,
+    en ? "Help me check the checkout tests." : "帮我复核结算流程。",
+  );
+  assert.equal(job.codex.id, thread);
+  setRoute("https://research.example/private-path/v1");
+  const page = await browser.newPage({
+    locale: en ? "en-US" : "zh-CN",
+    colorScheme: en ? "dark" : "light",
+    viewport: en ? { width: 820, height: 540 } : { width: 1100, height: 720 },
+  });
+  const errors = [], opened = [], checked = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(9000);
+  await page.exposeFunction("bridge", (cmd, args) => {
+    if (cmd === "sessions") return { sessions: [], unreadable: 0 };
+    if (cmd === "desk_request" && args.req.op === "codex_check") {
+      checked.push(args.req.key);
+      return {status:"listed"};
+    }
+    if (cmd !== "desk_request" || args.req.op !== "teams") return {};
+    if (args.req.action === "open-codex") {
+      opened.push(args.req);
+      return null;
+    }
+    const { action, id, version, task, confirm_destination } = args.req;
+    if (action === "member-history")
+      return cli(action, id, "--call", String(args.req.call),
+        ...(args.req.before ? ["--before", String(args.req.before)] : []));
+    // Keep temporary host paths out of documentation screenshots.
+    if (action === "list" || action === "show") {
+      const data = action === "list" ? cli("list") : cli("show", id);
+      return JSON.parse(
+        JSON.stringify(data).replaceAll(project, "/work/bookstore"),
+      );
+    }
+    assert(["say", "approve"].includes(action));
+    return cli(
+      action,
+      id,
+      ...(action === "say" ? [task] : []),
+      "--version",
+      version,
+      ...(confirm_destination
+        ? ["--confirm-destination", confirm_destination]
+        : []),
+    );
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", {value:"MacIntel"});
+    window.__TAURI__ = { core: { invoke: window.bridge } };
+  });
+  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await page.click("#view-teams");
+  await page.click(".team-task");
+  const input = page.locator(".team-chat .team-input");
+  const draft = en
+    ? "Ask Codex 2 to run the tests."
+    : "让 Codex 2 跑一下测试。";
+  await input.fill(draft);
+  const send = page.locator(".team-compose .primary");
+  const dialog = page.locator(".team-destination[open]");
+  const confirm = dialog.locator("button.primary");
+  const initialCalls = calls();
+  const capture = async (name) => {
+    await dialog.waitFor();
+    assert(
+      !/private-key|private-path|[a-f0-9]{64}/.test(await dialog.innerText()),
+    );
+    assert(
+      await dialog.evaluate(
+        (d) =>
+          d.scrollWidth <= d.clientWidth + 1 &&
+          d.getBoundingClientRect().bottom <= window.innerHeight,
+      ),
+    );
+    if (process.env.DESTINATION_SCREENSHOTS)
+      await page.screenshot({
+        path: resolve(
+          "target/team-" + name + "-" + (en ? "en" : "zh") + ".png",
+        ),
+        animations: "disabled",
+      });
+  };
+  await send.click();
+  await capture("destination");
+  assert.deepEqual(await dialog.locator("dd").allTextContents(), [
+    "https://studio.example",
+    "https://research.example",
+  ]);
+  assert(
+    await dialog
+      .locator("button.secondary")
+      .evaluate((b) => document.activeElement === b),
+  );
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await input.inputValue(), draft);
+  assert.deepEqual(calls(), initialCalls);
+  await send.click();
+  await dialog.waitFor();
+  setRoute("https://studio.example/private-path/v2");
+  await confirm.click();
+  await dialog.locator(".problem:not(:empty)").waitFor();
+  assert.match(
+    await dialog.innerText(),
+    en ? /host looks the same/ : /主机相同/,
+  );
+  assert.deepEqual(calls(), initialCalls);
+  await confirm.click();
+  const approve = page.locator(".team-call button.primary");
+  await approve.waitFor();
+  assert.equal(await input.inputValue(), "");
+  setRoute("missing");
+  await approve.click();
+  await page.locator(".team-provider-missing[open]").waitFor();
+  assert(!calls().includes("member"));
+  await page.keyboard.press("Escape");
+  setRoute("pinned");
+  await approve.click();
+  await capture("approval");
+  assert.deepEqual(await dialog.locator("dd").allTextContents(), [
+    "https://studio.example",
+    "https://new.example",
+  ]);
+  await dialog.locator("button.secondary").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(cli("show", job.id).state, "review");
+  assert(!calls().includes("member"));
+  const external = (number, message) => {
+    const turn_id = "desktop-" + number;
+    const records = [
+      { type: "task_started", turn_id },
+      { type: "user_message", message },
+      { type: "agent_message", phase: "final_answer", message: en ? "Understood." : "收到。" },
+      { type: "task_complete", turn_id },
+    ];
+    fs.appendFileSync(
+      join(dir, "rollout-demo-" + thread + ".jsonl"),
+      records.map((payload) => JSON.stringify({ type: "event_msg", payload }) + "\n").join(""),
+    );
+  };
+  const review = page.locator(".team-delegation-review[open]");
+  const followup = en ? "Keep the logs." : "保留日志，先别删。";
+  const first = en ? "Only check the totals for now." : "先只核对订单总价。";
+  const latest = en ? "Please run the full tests after all." : "现在可以跑全部测试了。";
+  const auto = page.locator(".team-compose input[type=checkbox]");
+  await input.fill(followup);
+  await auto.check();
+  const initialLog = calls();
+  external(1, first);
+  await page.locator(".team-external-label").waitFor();
+  assert.equal(await input.inputValue(), followup);
+  assert(await page.locator(".team-call + .team-external-label").count());
+  assert(!await auto.isChecked());
+  await approve.click();
+  assert.equal(await review.locator(".team-recent-codex p").innerText(), first);
+  assert((await review.locator(".team-original-task").innerText()).includes("Codex 2"));
+  assert(await review.locator("button.secondary").evaluate(b => b === document.activeElement));
+  assert(await review.evaluate(d => d.scrollWidth <= d.clientWidth + 1));
+  if (process.env.REVIEW_SCREENSHOTS) {
+    await page.screenshot({
+      path: resolve("target/team-review-" + (en ? "en" : "zh") + ".png"), animations: "disabled",
+    });
+  }
+  await page.keyboard.press("Escape");
+  await review.waitFor({ state: "hidden" });
+  assert.deepEqual(calls(), initialLog);
+  await approve.click();
+  external(2, latest);
+  await review.locator("button.primary").click();
+  await page.locator(".team-user").filter({ hasText: latest }).waitFor();
+  assert.deepEqual(calls(), initialLog);
+  assert.equal(cli("show", job.id).state, "review");
+  assert.equal(await input.inputValue(), followup);
+  assert(!await dialog.count());
+  await input.fill("");
+  await approve.click();
+  assert.equal(await review.locator(".team-recent-codex p").innerText(), latest);
+  await review.locator("button.primary").click();
+  await confirm.click();
+  await page.getByText(en ? "All checks passed." : "结算顺序符合预期，所有测试均已通过。", { exact: true }).waitFor();
+  assert.equal(calls().filter((c) => c === "member").length, 1);
+  assert.equal(calls().filter((c) => c === "turn").length, 3);
+  assert.equal(cli("show", job.id).codex.id, thread);
+  assert.deepEqual(cli("show",job.id).chat.codex_threads, {"1":member});
+  assert.equal(cli("show", job.id).desktop.recent_turns, 0);
+  const call = page.locator('.team-call[data-call="1"]');
+  if (!(await call.evaluate((d) => d.open))) await call.locator("summary").click();
+  const links = call.locator(".team-member-links");
+  const badge = links.locator(".team-thread");
+  assert((await badge.getAttribute("title")).includes(member));
+  assert((await page.locator(".team-overview .team-thread").getAttribute("title")).includes(thread));
+  const actionsBefore = calls();
+  await links.locator(".check-codex").click();
+  await page.locator('.codex-list[data-status="listed"]').waitFor();
+  assert.deepEqual(checked,["codex:"+member]);
+  await page.keyboard.press("Escape");
+  await links.locator(".team-open-member").click();
+  await links.locator(".team-open-member:enabled").waitFor();
+  assert.deepEqual(opened,[{op:"teams",action:"open-codex",id:job.id,call:1}]);
+  assert.deepEqual(calls(),actionsBefore);
+  assert(await links.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  if (process.env.MEMBER_SCREENSHOTS) {
+    await page.locator("#item-status:empty").waitFor({state:"attached"});
+    await page.setViewportSize({width:1136,height:920});
+    await page.locator(".team-overview").scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: resolve("target/team-member-" + (en?"en":"zh") + ".png"), animations:"disabled",
+    });
+    await page.setViewportSize(en ? {width:820,height:540} : {width:1100,height:720});
+  }
+  const memberFile = join(dir, "rollout-demo-" + member + ".jsonl");
+  const history = page.locator(".member-history[open]");
+  const view = links.locator(".member-followups");
+  const reply = en
+    ? "The totals still match. I added a test for a discount larger than the subtotal."
+    : "总额和预期一致。我补了一条优惠券金额超过商品小计的测试。";
+  const ask = en ? "What happens if the coupon exceeds the subtotal?" : "如果优惠券金额比小计还大呢？";
+  const appendTurn = (n, message, text) => {
+    const turn_id = "later-" + n;
+    fs.appendFileSync(memberFile, [
+      {type:"task_started",turn_id},
+      {type:"user_message",message},
+      {type:"agent_message",phase:"commentary",message:"private-commentary"},
+      {type:"agent_message",phase:"final_answer",message:text},
+      {type:"task_complete",turn_id},
+    ].map(payload=>JSON.stringify({type:"event_msg",payload})+"\n").join(""));
+  };
+  const jobBefore = cli("show",job.id);
+  await view.click();
+  await history.getByText(en?"No follow-ups yet":"暂无后续对话").waitFor();
+  appendTurn(1,ask,reply);
+  const reload = history.locator(".member-nav button").last();
+  await reload.click();
+  await history.getByText(reply).waitFor();
+  assert(!/private-commentary|12 项测试|Tests passed/.test(await history.innerText()));
+  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+  if (process.env.MEMBER_SCREENSHOTS)
+    await page.screenshot({path:resolve("target/team-followups-"+(en?"en":"zh")+".png"),animations:"disabled"});
+  await page.keyboard.press("Escape");
+  assert.equal(await input.inputValue(),"");
+  await input.fill(followup);
+  await auto.check();
+  for(let i=2;i<=12;i++)appendTurn(i,"later "+i,"answer "+i);
+  await view.click();
+  await history.locator('[data-number="12"]').waitFor();
+  assert.equal(await history.locator(".member-turn").count(),10);
+  await history.locator(".member-nav button").first().click();
+  await history.locator('[data-number="1"]').waitFor();
+  assert.equal(await history.locator(".member-turn").count(),12);
+  await history.locator(".member-quote").first().click();
+  await history.waitFor({state:"hidden"});
+  const quoted = await input.inputValue();
+  assert(quoted.startsWith(followup) && quoted.includes("Codex 2") && quoted.endsWith("> "+reply));
+  assert(!quoted.includes(ask) && !quoted.includes("answer 2") && !(await auto.isChecked()));
+  assert.deepEqual(cli("show",job.id),jobBefore);
+  assert.deepEqual(calls(),actionsBefore);
+  await view.click();
+  await history.locator('[data-number="12"]').waitFor();
+  const memberBytes = fs.readFileSync(memberFile);
+  fs.unlinkSync(memberFile);
+  await reload.click();
+  await history.locator(".desk-error:not(:empty)").waitFor();
+  assert.equal(await history.locator(".member-quote").count(),0);
+  assert.doesNotMatch(await history.innerText(), /answer 12/);
+  fs.writeFileSync(memberFile,memberBytes);
+  await reload.click();
+  await history.locator('[data-number="12"]').waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await input.inputValue(),quoted);
+  assert.deepEqual(calls(),actionsBefore);
+  console.log(en?"en":"zh","member history pagination, local quote, missing file and refresh passed");
+  const store = join(home, ".turnraft/codex.json");
+  const profiles = ["Studio", "Research", "Other"].map((name, i) => ({
+    profile: {
+      name,
+      id: name.toLowerCase(),
+      model: i === 1 ? "gpt-5.4-mini" : "gpt-5.4",
+      protocol: "openai-responses",
+      endpoint: i === 2 ? "https://studio.example/private-path/v2" : initial,
+    },
+    secret: "private-key-" + name.toLowerCase(),
+  }));
+  const save = (items) =>
+    fs.writeFileSync(
+      store,
+      JSON.stringify({ profiles: items, backup: null, pending: null }),
+    );
+  save(profiles);
+  setRoute("missing");
+  const next = en
+    ? "Can you check this once more?"
+    : "用原来的服务再检查一遍。";
+  await input.fill(next);
+  const before = calls();
+  await send.click();
+  const choice = dialog.locator("#team-profile-choice");
+  await choice.waitFor();
+  assert(await confirm.isDisabled());
+  await choice.click();
+  const options = page.locator(".picker-list [role=option]");
+  assert.equal(await options.count(), 3);
+  await options.last().click();
+  await capture("once");
+  assert.match(await choice.innerText(), /Research/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await input.inputValue(), next);
+  assert.deepEqual(calls(), before);
+  await send.click();
+  await choice.press("Enter");
+  await choice.press("End");
+  await choice.press("Enter");
+  profiles[1].profile.model = "gpt-5.4";
+  save(profiles);
+  await confirm.click();
+  await dialog.locator(".problem:not(:empty)").waitFor();
+  assert(await confirm.isDisabled());
+  assert.deepEqual(calls(), before);
+  await dialog.locator("button.secondary").click();
+  await dialog.waitFor({ state: "hidden" });
+  save([profiles[1]]);
+  const saved = fs.readFileSync(store, "utf8");
+  await send.click();
+  await dialog.locator(".team-profile strong").waitFor();
+  await confirm.click();
+  await page.locator(".team-user").filter({ hasText: next }).waitFor();
+  assert.deepEqual(calls().slice(before.length), [
+    "thread/resume",
+    "temporary",
+    "turn",
+  ]);
+  assert.equal(fs.readFileSync(store, "utf8"), saved);
+  assert(!fs.existsSync(join(home, ".codex/config.toml")));
+  assert.equal(cli("show", job.id).codex.id, thread);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    en ? "en" : "zh",
+    "destination change, retained draft, stale review, external updates, approved delegation and one-time profile passed",
+  );
+}
+async function main() {
+  const browser = await chromium.launch({
+    executablePath:
+      process.env.CHROME_BIN ||
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    headless: true,
+  });
+  try {
+    for (const en of [false, true]) await check(browser, en);
+  } finally {
+    await browser.close();
+  }
+}
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -1,4 +1,9 @@
 //! Per-agent local profiles. Only public fields cross the outgoing IPC boundary.
+pub(crate) mod codex_resume;
+mod impact;
+mod opencode;
+mod recovery;
+pub mod vault;
 use super::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -37,6 +42,8 @@ struct Stored {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Backup {
+    #[serde(default)]
+    managed: Option<String>,
     path: PathBuf,
     original: Option<String>,
     active: String,
@@ -60,11 +67,15 @@ pub struct Status {
     path: PathBuf,
     active: Option<String>,
     conflict: bool,
+    recovery: Option<recovery::StateCode>,
     modified: bool,
     storage: PathBuf,
 }
 #[derive(Serialize)]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_history: Option<impact::Impact>,
+    fields: Vec<&'static str>,
     profile: Option<Profile>,
     path: PathBuf,
     version: String,
@@ -72,6 +83,7 @@ pub struct Plan {
     removes: bool,
 }
 pub struct Config {
+    layers: Vec<PathBuf>,
     app: String,
     path: PathBuf,
     storage: PathBuf,
@@ -94,7 +106,7 @@ fn read_native(p: &Path) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     ensure!(dir.is_absolute() && !dir.is_symlink(), "Invalid directory");
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -105,7 +117,7 @@ fn private_dir(dir: &Path) -> Result<()> {
     b.recursive(true).create(dir)?;
     Ok(())
 }
-fn write_file(p: &Path, bytes: &[u8], guard: Option<&str>) -> Result<()> {
+pub(crate) fn write_file(p: &Path, bytes: &[u8], guard: Option<&str>) -> Result<()> {
     let dir = p.parent().context("Missing parent")?;
     private_dir(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
@@ -243,12 +255,13 @@ fn render(app: &str, original: Option<&str>, s: &Stored) -> Result<String> {
         }
         return Ok(doc.to_string());
     }
-    let mut doc: Value =
-        serde_json::from_str(original.unwrap_or("{}")).context("Settings must be strict JSON")?;
+    if app == "opencode" {
+        return opencode::render(original, s);
+    }
+    let mut doc = recovery::values(app, original.unwrap_or("{}"))?;
     let root = doc.as_object_mut().context("Expected a JSON object")?;
     let section = match app {
         "claude" => "env",
-        "opencode" => "provider",
         "qoder-cli" => "providers",
         _ => bail!("Unsupported agent"),
     };
@@ -287,36 +300,46 @@ fn render(app: &str, original: Option<&str>, s: &Stored) -> Result<String> {
                 ids.push(id);
             }
         }
-        if app == "opencode" {
-            let npm = if p.protocol == "anthropic" {
-                "@ai-sdk/anthropic"
-            } else {
-                "@ai-sdk/openai-compatible"
-            };
-            let models: serde_json::Map<String, Value> = ids
-                .iter()
-                .map(|id| (id.to_string(), json!({"name":id})))
-                .collect();
-            obj.insert("turnraft".into(),json!({"name":p.name,"npm":npm,"options":{"baseURL":p.endpoint,"apiKey":s.secret},"models":models}));
-            root.entry("$schema")
-                .or_insert_with(|| json!("https://opencode.ai/config.json"));
-            root.insert("model".into(), model);
-        } else {
-            let models: Vec<Value> = ids.iter().map(|id| json!({"model":id})).collect();
-            obj.insert("turnraft".into(),json!({"displayName":p.name,"protocol":p.protocol,"baseUrl":p.endpoint,"apiKey":s.secret,"models":models}));
-            root.entry("model")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .context("Invalid model section")?
-                .insert("name".into(), model);
-        }
+        let models: Vec<Value> = ids.iter().map(|id| json!({"model":id})).collect();
+        obj.insert("turnraft".into(),json!({"displayName":p.name,"protocol":p.protocol,"baseUrl":p.endpoint,"apiKey":s.secret,"models":models}));
+        root.entry("model")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .context("Invalid model section")?
+            .insert("name".into(), model);
     }
     Ok(serde_json::to_string_pretty(&doc)? + "\n")
+}
+
+impl Backup {
+    // Before JSONC support, 0.6 rendered OpenCode as sorted, pretty-printed
+    // strict JSON with a final LF. Reconstruct that form only as evidence of
+    // what was applied. Never use it to rewrite the user's settings.
+    fn applied_text(&self, app: &str, stored: &Stored) -> Result<String> {
+        let text = render(app, self.original.as_deref(), stored)?;
+        if digest(Some(&text)) == self.hash {
+            return Ok(text);
+        }
+        ensure!(
+            app == "opencode" && self.managed.is_none(),
+            "Profile differs from backup"
+        );
+        // Reject ambiguous duplicate fields before normalizing the JSON.
+        let mut legacy = recovery::values(app, &text)?;
+        legacy.sort_all_objects();
+        let original_format = serde_json::to_string_pretty(&legacy)? + "\n";
+        ensure!(
+            digest(Some(&original_format)) == self.hash,
+            "Profile differs from backup"
+        );
+        Ok(original_format)
+    }
 }
 
 impl Config {
     pub fn local(app: String) -> Result<Self> {
         let base = dirs::home_dir().context("Missing home")?;
+        let mut layers = Vec::new();
         let path = match app.as_str() {
             "codex" => home("CODEX_HOME", base.join(".codex")).join("config.toml"),
             "claude" => home("CLAUDE_CONFIG_DIR", base.join(".claude")).join("settings.json"),
@@ -326,30 +349,12 @@ impl Config {
             )
             .join("settings.json"),
             "opencode" => {
-                let dir = home("XDG_CONFIG_HOME", base.join(".config")).join("opencode");
-                let json = dir.join("opencode.json");
-                let jsonc = dir.join("opencode.jsonc");
-                let file = home(
-                    "OPENCODE_CONFIG",
-                    if jsonc.exists() {
-                        jsonc.clone()
-                    } else {
-                        json.clone()
-                    },
-                );
-                ensure!(
-                    !(json.exists()
-                        && jsonc.exists()
-                        && std::env::var_os("OPENCODE_CONFIG").is_none()),
-                    "Conflicting OpenCode settings files"
-                );
-                ensure!(
-                    matches!(
-                        file.extension().and_then(|e| e.to_str()),
-                        Some("json" | "jsonc")
-                    ),
-                    "Expected an OpenCode JSON file"
-                );
+                let dir = config_root(&base).join("opencode");
+                let explicit = std::env::var_os("OPENCODE_CONFIG")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from);
+                let (file, others) = opencode::paths(&dir, explicit)?;
+                layers = others;
                 file
             }
             _ => bail!("Unsupported agent"),
@@ -360,12 +365,17 @@ impl Config {
             !path.starts_with(base.join(".turnraft")),
             "Invalid settings path"
         );
-        Ok(Self { app, path, storage })
+        Ok(Self {
+            app,
+            path,
+            storage,
+            layers,
+        })
     }
     fn store(&self, s: &State) -> Result<()> {
         write_file(&self.storage, &serde_json::to_vec(s)?, None)
     }
-    fn locked<T>(&self, op: impl FnOnce(&mut State, Option<String>) -> Result<T>) -> Result<T> {
+    fn acquire(&self) -> Result<File> {
         let dir = self.storage.parent().context("Missing storage")?;
         private_dir(dir)?;
         let lock = self.storage.with_extension("lock");
@@ -380,11 +390,19 @@ impl Config {
             .truncate(false)
             .open(lock)?;
         file.lock()?;
-        let mut s: State = match fs::read(&self.storage) {
-            Ok(data) => serde_json::from_slice(&data).context("Invalid profile storage")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(e) => return Err(e.into()),
-        };
+        Ok(file)
+    }
+    fn load_state(&self) -> Result<State> {
+        match fs::read(&self.storage) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|_| anyhow::anyhow!("Invalid profile storage")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn locked<T>(&self, op: impl FnOnce(&mut State, Option<String>) -> Result<T>) -> Result<T> {
+        let _guard = self.acquire()?;
+        let mut s = self.load_state()?;
         let native = read_native(&self.path)?;
         // Recover either side of an interrupted atomic native-file replacement.
         if let Some(p) = s.pending.take() {
@@ -420,14 +438,12 @@ impl Config {
                 storage: self.storage.clone(),
                 active: s.backup.as_ref().map(|b| b.active.clone()),
                 conflict: self.conflict(s, native.as_deref()),
+                recovery: self.recovery_status(s, native.as_deref()),
                 modified: s.backup.as_ref().is_some_and(|b| {
                     s.profiles
                         .iter()
                         .find(|x| x.profile.id == b.active)
-                        .is_some_and(|x| {
-                            render(&self.app, b.original.as_deref(), x)
-                                .is_ok_and(|text| digest(Some(&text)) != b.hash)
-                        })
+                        .is_some_and(|x| b.applied_text(&self.app, x).is_err())
                 }),
                 profiles: s.profiles.iter().map(|x| x.profile.clone()).collect(),
             })
@@ -588,7 +604,7 @@ impl Config {
     }
     // A null id restores the baseline. With no version this is strictly a preview.
     pub fn change(&self, id: Option<String>, version: Option<String>) -> Result<Plan> {
-        self.locked(|s, native| {
+        let (mut plan, change) = self.locked(|s, native| {
             ensure!(
                 !self.conflict(s, native.as_deref()),
                 "External changes detected. Original backup preserved."
@@ -596,6 +612,11 @@ impl Config {
             let baseline = match &s.backup {
                 Some(b) => b.original.clone(),
                 None => native.clone(),
+            };
+            let layers = if id.is_some() {
+                opencode::check_layers(&self.layers)?
+            } else {
+                Vec::new()
             };
             let next = if let Some(id) = &id {
                 let profile = s
@@ -611,9 +632,23 @@ impl Config {
             let before = digest(native.as_deref());
             let after = digest(next.as_deref());
             let token = digest(Some(&serde_json::to_string(&(
-                &self.path, &id, &before, &after,
+                &self.path, &id, &before, &after, &layers,
             ))?));
+            ensure!(
+                next.as_ref()
+                    .is_none_or(|text| text.len() <= 8 * 1024 * 1024),
+                "Settings too large"
+            );
+            let managed = next
+                .as_deref()
+                .filter(|_| id.is_some())
+                .map(|text| recovery::signature(&self.app, text))
+                .transpose()?;
+            let change =
+                impact::preview(self, native.as_deref(), next.as_deref(), version.is_none());
             let plan = Plan {
+                codex_history: None,
+                fields: vec![],
                 profile: id
                     .as_ref()
                     .and_then(|id| s.profiles.iter().find(|x| &x.profile.id == id))
@@ -626,31 +661,23 @@ impl Config {
             if let Some(version) = version {
                 ensure!(version == plan.version, "Settings changed. Preview again.");
                 let backup = id.map(|active| Backup {
+                    managed,
                     active,
                     original: baseline,
                     path: self.path.clone(),
-                    hash: after.clone(),
+                    hash: after,
                 });
-                s.pending = Some(Pending {
-                    before: before.clone(),
-                    after,
-                    next: backup,
-                });
-                self.store(s)?;
-                if let Some(text) = next {
-                    write_file(&self.path, text.as_bytes(), Some(&before))?;
+                let reason = if backup.is_some() {
+                    "switch"
                 } else {
-                    ensure!(
-                        digest(read_native(&self.path)?.as_deref()) == before,
-                        "Settings changed. Refresh first."
-                    );
-                    fs::remove_file(&self.path)?;
-                }
-                s.backup = s.pending.take().unwrap().next;
-                self.store(s)?;
+                    "api-reset"
+                };
+                vault::apply(self, s, native, next, backup, reason)?;
             }
-            Ok(plan)
-        })
+            Ok((plan, change))
+        })?;
+        plan.codex_history = change.map(|c| c.estimate(&self.path));
+        Ok(plan)
     }
 }
 
@@ -659,6 +686,7 @@ mod tests {
     use super::*;
     fn test_config(dir: &Path, app: &str) -> Config {
         Config {
+            layers: Vec::new(),
             app: app.into(),
             storage: dir.join("private/state.json"),
             path: dir.join("native"),
@@ -746,6 +774,79 @@ mod tests {
         }
     }
     #[test]
+    fn opencode_coexisting_files_switch_and_restore_losslessly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let lower = dir.join("opencode.json");
+        let upper = dir.join("opencode.jsonc");
+        let json = r#"{"model":"other/old","provider":{"other":{}}}"#;
+        let jsonc = r#"{
+  // Keep comments and unrelated options.
+  "provider": { "existing": { "name": "https://example.org" }, },
+  "model": /* selected */ "existing/old",
+  "share": "disabled",
+}
+"#;
+        fs::write(&lower, json).unwrap();
+        fs::write(&upper, jsonc).unwrap();
+        let mut c = test_config(dir, "opencode");
+        (c.path, c.layers) = opencode::paths(dir, None).unwrap();
+        assert_eq!(c.status().unwrap().path, upper);
+        let id = c.save(draft("test", "openai")).unwrap();
+        apply(&c, Some(id));
+        let text = fs::read_to_string(&upper).unwrap();
+        for kept in [
+            "// Keep comments",
+            "/* selected */",
+            "https://example.org",
+            "turnraft/model-1",
+            "dummy-test",
+            "disabled",
+        ] {
+            assert!(text.contains(kept), "missing {kept}");
+        }
+        assert_eq!(fs::read_to_string(&lower).unwrap(), json);
+        assert!(!c.status().unwrap().modified);
+        apply(&c, None);
+        assert_eq!(fs::read_to_string(&upper).unwrap(), jsonc);
+        assert_eq!(fs::read_to_string(&lower).unwrap(), json);
+    }
+    #[test]
+    fn opencode_respects_explicit_path_and_guards_merged_providers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let lower = dir.join("opencode.json");
+        let upper = dir.join("opencode.jsonc");
+        let custom = dir.join("my.jsonc");
+        assert_eq!(opencode::paths(dir, None).unwrap().0, lower);
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        assert_eq!(
+            opencode::paths(dir, None).unwrap().0,
+            dir.join("config.json")
+        );
+        fs::write(&lower, "{}").unwrap();
+        assert_eq!(opencode::paths(dir, None).unwrap().0, lower);
+        fs::write(&upper, "{}").unwrap();
+        let mut c = test_config(dir, "opencode");
+        (c.path, c.layers) = opencode::paths(dir, Some(custom.clone())).unwrap();
+        assert_eq!(c.status().unwrap().path, custom);
+        let id = Some(c.save(draft("test", "openai")).unwrap());
+        let plan = c.change(id.clone(), None).unwrap();
+        fs::write(&lower, r#"{"model":"another/model"}"#).unwrap();
+        assert!(c.change(id.clone(), Some(plan.version)).is_err());
+        assert!(!custom.exists());
+        fs::write(&lower, r#"{"provider":{"turnraft":{}}}"#).unwrap();
+        assert!(c.change(id.clone(), None).is_err());
+        fs::write(&lower, "{}").unwrap();
+        apply(&c, id);
+        assert!(custom.exists());
+        fs::write(&lower, "invalid").unwrap();
+        apply(&c, None);
+        assert!(!custom.exists());
+        assert_eq!(fs::read_to_string(lower).unwrap(), "invalid");
+    }
+
+    #[test]
     fn refuses_malformed_files_and_collisions() {
         let tmp = tempfile::tempdir().unwrap();
         let c = test_config(tmp.path(), "opencode");
@@ -754,6 +855,9 @@ mod tests {
         for original in [
             r#"{"provider":{"turnraft":{"name":"existing"}}}"#,
             "{malformed",
+            r#"{"model":"old","model":"duplicate"}"#,
+            r#"{"provider":true}"#,
+            r#"{"a":1 "b":2}"#,
             "[]",
         ] {
             fs::write(&c.path, original).unwrap();
@@ -934,4 +1038,7 @@ mod tests {
             assert!(!c.path.exists());
         }
     }
+
+    mod external_edits;
+    mod history;
 }

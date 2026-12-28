@@ -60,10 +60,19 @@ impl Trae {
                             continue;
                         }
                         if let Some(media) = message["multiMedia"].as_array() {
-                            chat.skipped.other += media.len();
+                            for item in media {
+                                chat.push_attachment(item, r, message["timestamp"].as_i64());
+                            }
                         }
                         if let Some(text) = message["content"].as_str() {
                             plain(&mut chat, r, text.into(), message["timestamp"].as_i64());
+                        } else if message["content"].is_array() {
+                            crate::adapters::blocks(
+                                &mut chat,
+                                r,
+                                &message["content"],
+                                message["timestamp"].as_i64(),
+                            );
                         } else {
                             chat.skipped.other += 1;
                         }
@@ -86,11 +95,29 @@ impl Trae {
     }
 }
 impl Store for Trae {
+    fn session_directory(&self, home: &Path) -> Option<std::path::PathBuf> {
+        Some(home.to_owned())
+    }
     fn name(&self) -> &'static str {
         "trae"
     }
     fn list(&self, path: &Path) -> Result<Vec<Summary>> {
         Ok(self.scan(path, None)?.into_iter().map(|(s, _)| s).collect())
+    }
+    fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
+        let mut entries = std::collections::HashMap::new();
+        for (summary, chat) in self.scan(path, None)? {
+            entries
+                .entry(summary.key)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(chat));
+        }
+        Ok(Box::new(move |id| {
+            entries
+                .remove(&key(self.name(), id))
+                .flatten()
+                .context("Missing or ambiguous TRAE workspace session")
+        }))
     }
     fn read(&self, path: &Path, id: &str) -> Result<Chat> {
         let mut rows = self.scan(path, Some(id))?;

@@ -1,0 +1,463 @@
+#![cfg(unix)]
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+    process::Command,
+};
+use turnraft::desk::{export, run};
+
+// Run each test body in its own process so even parallel tests only see mock agent homes.
+fn sandbox(name: &str) -> bool {
+    if std::env::var_os("TURNRAFT_TEST_SANDBOX").is_some() {
+        assert_eq!(std::env::current_dir().unwrap(), dirs::home_dir().unwrap());
+        assert!(std::env::current_dir()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("turnraft-qa-"));
+        return true;
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("turnraft-qa-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env_clear()
+        .env("HOME", &dir)
+        .env("TURNRAFT_TEST_SANDBOX", "yes")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    false
+}
+fn put(path: &str, text: &str) {
+    fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+fn commit(mut req: Value) -> Value {
+    let p = run(req.clone()).unwrap();
+    req["version"] = p["version"].clone();
+    run(req).unwrap()
+}
+#[test]
+fn mcp_batch_and_snapshots() {
+    if !sandbox("mcp_batch_and_snapshots") {
+        return;
+    }
+    put(".codex/config.toml","[mcp_servers.docs]\nurl='https://example.org/mcp'\n[mcp_servers.tools]\ncommand='git'\nargs=['status']\n[mcp_servers.tools.env]\nTOP_SECRET='never-render'\n");
+    let file = ".claude.json";
+    let native = r#"{"keep":42,"secret":"never-render"}"#;
+    put(file, native);
+    let batch = json!({"kind":"mcp","op":"copy_set","app":"claude","from":"codex","names":["docs","tools"]});
+    let plan = run(batch.clone()).unwrap();
+    assert!(!plan.to_string().contains("never-render"));
+    assert_eq!(fs::read_to_string(file).unwrap(), native);
+    commit(batch);
+    let loaded = || serde_json::from_str::<Value>(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(loaded()["keep"], 42);
+    assert_eq!(loaded()["mcpServers"]["docs"]["type"], "http");
+    assert!(loaded()["mcpServers"]["tools"]["env"].is_null());
+    let h = run(json!({"kind":"mcp","op":"history","app":"claude"})).unwrap();
+    let restore = json!({"kind":"mcp","op":"restore","app":"claude","id":h[0]["id"]});
+    let mut stale = restore.clone();
+    stale["version"] = run(restore.clone()).unwrap()["version"].clone();
+    let env = json!({"kind":"mcp","op":"env","app":"claude","name":"tools","variable":"SECRET","value":"other-hidden"});
+    assert!(!commit(env).to_string().contains("other-hidden"));
+    assert!(run(stale).is_err());
+    commit(json!({"kind":"mcp","op":"toggle","app":"claude","name":"tools","enable":false}));
+    let catalog = run(json!({"kind":"mcp","op":"get","app":"claude"})).unwrap();
+    let off = catalog["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "tools")
+        .unwrap();
+    assert_eq!(off["enabled"], false);
+    commit(
+        json!({"kind":"mcp","op":"toggle","app":"claude","name":"tools","enable":true,"id":off["id"]}),
+    );
+    assert_eq!(
+        loaded()["mcpServers"]["tools"]["env"]["SECRET"],
+        "other-hidden"
+    );
+    commit(restore);
+    assert_eq!(fs::read_to_string(file).unwrap(), native);
+}
+#[test]
+fn skill_sync_preserves_previous_files() {
+    if !sandbox("skill_sync_preserves_previous_files") {
+        return;
+    }
+    put(".codex/skills/paint/SKILL.md", "New");
+    put(".claude/skills/paint/SKILL.md", "Original");
+    let req = json!({"op":"install","key":{"app":"codex","dir":"paint"},"to":"claude"});
+    let mut stale = req.clone();
+    stale["version"] = run(req.clone()).unwrap()["version"].clone();
+    put(".claude/skills/paint/file", "Changed");
+    assert!(run(stale).is_err());
+    let result = commit(req.clone());
+    let backup = Path::new(result["backup"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(backup.join("file")).unwrap(), "Changed");
+    assert_eq!(
+        fs::read_to_string(backup.join("SKILL.md")).unwrap(),
+        "Original"
+    );
+    assert_eq!(run(req).unwrap()["same"], true);
+    assert!(run(json!({"op":"install","location":std::env::current_dir().unwrap(),"subdir":"../","to":"claude"})).is_err());
+}
+#[test]
+fn mcp_handshake_only() {
+    if !sandbox("mcp_handshake_only") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let mut body = String::new();
+        while !body.contains("initialize") {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            body.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(body.starts_with("POST /mcp ") && !body.contains("tools/call"));
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#;
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap()
+    });
+    commit(json!({"kind":"mcp","op":"add","app":"codex","name":"local","server":{"url":url}}));
+    let v = run(json!({"kind":"mcp","op":"probe","app":"codex","name":"local"})).unwrap();
+    assert_eq!(v["protocol"], "2025-06-18");
+    server.join().unwrap();
+}
+#[test]
+fn indexed_messages_exports_and_project_boundaries() {
+    if !sandbox("indexed_messages_exports_and_project_boundaries") {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap().join("project");
+    fs::create_dir_all(&cwd).unwrap();
+    let src = ".codex/sessions/2026/01/01/rollout-test-87aaa56b-a142-4796-9999-010203040506.jsonl";
+    let ts = chrono::Utc::now().to_rfc3339();
+    let lines = [
+        json!({"type":"session_meta","payload":{"cwd":cwd}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Searchable <script> password=never-render"}]}}),
+        json!({"type":"event_msg","timestamp":ts,"payload":{"type":"task_complete"}}),
+    ];
+    put(
+        src,
+        &lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let hits = run(json!({"op":"search","query":"searchABLE"})).unwrap();
+    assert_eq!(hits["items"][0]["index"], 0);
+    let completed = run(json!({"op":"completed","since":0})).unwrap();
+    assert_eq!(completed["keys"].as_array().unwrap().len(), 1);
+    let p = turnraft::Library::local()
+        .unwrap()
+        .preview(hits["items"][0]["row"]["key"].as_str().unwrap())
+        .unwrap();
+    for fmt in ["json", "md", "html"] {
+        let data = export(&p.chat, fmt, true).unwrap();
+        assert!(!data.contains("never-render"));
+        assert!(data.contains("[REDACTED]"));
+        if fmt == "html" {
+            assert!(!data.contains("<script>"))
+        }
+    }
+    commit(
+        json!({"kind":"rules","app":"claude","project":cwd,"op":"edit","hash":"absent","text":"hi"}),
+    );
+    assert_eq!(fs::read_to_string(cwd.join("CLAUDE.md")).unwrap(), "hi");
+    assert!(run(
+        json!({"kind":"rules","app":"cursor","project":cwd,"op":"get","file":"../other.mdc"})
+    )
+    .is_err());
+    assert!(run(json!({"kind":"rules","app":"claude","project":cwd.parent(),"op":"get"})).is_err());
+}
+
+#[test]
+fn local_handshake_requires_review() {
+    if !sandbox("local_handshake_requires_review") {
+        return;
+    }
+    let home = std::env::current_dir().unwrap();
+    let script = home.join("handshake.sh");
+    put(
+        "handshake.sh",
+        r#"read -r hello
+printf '%s' "$hello" > request
+echo '{"id":1,"jsonrpc":"2.0","result":{"protocolVersion":"2025-06-18"}}'
+"#,
+    );
+    put(".claude.json",&json!({"mcpServers":{"qa":{"command":"/bin/sh","args":[script],"env":{"MY_TEST_VAR":"not-rendered"}}}}).to_string());
+    let test = turnraft::config::vault::test_stdio;
+    fn reject(prompt: &str) -> bool {
+        assert!(prompt.contains("handshake.sh") && !prompt.contains("not-rendered"));
+        false
+    }
+    assert!(test("claude", "qa", None, reject as fn(&str) -> bool).is_err());
+    assert!(!home.join("request").exists());
+    let reply = test("claude", "qa", None, (|_| true) as fn(&str) -> bool).unwrap();
+    assert_eq!(reply["protocol"], "2025-06-18");
+    assert!(fs::read_to_string("request")
+        .unwrap()
+        .contains("initialize"));
+}
+
+fn plugin(action: &str) -> Value {
+    json!({"op":"plugins","action":action,"name":"review-kit","release":"1.0.0","to":"cursor","archived":action=="restore"})
+}
+fn fixture_plugin() -> Value {
+    put(
+        ".codex/skills/lint/SKILL.md",
+        "---\nname: lint\n---\n# Lint",
+    );
+    put(".codex/skills/lint/scripts/check.sh", "echo ok");
+    put(".claude/skills/docs/SKILL.md", "# Docs");
+    let mut req = plugin("pack");
+    req["keys"] = json!([{"app":"codex","dir":"lint"},{"app":"claude","dir":"docs"}]);
+    req
+}
+#[test]
+fn plugin_snapshot_archive_and_export() {
+    if !sandbox("plugin_snapshot_archive_and_export") {
+        return;
+    }
+    let mut req = fixture_plugin();
+    let plan = run(req.clone()).unwrap();
+    let market = Path::new(plan["path"].as_str().unwrap());
+    assert!(!market.exists());
+    let file = ".codex/skills/lint/scripts/check.sh";
+    put(file, "echo changed");
+    let mut stale = req.clone();
+    stale["version"] = plan["version"].clone();
+    assert!(run(stale).is_err());
+    commit(req.clone());
+    assert_eq!(fs::read_to_string(file).unwrap(), "echo changed");
+    put(file, "echo next");
+    let folder = market.join("plugins/review-kit");
+    assert_eq!(
+        fs::read_to_string(folder.join("skills/lint/scripts/check.sh")).unwrap(),
+        "echo changed"
+    );
+    for path in [
+        "plugin.json",
+        ".codex-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+    ] {
+        let v: Value = serde_json::from_reader(fs::File::open(folder.join(path)).unwrap()).unwrap();
+        assert_eq!(v["name"], "review-kit");
+        assert_eq!(v["version"], "1.0.0");
+    }
+    fs::write(folder.join("local-only"), "private").unwrap();
+    let out = Path::new("demo.zip");
+    let export = || turnraft::skills::plugins::export("review-kit", "1.0.0", false, out);
+    export().unwrap();
+    assert!(export().is_err());
+    let archive = zip::ZipArchive::new(fs::File::open(out).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().collect();
+    for file in [
+        ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
+        "plugins/review-kit/skills/lint/scripts/check.sh",
+        "plugins/review-kit/skills/docs/SKILL.md",
+    ] {
+        assert!(names.contains(&format!("review-kit-1.0.0/{file}").as_str()));
+    }
+    assert!(!names
+        .iter()
+        .any(|s| s.ends_with("receipt.json") || s.ends_with("local-only")));
+    commit(plugin("archive"));
+    assert!(!market.exists());
+    assert!(run(req.clone()).is_err());
+    commit(plugin("restore"));
+    req["release"] = json!("2.0.0");
+    commit(req);
+    let data = run(plugin("list")).unwrap();
+    assert_eq!(data["items"][0]["release"], "2.0.0");
+    assert_eq!(data["items"][1]["release"], "1.0.0");
+    fs::write(folder.join("skills/docs/SKILL.md"), "changed").unwrap();
+    assert!(run(plugin("install")).is_err());
+}
+
+#[test]
+fn plugin_group_preserves_edits_and_disabled_members() {
+    if !sandbox("plugin_group_preserves_edits_and_disabled_members") {
+        return;
+    }
+    commit(fixture_plugin());
+    let doc = ".cursor/skills/docs/SKILL.md";
+    let lint = ".cursor/skills/lint/SKILL.md";
+    put(doc, "User edits");
+    assert_eq!(run(plugin("status")).unwrap()["conflicts"], json!(["docs"]));
+    assert!(run(plugin("install")).is_err());
+    assert!(!Path::new(lint).exists());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "User edits");
+    put(doc, "# Docs");
+    fs::create_dir_all(".cursor/skills.turnraft-disabled").unwrap();
+    fs::rename(
+        ".cursor/skills/docs",
+        ".cursor/skills.turnraft-disabled/docs",
+    )
+    .unwrap();
+    let applied = commit(plugin("install"));
+    assert_eq!(applied["unchanged"], json!(["docs"]));
+    assert_eq!(applied["changes"].as_array().unwrap().len(), 1);
+    assert!(!Path::new(doc).exists());
+    assert!(Path::new(lint).exists());
+    commit(plugin("enable"));
+    assert_eq!(
+        run(plugin("status")).unwrap()["active"],
+        json!(["lint", "docs"])
+    );
+    commit(plugin("disable"));
+    assert!(!Path::new(doc).exists() && !Path::new(lint).exists());
+    commit(plugin("enable"));
+    put(doc, "User edits");
+    assert!(run(plugin("disable")).is_err());
+    assert!(Path::new(lint).exists());
+}
+#[test]
+fn plugin_rejects_unsafe_paths_links_and_duplicate_members() {
+    if !sandbox("plugin_rejects_unsafe_paths_links_and_duplicate_members") {
+        return;
+    }
+    let req = fixture_plugin();
+    for (key, value) in [
+        ("name", "../bad"),
+        ("release", "../bad"),
+        ("name", "bad package"),
+    ] {
+        let mut bad = req.clone();
+        bad[key] = json!(value);
+        assert!(run(bad).is_err());
+    }
+    let mut bad = req.clone();
+    bad["keys"][1] = bad["keys"][0].clone();
+    assert!(run(bad).is_err());
+    std::os::unix::fs::symlink("SKILL.md", ".claude/skills/docs/link").unwrap();
+    assert!(run(req).is_err());
+}
+
+#[test]
+fn gameplay_workspace_is_separate_and_round_trips() {
+    if !sandbox("gameplay_workspace_is_separate_and_round_trips") {
+        return;
+    }
+    use turnraft::pets::{gameplay, gameplay_studio};
+    let original: Value = serde_json::from_slice(gameplay::EXAMPLE).unwrap();
+    let dir = gameplay_studio("新增夜间投递", Some(&original)).unwrap();
+    assert!(dir.join("turnraft-pet/GAMEPLAY.md").is_file());
+    let req = fs::read_to_string(dir.join("REQUEST.md")).unwrap();
+    assert!(req.contains("新增夜间投递") && req.contains("base-gameplay.json"));
+    let id = format!("studio:{}", dir.file_name().unwrap().to_str().unwrap());
+    assert!(gameplay::output(&id).is_err());
+    fs::create_dir(dir.join("output")).unwrap();
+    let file = dir.join("output/gameplay.json");
+    let mut updated: Value =
+        serde_json::from_slice(&fs::read(dir.join("base-gameplay.json")).unwrap()).unwrap();
+    updated["version"] = json!(2);
+    fs::write(&file, serde_json::to_vec(&updated).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(gameplay::output(&id).unwrap()).unwrap(),
+        updated
+    );
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(dir.join("base-gameplay.json"), &file).unwrap();
+    assert!(gameplay::output(&id).is_err());
+}
+
+#[test]
+fn team_poll_skips_unchanged_work_but_detects_a_lost_worker() {
+    if !sandbox("team_poll_skips_unchanged_work_but_detects_a_lost_worker") {
+        return;
+    }
+    let id = "9fade6f3-4608-4293-9f8c-6fb854eaf718";
+    let record = json!({
+        "id":id,"team":{"id":id,"name":"Pair","workspace":std::env::current_dir().unwrap(),"lead":"codex","members":["claude"],"writers":[]},
+        "task":"Review","created":123,"state":"working","current":"claude",
+        "assignments":[],"results":[],"summary":"","error":"",
+        "chat":{"events":[{"type":"user","text":"Review"}],"auto":false}
+    });
+    put(&format!(".turnraft/teams/{id}.run"), &record.to_string());
+    let guard = fs::File::create(format!(".turnraft/teams/{id}.active")).unwrap();
+    guard.try_lock().unwrap();
+    let mut req = json!({"op":"teams","action":"show","id":id});
+    let full = run(req.clone()).unwrap();
+    assert_eq!(full["state"], "working");
+    req["version"] = full["version"].clone();
+    assert!(run(req.clone()).unwrap().is_null());
+    drop(guard);
+    let stopped = run(req).unwrap();
+    assert_eq!(stopped["version"], full["version"]);
+    assert_eq!(stopped["state"], "interrupted");
+    assert!(stopped.get("reassignable_call").is_none());
+}
+
+#[test]
+fn backup_cleanup_keeps_paused_servers_and_manual_snapshots() {
+    if !sandbox("backup_cleanup_keeps_paused_servers_and_manual_snapshots") {
+        return;
+    }
+    let native = r#"{"mcpServers":{"docs":{"command":"git","env":{"SECRET":"never-render"}}}}"#;
+    put(".claude.json", native);
+    let request = |op: &str| json!({"app":"claude","kind":"mcp","op":op});
+    run(request("snapshot")).unwrap();
+    commit(json!({"kind":"mcp","op":"toggle","app":"claude","name":"docs","enable":false}));
+    let off = run(request("get")).unwrap()["items"][0]["id"].clone();
+    assert!(off.is_string());
+    for _ in 0..8 {
+        let manual = run(request("snapshot")).unwrap()["id"].clone();
+        let folder = fs::read_dir(".turnraft/files/snapshots")
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let path = folder.join(manual.as_str().unwrap());
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["reason"] = json!("restore");
+        value["time"] = json!(1);
+        fs::write(&path, value.to_string()).unwrap();
+    }
+    let catalog = run(request("backups")).unwrap();
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 10);
+    assert!(!catalog.to_string().contains("never-render"));
+    let mut clean = request("clean_backups");
+    clean["policy"] = json!("older-30");
+    let plan = run(clean.clone()).unwrap();
+    assert_eq!(plan["items"].as_array().unwrap().len(), 3);
+    assert!(!plan.to_string().contains("never-render"));
+    let before = fs::read(".claude.json").unwrap();
+    assert_eq!(run(request("backups")).unwrap(), catalog);
+    let result = commit(clean);
+    assert_eq!(result["removed"], 3);
+    assert_eq!(result["freed"], plan["bytes"]);
+    assert_eq!(fs::read(".claude.json").unwrap(), before);
+    assert_eq!(
+        run(request("backups")).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    commit(json!({"kind":"mcp","op":"toggle","app":"claude","name":"docs","enable":true,"id":off}));
+    assert!(fs::read_to_string(".claude.json")
+        .unwrap()
+        .contains("never-render"));
+}

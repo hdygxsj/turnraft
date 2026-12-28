@@ -1,0 +1,29 @@
+{
+  "schema": "turnraft/gameplay/v1",
+  "id": "star-post",
+  "version": 1,
+  "name": "星空邮局",
+  "actions": [
+    {
+      "id": "sky", "kind": "study", "name": "读星图",
+      "seconds": 30, "energy": 10, "xp": 4, "prop": "book",
+      "start": "先找找北极星。", "finish": "记住这条星路啦！"
+    },
+    {
+      "id": "mail", "kind": "job", "name": "投递星光信",
+      "requires": "sky", "count": 1,
+      "seconds": 90, "energy": 18, "xp": 6, "prop": "plane",
+      "finish": "信送到了，收到一枚邮戳。", "souvenir": "月牙邮戳"
+    },
+    {
+      "id": "comet", "kind": "trip", "name": "追逐彗星",
+      "requires": "mail", "count": 2,
+      "seconds": 60, "energy": 12, "xp": 5, "mood": 15, "prop": "stars",
+      "souvenir": "彗星尾羽"
+    },
+    {
+      "id": "tent", "kind": "rest", "name": "星河露营",
+      "seconds": 60, "energy": -35, "xp": 0, "mood": 5, "prop": "nap"
+    }
+  ]
+}

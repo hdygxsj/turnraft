@@ -1,0 +1,43 @@
+{
+  "displayName": "小团雀",
+  "spritesheetPath": "spritesheet.png",
+  "columns": 6,
+  "rows": 7,
+  "states": {
+    "idle": {
+      "row": 0,
+      "frames": 6,
+      "fps": 3
+    },
+    "work": {
+      "row": 1,
+      "frames": 6,
+      "fps": 7
+    },
+    "success": {
+      "row": 2,
+      "frames": 6,
+      "fps": 7
+    },
+    "error": {
+      "row": 3,
+      "frames": 6,
+      "fps": 7
+    },
+    "reply": {
+      "row": 4,
+      "frames": 6,
+      "fps": 7
+    },
+    "pet": {
+      "row": 5,
+      "frames": 6,
+      "fps": 7
+    },
+    "hang": {
+      "row": 6,
+      "frames": 6,
+      "fps": 3
+    }
+  }
+}

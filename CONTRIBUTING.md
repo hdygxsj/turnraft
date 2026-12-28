@@ -1,13 +1,116 @@
 # 贡献指南
 
+## 准备开发环境
+
+在 macOS 上安装 Xcode 命令行工具、Rust stable、Node.js 22 和 Python 3.11 或更高版本。先在仓库根目录运行下列检查。测试使用合成数据，不需要登录任何模型服务。
+
+```sh
+rustup component add rustfmt clippy
+python3 scripts/check_source.py
+python3 -m unittest discover -s tests -p 'test_*.py'
+node --test tests/*.test.cjs
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked --features turnraft-desktop/custom-protocol
+```
+
+桌面开发用 `cargo run --locked -p turnraft-desktop`。前端文件位于 `ui/`。UI 改动请检查浅色与深色、中英文、键盘操作及 820 × 540 最小窗口。下拉菜单沿用 `ui/picker.js`。
+
+## 源码打包
+
+在 Git 仓库根目录用 Python 3.11 或更高版本运行。默认打包当前提交。若要在提交前验证已暂存的文件，先检查 `git diff --cached`，再用 `python3 scripts/package_source.py --index`。两种模式都只读取选定 Git 树的文件内容，输出在 `target/dist/`。同版本的源码包会被替换。
+
+```sh
+python3 scripts/package_source.py
+(cd target/dist && shasum -a 256 -c Turnraft-*-source.zip.sha256)
+```
+
+脚本检查归档中的文件名、内容、执行权限和文档链接。固定 ZIP 元数据后，同一个 Git 树可生成相同的源码包。未跟踪的文件不会打包。符号链接、子模块、Git LFS 指针和常见的私有数据文件会使打包失败。仍需人工核对已纳入版本控制的代码、图片和示例，避免泄露真实数据。
+
+手动运行 GitHub Actions 的 Package 工作流会先生成源码包，再由 macOS 与 Linux 任务各自校验并解压同一份源码完成构建。三个任务均只上传工作流产物。校验文件可以检查下载是否完整，请从可信来源取得校验值。
+
+## 升级检查
+
+```sh
+cargo test --locked -p turnraft --test upgrade
+```
+
+`tests/fixtures/turnraft-0.6.json` 来自公开提交 `ec7c78e`。使用临时主目录和虚构密钥，通过 0.6.0 的 `Config::save` 和 `Config::change` 切换四个客户端，用 `migrate` 把一条 Codex 会话复制给 Claude Code。配置路径改为相对路径，工作区用 `{PROJECT}` 代替。测试检查原配置逐字节恢复、旧版 OpenCode 的独立字段恢复、旧命令参数和会话回读。请保留旧样本，避免用当前写入逻辑覆盖历史格式。
+
+## Linux 命令行
+
+使用 Rust stable、C 编译工具链、Bash、GNU tar 和 coreutils。在仓库根目录运行以下命令。CI 在 Ubuntu 上检查命令行，测试数据来自临时目录。桌面版和实际客户端的验证仍在 macOS 上进行。
+
+```sh
+cargo test --locked -p turnraft
+cargo clippy --locked -p turnraft --all-targets -- -D warnings
+bash scripts/package_linux.sh
+(cd target/dist && sha256sum -c Turnraft-*.tar.gz.sha256)
+```
+
+脚本为当前 Linux 架构构建 CLI，打包后用空主目录运行诊断，检查版本和 SHA-256。默认输出目录为 `target/dist/`。自定义构建目录可设置 `CARGO_TARGET_DIR`。请在与目标系统兼容的 glibc 环境构建。
+
+## macOS 打包
+
+```sh
+cargo install tauri-cli --version '=2.10.1' --locked
+python3 scripts/package_macos.py
+(cd target/dist && shasum -a 256 -c Turnraft-*.zip.sha256)
+```
+
+脚本按当前架构生成 ZIP 和校验文件，解压后核对签名、应用版本、CLI 版本、文档链接和空主目录诊断。若二进制仍包含构建用户的主目录路径，打包会失败。默认输出目录为 `target/dist/`，同版本同架构的构建会替换之前的产物。临时签名仅供本地验证。手动触发 GitHub Actions 的 Package 工作流可下载构建产物，不会发布 Release。
+
+## 原生客户端验证
+
+安装 OpenCode 后可运行 `python3 scripts/check_opencode.py target/release/turnraft`。脚本使用临时目录与本机测试端点，让 OpenCode 的 read 工具读取样例图片，删除样例文件后完成 OpenCode → Codex → OpenCode 复制并续聊。另一个样例验证并行调用导出、工具结果与图文顺序恢复。已在 OpenCode 1.3.3 上验证。
+
+可选的原生客户端检查需要 macOS、Python 3 和两个已安装的 CLI。在构建后运行 `python3 scripts/check_clients.py target/release/turnraft`。脚本创建临时配置目录，用两轮虚构对话和两次并行工具调用检查 Codex 的读取与恢复，再让 Codex 和 Claude Code 将续聊请求发给本机测试端点。结果按调用的逆序返回，脚本核对调用 ID、结果顺序、内嵌 PNG 原始内容及前后文字。还会核对 Codex 打开与恢复后，原有复制记录是否仍然生效。端点在收到历史后主动返回错误，不生成模型回复。
+
+在 Apple Silicon 上，Codex CLI 0.177.4 和 Claude Code 2.1.86 已通过上述恢复检查。另用隔离示例验证了 Qoder CLI 1.0.18 的会话列表、Qoder SDK 1.0.63 的消息读取和 OpenCode 1.3.3 的原生导出。New Qoder 已在使用本机表结构的空库中验证写入、回读和完整性，尚未在该版本桌面端验证续聊。所有验证均使用合成会话。
+
+要验证协作对话中成员耗时较长时的续聊，运行 `python3 scripts/check_codex_chat.py target/release/turnraft --slow-member`。本机模型将成员答复延迟 31 秒。脚本会检查主 Agent 能否在原线程总结一次、成员 ID 是否已进入项目列表、独立续聊是否隔离，以及中途取消后能否读到中断状态。
+
+另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，独立 Codex 成员使用新的默认服务。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。
+
+## 长会话与性能检查
+
+运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。
+
+`check_clients.py` 会在另一个 Codex app-server 保持打开时复制会话，再核对同一 ID 能否在项目和账号筛选下列出、原文件字节是否保持不变。单独运行 `NATIVE_CODEX_LIST=1 node scripts/check_codex_list.cjs target/release/turnraft` 可在隔离目录中使用已安装的 Codex CLI 测试复制结果和右键入口。默认模式使用模拟客户端，还会检查归档、账号与供应商筛选、冲突及不支持过滤的响应。
+
+`python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。
+
+已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用本地回环模型，验证两个 Claude 实例的指派、文件读取、原生续聊、记录校验和主对话隔离。还会模拟 API 失败、重派后取消和中止追问，检查两个原始 ID、历史隔离与中止标记。界面测试中的 macOS 终端调用由桩函数接收。
+
+界面测试使用 Chrome 和锁定版本的 Playwright Core。协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。
+
+```sh
+npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+node scripts/check_reader.cjs target/release/turnraft
+node scripts/check_images.cjs target/release/turnraft  # 逐图选择、恢复、切换目标及写入回读
+node scripts/check_teams.cjs target/release/turnraft
+node scripts/check_team_destination.cjs target/release/turnraft
+node scripts/check_claude_member.cjs target/release/turnraft
+node scripts/check_single.cjs target/release/turnraft
+node scripts/check_privacy.cjs target/release/turnraft
+node scripts/check_export.cjs target/release/turnraft
+node scripts/check_codex_list.cjs target/release/turnraft
+node scripts/check_batch.cjs target/release/turnraft
+node scripts/check_profiles.cjs target/release/turnraft
+node scripts/check_provider_impact.cjs target/release/turnraft
+```
+
+安装 Codex CLI 后可运行 `python3 scripts/check_provider_history.py target/release/turnraft`。脚本在临时主目录创建两个回环配置，核对默认列表、切换和快照预览、恢复结果及文件字节。它会显式续聊一次，检查新地址收到的两轮测试消息，随后由本地服务拒绝生成。
+
 ## 添加会话格式
 
-迁移路径由来源读取器、通用会话和目标写入器组成。每个适配器只处理自己的格式。JSONL 实现位于 `src/adapters/`。数据库与工作区存储实现在 `src/stores/`。
+复制流程由来源读取器、通用会话和目标写入器组成。每个适配器只处理自己的格式。JSONL 实现位于 `src/adapters/`。数据库与工作区存储实现在 `src/stores/`。
 
 1. JSONL 格式实现 `Adapter` 和 `Reader`。结构化存储实现 `Store`，支持可靠写入时再实现 `Writer`。限定允许扫描的目录和文件，拒绝无法可靠判定的分支。
-2. 用 `Reader::accept` 读取记录，在 `finish` 生成 `Chat`。保留项目、角色、可见文字和顺序。为跳过的记录分类计数，禁止将整个原始 JSON 作为助手或用户消息。
+2. 用 `Reader::accept` 读取记录，在 `finish` 生成 `Chat`。保留项目、角色和顺序。用 `Message.detail` 区分普通文字、调用、结果、推理摘要和附件。不要解析加密内容或读取附件路径指向的文件。为跳过的记录分类计数，禁止将整个原始 JSON 作为助手或用户消息。
 3. 实现目标路径、`encode` 和恢复命令。写入器只接收公共会话及目标所需的参数。不要在读取器或写入器中判断另一端的产品名。
-4. 在 `ADAPTERS` 或 `STORES` 注册并配置本地根目录，在桌面端添加显示名和图标。界面从预览结果中的 `targets` 生成操作按钮。
+4. 在 `ADAPTERS` 或 `STORES` 注册并配置本地根目录，在桌面端添加显示名和图标。通过 `Format` 声明目标支持的工具记录结构和图片能力，预览与写入都走 `src/history.rs` 的同一套配对规则。界面从预览结果中的 `targets` 生成操作按钮。
 5. 用临时目录和合成数据补充往返测试，覆盖重复事件、工具输出、源文件变化、空消息和损坏数据。检查目标客户端能恢复顺序正确的对话，记录客户端版本和仍有限制的场景。
 
 ## 更新模型单价
@@ -16,4 +119,4 @@
 
 ## 提交前检查
 
-运行 README 中的格式检查、测试和 Clippy。涉及新存储格式时，在隔离目录中验证目标客户端。请勿提交真实会话、个人目录、访问凭据或包含这些信息的截图。报告问题时请提供最小化的虚构样例。
+运行本页列出的源码检查、测试和 Clippy。涉及新存储格式时，在隔离目录中验证目标客户端。请勿提交真实会话、个人目录、访问凭据或包含这些信息的截图。报告问题时请提供最小化的虚构样例。

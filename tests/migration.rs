@@ -205,17 +205,22 @@ fn event_only_fallback_and_rollback_guard() {
 fn cli_dry_run_is_read_only() {
     let s = Store::new();
     let (key, _) = s.sample();
-    let out = Command::new(env!("CARGO_BIN_EXE_turnraft"))
-        .args(["migrate", &key, "--to", "claude", "--dry-run", "--json"])
-        .env("CODEX_HOME", &s.codex)
-        .env("CLAUDE_CONFIG_DIR", &s.claude)
-        .env("HOME", s.root.path())
-        .env("XDG_DATA_HOME", s.root.path())
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let p: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(p["chat"]["messages"].as_array().unwrap().len(), 4);
+    for command in ["copy", "migrate"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .args([command, &key, "--to", "claude", "--dry-run", "--json"])
+            .env("CODEX_HOME", &s.codex)
+            .env("CLAUDE_CONFIG_DIR", &s.claude)
+            .env("HOME", s.root.path())
+            .env("XDG_DATA_HOME", s.root.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let p: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(p["count"], 4);
+        assert!(p.get("chat").is_none());
+        assert!(!s.root.path().join(".turnraft").exists());
+    }
     assert!(!s.claude.join("projects").exists());
 }
 
@@ -313,7 +318,11 @@ fn project_cli_preview_and_write_create_separate_conversations() {
             .env("HOME", s.root.path())
             .env("CODEX_HOME", &s.codex)
             .env("CLAUDE_CONFIG_DIR", &s.claude)
-            .arg("migrate-project")
+            .arg(if dry_run {
+                "migrate-project"
+            } else {
+                "copy-project"
+            })
             .arg(s.root.path())
             .args(["--to", "claude", "--json"]);
         if dry_run {
@@ -332,5 +341,1403 @@ fn project_cli_preview_and_write_create_separate_conversations() {
     assert_eq!(s.lib.list().sessions.len(), 4);
     let after = run(true);
     assert_eq!(after["skipped"].as_array().unwrap().len(), 2);
-    assert_eq!(after["ready"], 2);
+    assert_eq!(after["ready"], 0);
+    assert_eq!(after["previous"].as_object().unwrap().len(), 2);
+    assert_eq!(run(false)["results"], json!([]));
+    assert_eq!(s.lib.list().sessions.len(), 4);
+}
+
+#[test]
+fn parallel_tools_summaries_and_images_survive_a_cross_agent_round_trip() {
+    let s = Store::new();
+    let response = |p: Value| json!({"type":"response_item","payload":p});
+    let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let (key,source)=s.add("codex",vec![
+        s.meta(), item("user","run"),
+        response(json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:image/png;base64,{png}")}]})),
+        response(json!({"type":"reasoning","summary":[{"type":"summary_text","text":"Inspecting tests"}],"encrypted_content":"SECRET-CIPHERTEXT","content":[{"type":"reasoning_text","text":"RAW-PRIVATE"}]})),
+        response(json!({"type":"function_call","call_id":"a","name":"Read","arguments":"{\"path\":\"src/lib.rs\"}"})),
+        response(json!({"type":"custom_tool_call","call_id":"b","name":"apply_patch","input":"some patch"})),
+        response(json!({"type":"custom_tool_call_output","call_id":"b","output":"patched"})),
+        response(json!({"type":"function_call_output","call_id":"a","output":[{"type":"input_text","text":"first"},{"type":"input_text","text":"second"}]})),
+        item("assistant","done"),
+    ]);
+    let old = fs::read(&source).unwrap();
+    let plan = s.lib.preview(&key).unwrap();
+    let report = &plan.preservation["claude"];
+    assert_eq!(
+        (
+            report.native_pairs,
+            report.tool_text,
+            report.summaries,
+            report.images
+        ),
+        (2, 0, 1, 1)
+    );
+    assert_eq!(plan.chat.text_count(), 2);
+    assert_eq!(plan.chat.skipped.tools, 0);
+    let preview_json = serde_json::to_string(&plan).unwrap();
+    for private in [png, "SECRET-CIPHERTEXT", "RAW-PRIVATE"] {
+        assert!(!preview_json.contains(private));
+    }
+    let c = s.lib.migrate(&key, "claude", &plan.version).unwrap();
+    let files = fs::read_to_string(&c.path).unwrap();
+    let records: Vec<Value> = files
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(
+        files.contains(png)
+            && files.contains("Inspecting tests")
+            && !files.contains("SECRET-CIPHERTEXT")
+            && !files.contains("RAW-PRIVATE")
+    );
+    let tools = &records[3]["message"]["content"];
+    assert_eq!(tools[0]["name"], "Read");
+    assert_eq!(tools[1]["input"]["input"], "some patch");
+    assert_eq!(records[4]["message"]["content"][0]["tool_use_id"], "b");
+    assert_eq!(
+        records[4]["message"]["content"][1]["content"],
+        "first\nsecond"
+    );
+    let back = s.lib.preview(&format!("claude:{}", c.id)).unwrap();
+    let c = s.lib.migrate(&back.key, "codex", &back.version).unwrap();
+    let output = fs::read_to_string(c.path).unwrap();
+    assert_eq!(output.matches("\"type\":\"function_call\"").count(), 2);
+    assert_eq!(
+        output.matches("\"type\":\"function_call_output\"").count(),
+        2
+    );
+    assert!(output.contains(png));
+    assert_eq!(fs::read(source).unwrap(), old);
+}
+
+#[test]
+fn dangling_duplicate_and_cross_turn_tools_are_history_never_live_calls() {
+    let s = Store::new();
+    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"Read","arguments":"{}"}});
+    let result = |id: &str| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":"kept output"}});
+    let (key,_)=s.add("codex",vec![
+        s.meta(),item("user","first"),call("one"),item("user","second"),result("one"),
+        call("two"),call("two"),result("two"),call("pending"),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":"no link"}}),
+        item("assistant","last"),
+    ]);
+    let p = s.lib.preview(&key).unwrap();
+    assert_eq!(p.preservation["claude"].tool_text, 7);
+    assert_eq!(p.preservation["claude"].native_pairs, 0);
+    let plan = s
+        .lib
+        .preview_project(s.root.path(), std::slice::from_ref(&key))
+        .unwrap();
+    assert_eq!(plan[0].preservation, p.preservation);
+    let receipt = s.lib.migrate(&key, "claude", &p.version).unwrap();
+    let text = fs::read_to_string(receipt.path).unwrap();
+    assert_eq!(text.matches("Turnraft history").count(), 7);
+    assert!(text.contains("kept output") && text.contains("no link"));
+    assert!(!text.contains("tool_use") && !text.contains("tool_result"));
+}
+
+#[test]
+fn selected_claude_branch_preserves_mixed_blocks_and_errors() {
+    let s = Store::new();
+    let (key,_)=s.add("claude",vec![
+        json!({"uuid":"a","cwd":s.root.path(),"type":"user","message":{"content":"test"}}),
+        json!({"uuid":"b","parentUuid":"a","type":"assistant","message":{"content":[{"type":"tool_use","id":"dead","name":"Other","input":{"key":"discarded"}}]}}),
+        json!({"uuid":"c","parentUuid":"a","type":"assistant","message":{"content":[{"type":"text","text":"before"},{"type":"thinking","thinking":"PRIVATE"},{"type":"tool_use","id":"x","name":"Read","input":{"file_path":"foo"}}]}}),
+        json!({"uuid":"d","parentUuid":"c","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x","is_error":true,"content":"missing file"},{"type":"text","text":"retry"}]}}),
+    ]);
+    let p = s.lib.preview(&key).unwrap();
+    assert_eq!(p.preservation["codex"].native_pairs, 1);
+    assert_eq!(p.chat.skipped.reasoning, 1);
+    let receipt = s.lib.migrate(&key, "codex", &p.version).unwrap();
+    let text = fs::read_to_string(receipt.path).unwrap();
+    assert!(
+        text.contains("[Tool error]") && !text.contains("discarded") && !text.contains("PRIVATE")
+    );
+    let indexes =
+        ["before", "function_call", "missing file", "retry"].map(|s| text.find(s).unwrap());
+    assert!(indexes.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn event_only_text_keeps_record_order_and_an_unlinked_output_cannot_break_a_pair() {
+    let s = Store::new();
+    let (key,_)=s.add("codex",vec![
+        s.meta(),event("user_message","question"),
+        json!({"type":"response_item","payload":{"type":"function_call","namespace":"fs","name":"read","arguments":"{}","call_id":"call_1"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"answer"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":"orphan"}}),
+        event("agent_message","final"),
+    ]);
+    let p = s.lib.preview(&key).unwrap();
+    assert_eq!(p.preservation["claude"].native_pairs, 1);
+    assert_eq!(p.preservation["claude"].tool_text, 1);
+    let r = s.lib.migrate(&key, "claude", &p.version).unwrap();
+    let text = fs::read_to_string(r.path).unwrap();
+    let positions =
+        ["question", "fs__read", "answer", "orphan", "final"].map(|s| text.find(s).unwrap());
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn scoped_search_matches_literal_text_and_preserves_unicode_offsets() {
+    let store = Store::new();
+    let text = format!("{} 🌱 列表 [a.*B] {}", "İ".repeat(250), "x".repeat(300));
+    let (key, _) = store.add("codex", vec![store.meta(), item("user", &text)]);
+    store.add(
+        "codex",
+        vec![
+            json!({"type":"session_meta","payload":{"cwd":store.codex}}),
+            item("user", "[A.*B]"),
+        ],
+    );
+    store.add("claude",vec![json!({"type":"user","uuid":"a","cwd":store.root.path(),"message":{"content":"[a.*b]"}})]);
+    let search = |agent, project| store.lib.search("[A.*B]", agent, project).unwrap();
+    let all = search(None, None);
+    assert_eq!(all["items"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        search(Some("codex"), None)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let scoped = search(Some("codex"), Some(store.root.path()));
+    assert_eq!(scoped["items"].as_array().unwrap().len(), 1);
+    let hit = &scoped["items"][0];
+    assert_eq!(hit["row"]["key"], key);
+    assert_eq!(hit["matched"], "[a.*B]");
+    assert!(hit["snippet"].as_str().unwrap().contains("🌱 列表 [a.*B]"));
+    assert!(store
+        .lib
+        .search("text", Some("not-an-agent"), None)
+        .is_err());
+    assert!(store
+        .lib
+        .search("text", None, Some(std::path::Path::new("relative")))
+        .is_err());
+}
+
+#[test]
+fn duplicated_id_does_not_mix_titles_and_messages_or_write_a_copy() {
+    let store = Store::new();
+    let (key, path) = store.sample();
+    let version = store.lib.preview(&key).unwrap().version;
+    let duplicate = path.with_file_name(format!("rollout-other-{}.jsonl", &key[6..]));
+    fs::write(
+        &duplicate,
+        format!("{}\n{}", store.meta(), item("user", "different transcript")),
+    )
+    .unwrap();
+    let list = store.lib.list();
+    assert!(list.sessions.is_empty());
+    assert_eq!(list.unreadable, 2);
+    for query in [Some("different"), None] {
+        let result = store.lib.explore(query).unwrap();
+        assert_eq!(result["unreadable"], 2);
+        assert_eq!(result["items"], json!([]));
+    }
+    let plan = store
+        .lib
+        .preview_project(store.root.path(), std::slice::from_ref(&key))
+        .unwrap();
+    assert!(plan[0].issue.as_deref().unwrap().contains("Duplicate"));
+    let result = store
+        .lib
+        .migrate_project(
+            store.root.path(),
+            "claude",
+            &[turnraft::Selection { key, version }],
+        )
+        .unwrap();
+    assert!(result[0].receipt.is_none());
+    assert!(!store.claude.join("projects").exists());
+}
+
+#[test]
+fn search_caps_matching_messages_after_filtering_and_keeps_tool_metadata() {
+    let s = Store::new();
+    let mut messages = vec![s.meta(), item("user", "start")];
+    messages.extend((0..501).map(|_| item("assistant", "example")));
+    s.add("codex", messages);
+    let all = s.lib.search("example", None, None).unwrap();
+    assert_eq!(all["items"].as_array().unwrap().len(), 500);
+    assert_eq!(all["truncated"], true);
+    s.add("codex",vec![
+        json!({"type":"session_meta","payload":{"cwd":s.codex}}),
+        item("user","start"),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"ExampleTool","call_id":"tool-id","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"tool-id","output":"example"}})
+    ]);
+    let matches = s
+        .lib
+        .search("example", Some("codex"), Some(&s.codex))
+        .unwrap();
+    assert_eq!(matches["truncated"], false);
+    assert_eq!(matches["items"].as_array().unwrap().len(), 2);
+    assert_eq!(matches["items"][0]["kind"], "call");
+    assert_eq!(matches["items"][0]["matched"], "Example");
+    assert_eq!(matches["items"][1]["kind"], "result");
+}
+
+#[test]
+fn cli_copy_explains_omissions_without_debug_output() {
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .env("HOME", s.root.path())
+            .env("CODEX_HOME", &s.codex)
+            .env("CLAUDE_CONFIG_DIR", &s.claude)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        assert!(out.stderr.is_empty());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for text in [
+        run(&["preview", &key]),
+        run(&["copy", &key, "--to", "claude", "--dry-run"]),
+        run(&[
+            "copy-project",
+            s.root.path().to_str().unwrap(),
+            "--to",
+            "claude",
+            "--dry-run",
+        ]),
+    ] {
+        assert!(
+            text.contains("Skipped: 1 tool record, 1 reasoning record, 2 other records"),
+            "{text}"
+        );
+        assert!(!text.contains("Skipped {") && !text.contains("0 native"));
+    }
+    let (plain, _) = s.add(
+        "codex",
+        vec![s.meta(), item("user", "a"), item("assistant", "b")],
+    );
+    assert_eq!(
+        run(&["copy", &plain, "--to", "claude", "--dry-run"]).trim(),
+        "Dry run: 2 messages to claude. No copy created."
+    );
+    assert!(!s.claude.join("projects").exists());
+}
+
+fn batch_command(s: &Store) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+    c.env_clear()
+        .env("HOME", s.root.path())
+        .env("CODEX_HOME", &s.codex)
+        .env("CLAUDE_CONFIG_DIR", &s.claude)
+        .arg("copy-project")
+        .arg(s.root.path())
+        .args(["--from", "codex", "--to", "claude", "--json"]);
+    c
+}
+fn batch_result(c: &mut Command) -> Value {
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[test]
+fn retries_survive_restarts_and_preserve_independent_continuations() {
+    use std::io::Write;
+    let s = Store::new();
+    let (key, src) = s.sample();
+    let dry = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(dry["ready"], 1);
+    assert!(!s.root.path().join(".turnraft").exists());
+    let first = batch_result(&mut batch_command(&s));
+    let dest = PathBuf::from(first["results"][0]["receipt"]["path"].as_str().unwrap());
+    let id = first["results"][0]["receipt"]["id"].as_str().unwrap();
+    let raw = fs::read_to_string(&dest).unwrap();
+    let parent: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    let extra = json!({"type":"user","uuid":Uuid::new_v4(),"parentUuid":parent["uuid"],"cwd":s.root.path(),"sessionId":id,"message":{"role":"user","content":"continued only in target"}});
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&dest).unwrap(),
+        "{extra}"
+    )
+    .unwrap();
+    let continued = fs::read(&dest).unwrap();
+    assert_eq!(
+        s.lib
+            .preview(&format!("claude:{id}"))
+            .unwrap()
+            .chat
+            .messages
+            .last()
+            .unwrap()
+            .text,
+        "continued only in target"
+    );
+    let repeated = batch_result(&mut batch_command(&s));
+    assert_eq!(repeated["previous"][&key], id);
+    assert_eq!(repeated["results"], json!([]));
+    let another = s.root.path().join("other-claude");
+    fs::create_dir(&another).unwrap();
+    assert_eq!(
+        batch_result(
+            batch_command(&s)
+                .env("CLAUDE_CONFIG_DIR", &another)
+                .arg("--dry-run")
+        )["ready"],
+        1
+    );
+    let forced = batch_result(batch_command(&s).arg("--copy-again"));
+    let second = &forced["results"][0]["receipt"]["id"];
+    assert!(second.is_string() && second != id);
+    assert_eq!(
+        batch_result(batch_command(&s).arg("--dry-run"))["previous"][&key],
+        *second
+    );
+    let before = fs::read(&src).unwrap();
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&src).unwrap(),
+        "\n{}",
+        item("user", "new source turn")
+    )
+    .unwrap();
+    assert!(fs::read(&src).unwrap().starts_with(&before));
+    let changed = batch_result(&mut batch_command(&s));
+    assert_eq!(changed["results"][0]["receipt"]["count"], 5);
+    assert_eq!(fs::read(dest).unwrap(), continued);
+    let log = fs::read(s.root.path().join(".turnraft/copies.sqlite")).unwrap();
+    let raw = String::from_utf8_lossy(&log);
+    for value in [
+        &key[..],
+        s.root.path().to_str().unwrap(),
+        "new source turn",
+        "<environment_context>",
+        "continued only in target",
+    ] {
+        assert!(!raw.contains(value));
+    }
+}
+
+#[test]
+fn concurrent_project_copies_publish_each_source_once() {
+    use std::process::Stdio;
+    let s = Store::new();
+    let n = 8;
+    for _ in 0..n {
+        s.sample();
+    }
+    let children = (0..4)
+        .map(|_| {
+            batch_command(&s)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut published = 0;
+    for c in children {
+        let out = c.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let added = data["results"].as_array().unwrap().len();
+        assert_eq!(added + data["previous"].as_object().unwrap().len(), n);
+        published += added;
+    }
+    assert_eq!(published, n);
+    assert_eq!(
+        s.lib
+            .list()
+            .sessions
+            .iter()
+            .filter(|r| r.app == "claude")
+            .count(),
+        n
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn redirected_copy_history_cannot_write_to_an_unrelated_file() {
+    let s = Store::new();
+    s.sample();
+    let other = s.root.path().join("unrelated");
+    fs::write(&other, "intact").unwrap();
+    let dir = s.root.path().join(".turnraft");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&other, dir.join("copies.sqlite")).unwrap();
+    assert!(!batch_command(&s).output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(other).unwrap(), "intact");
+    assert!(!s.claude.join("projects").exists());
+}
+
+#[test]
+fn repeat_only_the_unlisted_copy_even_when_a_new_session_is_eligible() {
+    let s = Store::new();
+    let (a, _) = s.sample();
+    let (b, _) = s.sample();
+    let initial = batch_result(&mut batch_command(&s));
+    let copy = |key: &str| {
+        initial["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .unwrap()["receipt"]
+            .clone()
+    };
+    let missing = copy(&a);
+    let existing = copy(&b);
+    fs::remove_file(missing["path"].as_str().unwrap()).unwrap();
+    let (new, _) = s.sample();
+    let dry = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(dry["ready"], 1);
+    for item in dry["items"].as_array().unwrap() {
+        let status = &item["listed"]["claude"];
+        if item["key"] == a {
+            assert_eq!(status, false);
+        }
+        if item["key"] == b {
+            assert_eq!(status, true);
+        }
+        if item["key"] == new {
+            assert!(status.is_null());
+        }
+    }
+    let result = batch_result(batch_command(&s).args(["--only", &a, "--copy-again"]));
+    assert_eq!(result["results"].as_array().unwrap().len(), 1);
+    assert_eq!(result["results"][0]["key"], a);
+    assert_ne!(result["results"][0]["receipt"]["id"], missing["id"]);
+    let dry = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(dry["ready"], 1);
+    assert_eq!(dry["previous"][&b], existing["id"]);
+    let invalid = batch_command(&s)
+        .args(["--only", &new, "--only", "codex:missing", "--copy-again"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert_eq!(batch_result(batch_command(&s).arg("--dry-run"))["ready"], 1);
+}
+
+#[test]
+fn reviewed_batch_never_repeats_a_different_receipt() {
+    let s = Store::new();
+    let (a, _) = s.sample();
+    let (b, _) = s.sample();
+    let (c, _) = s.sample();
+    let project = s.root.path();
+    let single = |key: &String| {
+        let p = s.lib.preview(key).unwrap();
+        s.lib.migrate(key, "claude", &p.version).unwrap()
+    };
+    let first = single(&a);
+    let other = single(&b);
+    let items = s
+        .lib
+        .preview_project(project, &[a.clone(), b.clone(), c.clone()])
+        .unwrap()
+        .into_iter()
+        .map(|p| turnraft::Selection {
+            key: p.key,
+            version: p.version,
+        })
+        .collect::<Vec<_>>();
+    let repeats =
+        std::collections::HashMap::from([(a.clone(), first.id.clone()), (b.clone(), other.id)]);
+    assert!(s
+        .lib
+        .copy_reviewed_project(project, "claude", &items[..1], &repeats)
+        .is_err());
+    let concurrent_repeat = single(&b);
+    let concurrent_new = single(&c);
+    let results = s
+        .lib
+        .copy_reviewed_project(project, "claude", &items, &repeats)
+        .unwrap();
+    assert_ne!(results[0].receipt.as_ref().unwrap().id, first.id);
+    assert_eq!(results[1].previous.as_ref(), Some(&concurrent_repeat.id));
+    assert_eq!(results[2].previous.as_ref(), Some(&concurrent_new.id));
+    assert_eq!(
+        s.lib
+            .list()
+            .sessions
+            .iter()
+            .filter(|r| r.app == "claude")
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn original_return_requires_confirmation_but_a_continuation_is_independent() {
+    let s = Store::new();
+    let (root, source) = s.sample();
+    let first = batch_result(&mut batch_command(&s));
+    let copy = &first["results"][0]["receipt"];
+    let child = format!("claude:{}", copy["id"].as_str().unwrap());
+    let dest = PathBuf::from(copy["path"].as_str().unwrap());
+    let before = fs::read(&source).unwrap();
+    let reverse = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        command
+            .env_clear()
+            .env("HOME", s.root.path())
+            .env("CODEX_HOME", &s.codex)
+            .env("CLAUDE_CONFIG_DIR", &s.claude)
+            .arg("copy-project")
+            .arg(s.root.path())
+            .args(["--from", "claude", "--to", "codex", "--json"]);
+        command
+    };
+    let dry = batch_result(reverse().arg("--dry-run"));
+    assert_eq!(dry["ready"], 0);
+    assert_eq!(
+        dry["originals"][&child],
+        root.strip_prefix("codex:").unwrap()
+    );
+    let elsewhere = s.root.path().join("other-codex");
+    fs::create_dir(&elsewhere).unwrap();
+    assert_eq!(
+        batch_result(reverse().env("CODEX_HOME", elsewhere).arg("--dry-run"))["ready"],
+        1
+    );
+
+    let hidden = s.root.path().join("outside");
+    fs::rename(&source, &hidden).unwrap();
+    let absent = batch_result(&mut reverse());
+    assert_eq!(absent["results"], json!([]));
+    assert_eq!(absent["originals"], json!({child.clone():null}));
+    fs::rename(&hidden, &source).unwrap();
+    let explicit = batch_result(reverse().arg("--copy-again"));
+    let id = &explicit["results"][0]["receipt"]["id"];
+    assert!(id.is_string());
+    assert_ne!(*id, dry["originals"][&child]);
+    assert_eq!(batch_result(&mut reverse())["previous"][&child], *id);
+
+    let raw = fs::read_to_string(&dest).unwrap();
+    let parent: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    let extra = json!({"type":"user","uuid":Uuid::new_v4(),"parentUuid":parent["uuid"],"cwd":s.root.path(),"sessionId":copy["id"],"message":{"role":"user","content":"follow up in the converted session"}});
+    fs::write(&dest, format!("{raw}\n{extra}\n")).unwrap();
+    let follow = batch_result(&mut reverse());
+    assert_eq!(follow["results"][0]["receipt"]["count"], 5);
+    let returned = format!(
+        "codex:{}",
+        follow["results"][0]["receipt"]["id"].as_str().unwrap()
+    );
+    let last = s
+        .lib
+        .preview(&returned)
+        .unwrap()
+        .chat
+        .messages
+        .pop()
+        .unwrap();
+    assert_eq!(last.text, "follow up in the converted session");
+    assert_eq!(batch_result(&mut reverse())["results"], json!([]));
+    assert_eq!(batch_result(&mut batch_command(&s))["results"], json!([]));
+    assert_eq!(fs::read(source).unwrap(), before);
+}
+
+#[test]
+fn legacy_receipts_are_read_without_migration_or_guessing_lineage() {
+    use sha2::{Digest, Sha256};
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let plan = s.lib.preview(&key).unwrap();
+    let slot = Sha256::digest(
+        serde_json::to_vec(&(
+            "v1",
+            s.codex.canonicalize().unwrap(),
+            &key,
+            plan.version,
+            s.root.path(),
+            "claude",
+            s.claude.canonicalize().unwrap(),
+        ))
+        .unwrap(),
+    );
+    let home = s.root.path().join(".turnraft");
+    fs::create_dir(&home).unwrap();
+    let path = home.join("copies.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE copies(scope BLOB PRIMARY KEY,destination TEXT NOT NULL) WITHOUT ROWID;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO copies VALUES(?1,'legacy-copy')",
+        [slot.as_slice()],
+    )
+    .unwrap();
+    drop(db);
+    let bytes = fs::read(&path).unwrap();
+    let preview = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(preview["previous"][&key], "legacy-copy");
+    let single = batch_result(single_cli(&s, &key, "claude").arg("--if-new"));
+    assert_eq!(single["created"], false);
+    assert_eq!(single["review"]["previous"]["status"], "not_listed");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(batch_result(&mut batch_command(&s))["results"], json!([]));
+    let new = batch_result(batch_command(&s).arg("--copy-again"));
+    let now = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(now["previous"][&key], new["results"][0]["receipt"]["id"]);
+}
+
+#[test]
+fn racing_sibling_copies_to_a_third_agent_only_publish_once() {
+    use std::process::Stdio;
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let child = batch_result(&mut batch_command(&s));
+    let child_key = format!(
+        "claude:{}",
+        child["results"][0]["receipt"]["id"].as_str().unwrap()
+    );
+    let qoder = s.root.path().join(".qoder");
+    fs::create_dir(&qoder).unwrap();
+    let run = |k: &str| {
+        Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .env("HOME", s.root.path())
+            .env("CODEX_HOME", &s.codex)
+            .env("CLAUDE_CONFIG_DIR", &s.claude)
+            .arg("copy-project")
+            .arg(s.root.path())
+            .args(["--to", "qoder-cli", "--only", k, "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut copies = 0;
+    let mut ids = std::collections::HashSet::new();
+    for c in [run(&key), run(&child_key), run(&child_key), run(&key)] {
+        let result = c.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let r: Value = serde_json::from_slice(&result.stdout).unwrap();
+        copies += r["results"].as_array().unwrap().len();
+        for id in r["previous"].as_object().unwrap().values().chain(
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| &v["receipt"]["id"]),
+        ) {
+            ids.insert(id.as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(copies, 1);
+    assert_eq!(ids.len(), 1);
+}
+
+#[test]
+fn client_settings_keep_lineage_but_tool_outputs_create_a_new_version() {
+    let s = Store::new();
+    let call = json!({"type":"response_item","payload":{"type":"function_call","call_id":"f","name":"Read","arguments":"{}"}});
+    let result = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"f","output":"original output"}});
+    let (key, path) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "read"),
+            call,
+            result,
+            item("assistant", "done"),
+        ],
+    );
+    let original = fs::read_to_string(&path).unwrap();
+    let preview = s.lib.preview(&key).unwrap();
+    let first = s.lib.migrate(&key, "claude", &preview.version).unwrap();
+    let settings =
+        json!({"type":"event_msg","payload":{"type":"thread_settings_applied","model":"fixture"}});
+    let updated = format!("{original}\n{settings}\n");
+    fs::write(&path, &updated).unwrap();
+    assert!(s.lib.migrate(&key, "claude", &preview.version).is_err());
+    let plan = || {
+        s.lib
+            .preview_project(s.root.path(), std::slice::from_ref(&key))
+            .unwrap()
+            .remove(0)
+    };
+    assert_ne!(plan().version, preview.version);
+    assert_eq!(plan().copies["claude"], first.id);
+    fs::write(&path, updated.replace("original output", "changed output")).unwrap();
+    assert!(!plan().copies.contains_key("claude"));
+}
+
+fn single_cli(s: &Store, key: &str, to: &str) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+    c.env_clear()
+        .env("HOME", s.root.path())
+        .env("CODEX_HOME", &s.codex)
+        .env("CLAUDE_CONFIG_DIR", &s.claude)
+        .args(["copy", key, "--to", to, "--json"]);
+    c
+}
+
+#[test]
+fn single_review_distinguishes_repeat_return_continuation_and_stale_writes() {
+    let s = Store::new();
+    let (key, source) = s.sample();
+    let review =
+        |k: &str, to: &str| batch_result(single_cli(&s, k, to).arg("--dry-run"))["review"].clone();
+    let preview = review(&key, "claude");
+    assert!(preview["token"].is_string());
+    assert!(!s.root.path().join(".turnraft").exists());
+    let first = batch_result(single_cli(&s, &key, "claude").arg("--if-new"));
+    assert_eq!(first["created"], true);
+    let id = first["id"].as_str().unwrap();
+    let copy = format!("claude:{id}");
+    let path = PathBuf::from(first["path"].as_str().unwrap());
+    let again = batch_result(single_cli(&s, &key, "claude").arg("--if-new"));
+    assert_eq!(again["created"], false);
+    assert_eq!(again["review"]["previous"]["id"], id);
+    assert_eq!(again["review"]["previous"]["status"], "unchanged");
+    let stale = single_cli(&s, &key, "claude")
+        .args(["--review", preview["token"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    let back = batch_result(single_cli(&s, &copy, "codex").arg("--if-new"));
+    assert_eq!(back["created"], false);
+    assert_eq!(
+        back["review"]["original"]["id"],
+        key.split_once(':').unwrap().1
+    );
+    assert_eq!(back["review"]["original"]["status"], "unchanged");
+    let temp = s.root.path().join("hidden");
+    fs::rename(&source, &temp).unwrap();
+    let missing = review(&copy, "codex");
+    assert_eq!(missing["original"]["status"], "not_listed");
+    assert!(missing["original"]["id"].is_null());
+    fs::rename(&temp, &source).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    let parent: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    let extra = json!({"type":"user","uuid":Uuid::new_v4(),"parentUuid":parent["uuid"],"cwd":s.root.path(),"sessionId":id,"message":{"role":"user","content":"private follow-up"}});
+    fs::write(&path, format!("{raw}\n{extra}\n")).unwrap();
+    let changed = review(&key, "claude");
+    assert_eq!(changed["previous"]["status"], "changed");
+    assert!(!changed.to_string().contains("private follow-up"));
+    assert!(!single_cli(&s, &key, "claude")
+        .args(["--review", again["review"]["token"].as_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(s.lib.list().sessions.len(), 2);
+    let new = batch_result(
+        single_cli(&s, &key, "claude").args(["--review", changed["token"].as_str().unwrap()]),
+    );
+    assert_ne!(new["id"], id);
+    let continued = batch_result(single_cli(&s, &copy, "codex").arg("--if-new"));
+    assert_eq!(continued["count"], 5);
+    assert!(fs::read_to_string(path)
+        .unwrap()
+        .contains("private follow-up"));
+}
+
+#[test]
+fn single_review_keeps_both_links_and_rechecks_source_and_destination() {
+    let s = Store::new();
+    let (key, source) = s.sample();
+    let plan = s.lib.preview(&key).unwrap();
+    let first = s
+        .lib
+        .review_selection(&key, "claude", &plan.version)
+        .unwrap();
+    let copy = s.lib.copy_reviewed(&key, "claude", &first.token).unwrap();
+    assert!(s.lib.copy_reviewed(&key, "claude", &first.token).is_err());
+    let child = format!("claude:{}", copy.id);
+    let review = || {
+        s.lib
+            .review_copy(&s.lib.preview(&child).unwrap(), "codex")
+            .unwrap()
+    };
+    let back = s
+        .lib
+        .copy_reviewed(&child, "codex", &review().token)
+        .unwrap();
+    let both = review();
+    assert_eq!(
+        both.original.unwrap().id.unwrap(),
+        key.split_once(':').unwrap().1
+    );
+    assert_eq!(both.previous.unwrap().id.unwrap(), back.id);
+    fs::remove_file(&back.path).unwrap();
+    assert!(s.lib.copy_reviewed(&child, "codex", &both.token).is_err());
+    assert_eq!(review().previous.unwrap().status, "not_listed");
+    let body = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{body}\n{}\n", item("user", "next"))).unwrap();
+    let changed = review();
+    assert_eq!(changed.original.unwrap().status, "changed");
+    fs::write(&source, format!("{body}\n{}\n", item("user", "another"))).unwrap();
+    assert!(s
+        .lib
+        .copy_reviewed(&child, "codex", &changed.token)
+        .is_err());
+    assert!(s
+        .lib
+        .review_selection(&key, "claude", &plan.version)
+        .is_err());
+    assert_eq!(s.lib.list().sessions.len(), 2);
+}
+
+#[test]
+fn credential_review_keeps_values_out_of_plans_and_supports_skipping_whole_sessions() {
+    let s = Store::new();
+    let (key,src)=s.add("codex",vec![
+        s.meta(), item("user","private question with no credentials"),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"fixture","name":"Run","arguments":"{\"args\":\"API_KEY=private-marker-87\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"fixture","output":"Authorization: Bearer fake-output-73"}}),
+        item("assistant","private answer"),
+    ]);
+    let before = fs::read(&src).unwrap();
+    let plan = batch_result(single_cli(&s, &key, "claude").arg("--dry-run"));
+    assert!(
+        plan.get("chat").is_none(),
+        "default dry run included the transcript"
+    );
+    assert_eq!(plan["count"], 2);
+    assert_eq!(plan["privacy"]["records"], 2);
+    assert_eq!(plan["privacy"]["hits"][0], json!({"index":1,"kind":"call"}));
+    assert_eq!(
+        plan["privacy"]["hits"][1],
+        json!({"index":2,"kind":"result"})
+    );
+    let project = batch_result(batch_command(&s).args(["--dry-run", "--skip-sensitive"]));
+    assert_eq!(project["ready"], 0);
+    assert_eq!(project["items"][0]["privacy"], plan["privacy"]);
+    let skip = batch_result(single_cli(&s, &key, "claude").arg("--skip-sensitive"));
+    assert_eq!(skip["created"], false);
+    assert_eq!(skip["reason"], "sensitive");
+    let batch = batch_result(batch_command(&s).arg("--skip-sensitive"));
+    assert_eq!(batch["results"], json!([]));
+    assert_eq!(batch["sensitive"], json!([key]));
+    for data in [&plan, &skip, &batch, &project] {
+        for marker in [
+            "private question",
+            "private answer",
+            "private-marker-87",
+            "fake-output-73",
+        ] {
+            assert!(!data.to_string().contains(marker));
+        }
+    }
+    assert!(!s.root.path().join(".turnraft").exists());
+    assert!(!s.claude.join("projects").exists());
+    let explicit =
+        batch_result(single_cli(&s, &key, "claude").args(["--dry-run", "--include-messages"]));
+    assert_eq!(explicit["chat"]["messages"].as_array().unwrap().len(), 4);
+    assert!(explicit.to_string().contains("private-marker-87"));
+    let (plain, _) = s.sample();
+    let copied = batch_result(batch_command(&s).arg("--skip-sensitive"));
+    assert_eq!(copied["results"].as_array().unwrap().len(), 1);
+    assert_eq!(copied["results"][0]["key"], plain);
+    assert_eq!(fs::read(&src).unwrap(), before);
+    let receipt = batch_result(
+        single_cli(&s, &key, "claude")
+            .args(["--review", plan["review"]["token"].as_str().unwrap()]),
+    );
+    let copy = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+    assert!(copy.contains("private-marker-87") && copy.contains("fake-output-73"));
+}
+
+#[test]
+fn hidden_copy_binds_review_and_keeps_unrelated_tools_without_images() {
+    let s = Store::new();
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let image = json!({"type":"input_image","image_url":format!("data:image/gif;base64,{gif}")});
+    let response = |payload: Value| json!({"type":"response_item","payload":payload});
+    let (key,src)=s.add("codex",vec![
+        s.meta(), item("user","keep this request"),
+        response(json!({"type":"message","role":"user","content":[image]})),
+        response(json!({"type":"function_call","name":"private-command","call_id":"private-id","arguments":"{\"args\":\"API_KEY=private-marker-87\"}"})),
+        response(json!({"type":"function_call_output","call_id":"private-id","output":[{"type":"input_text","text":"linked-output"},image]})),
+        response(json!({"type":"function_call","name":"Read","call_id":"safe","arguments":"{}"})),
+        response(json!({"type":"function_call_output","call_id":"safe","output":[{"type":"input_text","text":"safe-output"},image]})),
+        item("assistant","keep this reply"),
+    ]);
+    let before = fs::read(&src).unwrap();
+    let raw = batch_result(single_cli(&s, &key, "claude").arg("--dry-run"));
+    let dry = batch_result(single_cli(&s, &key, "claude").args(["--dry-run", "--hide-sensitive"]));
+    let review = &dry["review"];
+    assert_eq!(dry["privacy"]["records"], 1);
+    assert_eq!(review["preservation"]["hidden_records"], 2);
+    assert_eq!(review["preservation"]["excluded_images"], 3);
+    assert_eq!(review["preservation"]["native_pairs"], 1);
+    assert_eq!(review["count"], 4);
+    assert!(!dry.to_string().contains("private-"));
+    let token = review["token"].as_str().unwrap();
+    let old = raw["review"]["token"].as_str().unwrap();
+    for args in [
+        vec!["--review", token],
+        vec!["--review", token, "--exclude-all-images"],
+        vec!["--review", old, "--hide-sensitive"],
+        vec!["--hide-sensitive", "--skip-sensitive"],
+        vec!["--hide-sensitive", "--exclude-all-images"],
+        vec!["--hide-sensitive", "--include-messages", "--dry-run"],
+    ] {
+        assert!(!single_cli(&s, &key, "claude")
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert!(!s.claude.join("projects").exists());
+    let receipt =
+        batch_result(single_cli(&s, &key, "claude").args(["--hide-sensitive", "--review", token]));
+    assert_eq!(receipt["preservation"], review["preservation"]);
+    let text = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+    for absent in ["private-", "linked-output", gif] {
+        assert!(!text.contains(absent));
+    }
+    for present in [
+        "keep this request",
+        "safe-output",
+        "keep this reply",
+        "record withheld",
+    ] {
+        assert!(text.contains(present));
+    }
+    let retry = batch_result(single_cli(&s, &key, "claude").args(["--hide-sensitive", "--if-new"]));
+    assert_eq!(retry["created"], false);
+    let unchanged = batch_result(single_cli(&s, &key, "claude").arg("--dry-run"));
+    assert_eq!(unchanged["review"]["token"], old);
+    assert_eq!(fs::read(src).unwrap(), before);
+}
+
+#[test]
+fn hidden_project_filters_only_flagged_rows_and_requires_their_specific_review() {
+    let s = Store::new();
+    let (key, src) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "password=private-marker"),
+            item("assistant", "public reply"),
+        ],
+    );
+    let (plain, _) = s.sample();
+    let before = fs::read(&src).unwrap();
+    let plan = s
+        .lib
+        .preview_project_hiding_sensitive(s.root.path(), std::slice::from_ref(&key), "claude")
+        .unwrap();
+    let items = [turnraft::Selection {
+        key: key.clone(),
+        version: plan[0].filter_token.clone().unwrap(),
+    }];
+    let dropped = s
+        .lib
+        .copy_reviewed_project(s.root.path(), "claude", &items, &Default::default())
+        .unwrap();
+    assert!(dropped[0].error.is_some());
+    assert!(!s.claude.join("projects").exists());
+    let batch = batch_result(batch_command(&s).arg("--hide-sensitive"));
+    let rows = batch["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let filtered = row["key"] == key;
+        let receipt = &row["receipt"];
+        assert_eq!(
+            receipt["preservation"]["hidden_records"],
+            usize::from(filtered)
+        );
+        let body = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+        assert!(!body.contains("private-marker"));
+        assert_eq!(body.contains("record withheld"), filtered);
+    }
+    let retry = batch_result(batch_command(&s).arg("--hide-sensitive"));
+    assert_eq!(retry["results"], json!([]));
+    let raw = batch_result(batch_command(&s).arg("--dry-run"));
+    assert_eq!(raw["ready"], 1);
+    assert!(raw["previous"].get(&plain).is_some());
+    assert_eq!(fs::read(src).unwrap(), before);
+}
+
+#[test]
+fn parallel_tool_images_keep_their_id_order_and_private_bytes() {
+    let s = Store::new();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let response = |payload: Value| json!({"type":"response_item","payload":payload});
+    let call = |id: &str| {
+        response(json!({"type":"function_call","name":"Read","call_id":id,"arguments":"{}"}))
+    };
+    let only = json!([{"type":"input_image","image_url":format!("data:image/gif;base64,{gif}")}]);
+    let mixed = json!([
+        {"type":"input_text","text":"原文 [Image · image/png]\n"},
+        {"type":"input_image","image_url":format!("data:image/png;base64,{png}")},
+        {"type":"input_image","image_url":format!("data:image/gif;base64,{gif}")},
+        {"type":"input_text","text":"已完成 ✅"},
+    ]);
+    let (key, path) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "截图"),
+            call("a"),
+            call("b"),
+            response(json!({"type":"function_call_output","call_id":"b","output":only})),
+            response(json!({"type":"function_call_output","call_id":"a","output":mixed})),
+            item("assistant", "done"),
+        ],
+    );
+    let plan = s.lib.preview(&key).unwrap();
+    let report = &plan.preservation["claude"];
+    assert_eq!(
+        (report.native_pairs, report.images, report.omitted_images),
+        (2, 3, 0)
+    );
+    assert_eq!((plan.chat.skipped.tools, plan.chat.skipped.other), (0, 0));
+    for view in [
+        serde_json::to_string(&plan).unwrap(),
+        turnraft::desk::export(&plan.chat, "json", false).unwrap(),
+        turnraft::desk::export(&plan.chat, "md", true).unwrap(),
+        turnraft::desk::export(&plan.chat, "html", false).unwrap(),
+    ] {
+        assert!(!view.contains(png) && !view.contains(gif));
+    }
+    let receipt = s.lib.migrate(&key, "claude", &plan.version).unwrap();
+    assert_eq!(receipt.preservation, *report);
+    let back = s.lib.preview(&format!("claude:{}", receipt.id)).unwrap();
+    let codex = s.lib.migrate(&back.key, "codex", &back.version).unwrap();
+    let results: Vec<_> = fs::read_to_string(codex.path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["payload"].take())
+        .filter(|p| p["type"] == "function_call_output")
+        .collect();
+    assert_eq!(
+        Value::Array(results),
+        json!([
+            {"type":"function_call_output","call_id":"b","output":only},
+            {"type":"function_call_output","call_id":"a","output":mixed}
+        ])
+    );
+
+    fs::create_dir(s.root.path().join(".qoder")).unwrap();
+    let qoder = batch_result(&mut single_cli(&s, &key, "qoder-cli"));
+    assert_eq!(qoder["preservation"]["native_pairs"], 2);
+    assert_eq!(qoder["preservation"]["omitted_images"], 3);
+    assert_eq!(qoder["preservation"]["images"], 0);
+    let content = fs::read_to_string(qoder["path"].as_str().unwrap()).unwrap();
+    assert!(!content.contains(png) && !content.contains(gif));
+    assert_eq!(content.matches("[Image omitted").count(), 3);
+    assert!(content.contains("原文 [Image · image/png]") && content.contains("已完成 ✅"));
+
+    // An image-only change with identical rendered text still changes lineage.
+    let previous = || {
+        s.lib
+            .preview_project(s.root.path(), std::slice::from_ref(&key))
+            .unwrap()[0]
+            .copies
+            .contains_key("claude")
+    };
+    assert!(previous());
+    let raw = fs::read_to_string(&path).unwrap();
+    fs::write(&path, raw.replace("AAAAAAP///y", "AAAAAAD///y")).unwrap();
+    assert!(!previous());
+}
+
+#[test]
+fn error_images_keep_text_order_and_orphans_never_become_prompts() {
+    let s = Store::new();
+    let data = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let image =
+        json!({"type":"image","source":{"type":"base64","media_type":"image/gif","data":data}});
+    let (key,_)=s.add("claude",vec![
+        json!({"uuid":"a","cwd":s.root.path(),"type":"user","message":{"content":"test"}}),
+        json!({"uuid":"b","parentUuid":"a","type":"assistant","message":{"content":[{"type":"tool_use","id":"x","name":"Read","input":{}}]}}),
+        json!({"uuid":"c","parentUuid":"b","type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"x","is_error":true,"content":[image,{"type":"text","text":"失败"}]},
+            {"type":"tool_result","tool_use_id":"orphan","content":[image,
+                {"type":"image","url":"https://example.invalid/NEVER"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"NEVER!"}},
+                {"type":"thinking","text":"NEVER"}]}
+        ]}}),
+    ]);
+    let p = s.lib.preview(&key).unwrap();
+    let report = &p.preservation["codex"];
+    assert_eq!(
+        (
+            report.native_pairs,
+            report.images,
+            report.omitted_images,
+            report.tool_text
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(p.chat.skipped.other, 3);
+    let r = s.lib.migrate(&key, "codex", &p.version).unwrap();
+    let content = fs::read_to_string(r.path).unwrap();
+    assert_eq!(content.matches(data).count(), 1);
+    assert_eq!(content.matches("user_message").count(), 1);
+    assert!(content.contains("[Image omitted · image/gif]") && !content.contains("NEVER"));
+    let result = content
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["payload"]["type"] == "function_call_output")
+        .unwrap();
+    assert_eq!(
+        result["payload"]["output"],
+        json!([
+            {"type":"input_text","text":"[Tool error]"},
+            {"type":"input_image","image_url":format!("data:image/gif;base64,{data}")},
+            {"type":"input_text","text":"失败"}
+        ])
+    );
+}
+
+#[test]
+fn image_inspection_uses_the_reviewed_version_and_the_exact_tool_pair() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use turnraft::ImageStatus::*;
+    let s = Store::new();
+    let mut original = include_bytes!("../src-tauri/icons/32x32.png").to_vec();
+    original.extend_from_slice(b"PRIVATE-TRAILER");
+    let payload = STANDARD.encode(&original);
+    let block =
+        json!({"type":"input_image","image_url":format!("data:image/png;base64,{payload}")});
+    let item = |p: Value| json!({"type":"response_item","payload":p});
+    let (key,path) = s.add("codex",vec![
+        s.meta(),
+        item(json!({"type":"message","role":"user","content":[
+            {"type":"input_text","text":"Check"},
+            {"type":"input_image","image_url":"https://example.invalid/no-fetch"},block]})),
+        item(json!({"type":"function_call","call_id":"a","name":"read","arguments":"{}"})),
+        item(json!({"type":"function_call_output","call_id":"a","output":[block,{"type":"input_text","text":"Tag"},block]})),
+        item(json!({"type":"function_call_output","call_id":"orphan","output":[block]})),
+    ]);
+    let before = fs::read(&path).unwrap();
+    let p = s.lib.preview(&key).unwrap();
+    let inspect = |number, to| s.lib.inspect_image(&key, &p.version, number, to, false);
+    assert!(!serde_json::to_string(&p).unwrap().contains(&payload));
+    let user = inspect(1, None).unwrap();
+    assert!(!user.tool && user.preview.is_none());
+    assert_eq!(user.status, Original);
+    assert_eq!(user.record, 2);
+    assert_eq!(inspect(1, Some("opencode")).unwrap().status, Embedded);
+    assert_eq!(inspect(2, Some("opencode")).unwrap().status, Attached);
+    assert_eq!(inspect(2, Some("qoder-cli")).unwrap().status, Omitted);
+    assert_eq!(inspect(3, Some("claude")).unwrap().status, Embedded);
+    assert_eq!(inspect(4, Some("claude")).unwrap().status, Omitted);
+    for n in [0, 5, usize::MAX] {
+        assert!(inspect(n, None).is_err());
+    }
+    assert!(inspect(1, Some("unknown")).is_err());
+    assert!(s
+        .lib
+        .inspect_image(path.to_str().unwrap(), &p.version, 1, None, true)
+        .is_err());
+    let reviewed = s
+        .lib
+        .inspect_image(&key, &p.version, 3, Some("claude"), true)
+        .unwrap();
+    assert_eq!(
+        (reviewed.width, reviewed.height, reviewed.record),
+        (32, 32, 4)
+    );
+    assert!(reviewed.tool);
+    let shown = STANDARD
+        .decode(
+            reviewed
+                .preview
+                .unwrap()
+                .strip_prefix("data:image/png;base64,")
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(!shown.windows(15).any(|s| s == b"PRIVATE-TRAILER"));
+    assert_eq!(
+        image::load_from_memory(&original).unwrap().to_rgba8(),
+        image::load_from_memory(&shown).unwrap().to_rgba8()
+    );
+    assert_eq!(before, fs::read(&path).unwrap());
+    let receipt = s.lib.migrate(&key, "claude", &p.version).unwrap();
+    assert_eq!(
+        fs::read_to_string(receipt.path)
+            .unwrap()
+            .matches(&payload)
+            .count(),
+        3
+    );
+    fs::write(&path, [before, b"\n".to_vec()].concat()).unwrap();
+    assert_eq!(inspect(1, None).err().unwrap().to_string(), "stale_image");
+}
+
+#[test]
+fn inspect_image_cli_only_emits_pixels_with_explicit_json_opt_in() {
+    let s = Store::new();
+    let (key,_) = s.add("codex",vec![
+        s.meta(),item("user","review"),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_image","image_url":"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="}
+        ]}}),
+    ]);
+    let version = s.lib.preview(&key).unwrap().version;
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .env("HOME", s.root.path())
+            .env("CODEX_HOME", &s.codex)
+            .args(["inspect-image", &key, "1", "--source-version", &version])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let info = run(&["--json"]);
+    assert!(info.status.success());
+    let meta: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(meta["mime"], "image/gif");
+    assert!(meta.get("preview").is_none());
+    assert!(!run(&["--include-preview"]).status.success());
+    let shown = run(&["--include-preview", "--json"]);
+    assert!(shown.status.success());
+    let preview: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert!(preview["preview"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,iVBOR"));
+}
+
+const PRIVATE_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const PUBLIC_GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+fn screenshots(s: &Store) -> (String, PathBuf) {
+    let png =
+        json!({"type":"input_image","image_url":format!("data:image/png;base64,{PRIVATE_PNG}")});
+    let gif =
+        json!({"type":"input_image","image_url":format!("data:image/gif;base64,{PUBLIC_GIF}")});
+    s.add("codex", vec![
+        s.meta(), item("user","show"),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[png]}}),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"read","call_id":"read1","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"read1","output":[
+            {"type":"input_text","text":"前"},gif,png,{"type":"input_text","text":"后"}]}}),
+        item("assistant","done")
+    ])
+}
+
+#[test]
+fn image_selection_is_bound_to_review_and_separate_from_full_receipts() {
+    let s = Store::new();
+    let (key, path) = screenshots(&s);
+    let bytes = fs::read(&path).unwrap();
+    let cmd = || single_cli(&s, &key, "claude");
+    let plan = batch_result(cmd().args(["--dry-run", "--exclude-image", "3,1"]));
+    let token = plan["review"]["token"].as_str().unwrap();
+    let report = &plan["review"]["preservation"];
+    assert_eq!(report["images"], 1);
+    assert_eq!(report["excluded_images"], 2);
+    assert_eq!(report["omitted_images"], 0);
+    assert_eq!(report["native_pairs"], 1);
+    for bad in ["0", "4", "1,1"] {
+        assert!(!cmd()
+            .args(["--dry-run", "--exclude-image", bad])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    for args in [
+        vec!["--exclude-image", "1,3"],
+        vec!["--review", token],
+        vec!["--review", token, "--exclude-image", "1,2"],
+        vec!["--review", token, "--exclude-all-images"],
+    ] {
+        assert!(!cmd().args(args).output().unwrap().status.success());
+    }
+    assert!(!s.claude.join("projects").exists());
+    let written = batch_result(cmd().args(["--review", token, "--exclude-image", "1,3"]));
+    assert_eq!(&written["preservation"], report);
+    let body = fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert!(!body.contains(PRIVATE_PNG));
+    for expected in [PUBLIC_GIF, "[Image excluded]", "前", "后", "read1"] {
+        assert!(body.contains(expected), "{expected}");
+    }
+    let check = || batch_result(cmd().args(["--dry-run", "--exclude-image", "1,3"]));
+    let id = &written["id"];
+    assert_eq!(&check()["review"]["previous"]["id"], id);
+    let reverse = format!("claude:{}", id.as_str().unwrap());
+    assert_eq!(
+        batch_result(single_cli(&s, &reverse, "codex").arg("--if-new"))["created"],
+        false
+    );
+    let full = batch_result(cmd().arg("--if-new"));
+    assert_eq!(full["created"], true);
+    assert_eq!(full["preservation"]["images"], 3);
+    assert_eq!(&check()["review"]["previous"]["id"], id);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn image_selection_rejects_mismatched_batch_rows_and_stale_source() {
+    use std::collections::HashMap;
+    let s = Store::new();
+    let (key, path) = screenshots(&s);
+    let (other, _) = s.sample();
+    let version = s.lib.preview(&key).unwrap().version;
+    let review = s
+        .lib
+        .review_excluding(&key, "claude", &version, &[2])
+        .unwrap();
+    let items = [turnraft::Selection {
+        key: key.clone(),
+        version: review.token,
+    }];
+    let copy = |map| {
+        s.lib
+            .copy_project_excluding(s.root.path(), "claude", &items, &HashMap::new(), &map)
+    };
+    assert!(copy(HashMap::from([(other, vec![2])])).is_err());
+    assert!(copy(HashMap::new()).unwrap()[0].error.is_some());
+    assert!(copy(HashMap::from([(key.clone(), vec![1])])).unwrap()[0]
+        .error
+        .is_some());
+    assert!(!s.claude.join("projects").exists());
+    let valid = HashMap::from([(key, vec![2])]);
+    let bytes = fs::read_to_string(&path).unwrap();
+    fs::write(&path, bytes.replace("done", "later")).unwrap();
+    assert!(copy(valid.clone()).unwrap()[0].error.is_some());
+    fs::write(&path, bytes).unwrap();
+    let out = copy(valid).unwrap();
+    let receipt = out[0].receipt.as_ref().unwrap();
+    let body = fs::read_to_string(&receipt.path).unwrap();
+    assert_eq!(body.matches(PRIVATE_PNG).count(), 2);
+    assert!(!body.contains(PUBLIC_GIF));
+}
+
+#[test]
+fn image_free_project_deduplicates_per_selection_and_keeps_plain_chats() {
+    let s = Store::new();
+    let (key, _) = screenshots(&s);
+    s.sample();
+    let batch = || batch_result(batch_command(&s).arg("--exclude-all-images"));
+    let first = batch();
+    let rows = first["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let r = &rows.iter().find(|r| r["key"] == key).unwrap()["receipt"];
+    assert_eq!(r["preservation"]["excluded_images"], 3);
+    assert_eq!(r["preservation"]["images"], 0);
+    let content = fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(!content.contains("base64"));
+    assert_eq!(content.matches("[Image excluded]").count(), 2);
+    assert_eq!(batch()["results"], json!([]));
+    assert_eq!(
+        batch_result(single_cli(&s, &key, "claude").args(["--if-new", "--exclude-all-images"]))
+            ["created"],
+        false
+    );
+    assert_eq!(batch_result(batch_command(&s).arg("--dry-run"))["ready"], 1);
 }

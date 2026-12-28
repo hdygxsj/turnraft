@@ -1,9 +1,10 @@
 [package]
 name = "turnraft"
-version = "0.6.0"
+version = "0.58.0"
 edition = "2021"
-description = "Move local coding conversations between agents"
+description = "Manage and copy local coding conversations and skills between agents"
 license = "MIT"
+repository = "https://github.com/hdygxsj/turnraft"
 publish = false
 
 [workspace]
@@ -22,11 +23,26 @@ sha2 = "0.10"
 tempfile = "3"
 toml = "0.8"
 toml_edit = "0.22"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4","serde"] }
 walkdir = "2"
 rusqlite = { version = "0.31", features = ["bundled"] }
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
+base64 = "0.22.1"
+serde_yaml = "0.9"
+regex = "1"
+similar = "2"
+semver = "1"
+zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "gif", "jpeg"] }
+
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [profile.dev]
 debug = 0

@@ -3,6 +3,7 @@
 Uses a synthetic conversation, temporary homes and a loopback test endpoint.
 The local endpoint intentionally refuses generation after observing the history.
 """
+from contextlib import contextmanager
 import http.server
 import json
 import os
@@ -20,6 +21,10 @@ PAIRS = [
     ("user", "Which color goes with it?"),
     ("assistant", "The project color is teal."),
 ]
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+IMAGE_URL = "data:image/png;base64," + PNG
+VISUAL = [dict(type="input_text", text="BEFORE-74"), dict(type="input_image", image_url=IMAGE_URL),
+          dict(type="input_text", text="AFTER-74")]
 STAMP = "2026-12-18T01:22:09.000Z"
 
 
@@ -34,7 +39,15 @@ def sample(store, project):
             print(json.dumps(record), file=output)
 
         emit("session_meta", id=session, source="cli", cwd=str(project), timestamp=STAMP)
-        for role, text in PAIRS:
+        for index, (role, text) in enumerate(PAIRS):
+            if index == 1:
+                emit("response_item", type="function_call", name="Bash",
+                     arguments=json.dumps({"command":"echo TOOL-INPUT-74"}), call_id="call_fixture74")
+                emit("response_item", type="function_call", name="Read",
+                     arguments=json.dumps({"file_path": "/sample.png"}), call_id="call_visual74")
+                emit("response_item", type="function_call_output", call_id="call_visual74", output=VISUAL)
+                emit("response_item", type="function_call_output", call_id="call_fixture74",
+                     output="TOOL-OUTPUT-74")
             block = "input_text" if role == "user" else "output_text"
             emit("response_item", type="message", role=role, content=[dict(type=block, text=text)])
             kind = "user_message" if role == "user" else "agent_message"
@@ -49,7 +62,8 @@ def check_order(data):
         offset = text.index(line, offset) + len(line)
 
 
-def check_codex(options, session):
+@contextmanager
+def codex_server(options):
     server = subprocess.Popen(
         ["codex", "app-server"], **options, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     )
@@ -68,14 +82,7 @@ def check_codex(options, session):
     try:
         signal.alarm(30)
         rpc(1, "initialize", dict(clientInfo=dict(name="turnraft_test", version="1.0")))
-        for i, name in enumerate(["thread/read", "thread/resume"], 2):
-            params = dict(threadId=session)
-            if name == "thread/read":
-                params["includeTurns"] = True
-            turns = rpc(i, name, params)["thread"]["turns"]
-            assert len(turns) == 2
-            check_order(turns)
-            print(f"Codex {name} returned both turns")
+        yield rpc
     finally:
         signal.alarm(0)
         server.terminate()
@@ -86,13 +93,25 @@ def check_codex(options, session):
             server.wait()
 
 
-def check_claude(options, session):
+def check_codex(options, session):
+    with codex_server(options) as rpc:
+        for i, name in enumerate(["thread/read", "thread/resume"], 2):
+            params = dict(threadId=session)
+            if name == "thread/read":
+                params["includeTurns"] = True
+            turns = rpc(i, name, params)["thread"]["turns"]
+            assert len(turns) == 2
+            check_order(turns)
+            print(f"Codex {name} returned both turns")
+
+
+def check_models(options, claude_id, codex_id):
     requests = []
 
     class Capture(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["content-length"]))
-            requests.append(json.loads(body).get("messages", []))
+            requests.append(json.loads(body))
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -106,15 +125,53 @@ def check_claude(options, session):
         env = dict(options["env"], ANTHROPIC_BASE_URL=f"http://127.0.0.1:{srv.server_port}",
                    ANTHROPIC_API_KEY="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         try:
+            config = Path(env["CODEX_HOME"]) / "config.toml"
+            config.write_text(
+                'model="gpt-5.4"\nmodel_provider="loopback"\n'
+                '[model_providers.loopback]\nname="Local"\nwire_api="responses"\n'
+                f'base_url="http://127.0.0.1:{srv.server_port}/v1"\n', encoding="utf8"
+            )
+            probe = subprocess.run(
+                ["codex", "exec", "resume", "--skip-git-repo-check", codex_id, "Next sample question"],
+                **options, capture_output=True, timeout=40, check=False
+            )
+            history = next((r["input"] for r in requests if "input" in r and "Next sample question" in json.dumps(r)), None)
+            assert history, f"Missing Codex loopback request: {probe.stderr[-500:]}"
+            check_order(history)
+            assert any(i.get("type") == "function_call" and "TOOL-INPUT-74" in str(i) for i in history)
+            assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
+            calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
+            outputs = [i for i in history if i.get("type") == "function_call_output"]
+            assert calls == ["call_fixture74", "call_visual74"]
+            assert [i["call_id"] for i in outputs] == calls[::-1]
+            assert outputs[0]["output"] == VISUAL
+            print("Codex resumed parallel calls with reverse-order results and the nested PNG")
+            requests.clear()
             subprocess.run(
-                ["claude", "--resume", session, "-p", "Next sample question",
+                ["claude", "--resume", claude_id, "-p", "Next sample question",
                  "--tools", "", "--strict-mcp-config"],
                 **{**options, "env": env}, capture_output=True, timeout=40, check=False
             )
         finally:
             srv.shutdown()
-    request = next(r for r in requests if "Next sample question" in json.dumps(r))
+    request = next(r["messages"] for r in requests if "messages" in r and "Next sample question" in json.dumps(r))
     check_order(request)
+    blocks = [block for msg in request if isinstance(msg.get("content"), list)
+              for block in msg["content"]]
+    assert any(b.get("type")=="tool_use" and b.get("id")=="call_fixture74"
+               and "TOOL-INPUT-74" in str(b.get("input")) for b in blocks)
+    assert any(b.get("type")=="tool_result" and b.get("tool_use_id")=="call_fixture74"
+               and "TOOL-OUTPUT-74" in str(b.get("content")) for b in blocks)
+    calls = [b["id"] for b in blocks if b.get("type") == "tool_use"]
+    outputs = [b for b in blocks if b.get("type") == "tool_result"]
+    assert calls == ["call_fixture74", "call_visual74"]
+    assert [b["tool_use_id"] for b in outputs] == calls[::-1]
+    assert outputs[0]["content"] == [
+        dict(type="text", text="BEFORE-74"),
+        dict(type="image", source=dict(type="base64", media_type="image/png", data=PNG)),
+        dict(type="text", text="AFTER-74"),
+    ]
+    print("Claude Code resumed parallel calls with reverse-order results and the nested PNG")
     print("Claude Code --resume included all four messages in the loopback request")
 
 
@@ -128,6 +185,8 @@ def main(root, cli):
     project.mkdir()
     (home / ".claude").mkdir(parents=True)
     env = dict(HOME=str(home), PATH=os.environ["PATH"], LANG="en_US.UTF-8",
+               HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
+               NO_PROXY="127.0.0.1,localhost",
                CLAUDE_CONFIG_DIR=str(home / ".claude"), CODEX_HOME=str(home / ".codex"))
     options = dict(env=env, cwd=project, text=True)
 
@@ -137,12 +196,91 @@ def main(root, cli):
         ))
 
     session, path = sample(home / ".codex", project)
+    # Set the provider before migration so the imported session is bound to the fixture.
+    (home / ".codex/config.toml").write_text(
+        'model="gpt-5.4"\nmodel_provider="loopback"\n'
+        '[model_providers.loopback]\nname="Local"\nwire_api="responses"\n'
+        'base_url="http://127.0.0.1:1/v1"\n', encoding="utf8"
+    )
     original = path.read_bytes()
     claude = migrate("codex:" + session, "claude")
-    codex = migrate("claude:" + claude["id"], "codex")
+    # Keep a separate client open with its index initialized before publication.
+    with codex_server(options) as rpc:
+        rpc(2, "thread/list", dict(cwd=str(project)))
+        codex = migrate("claude:" + claude["id"], "codex")
+        session_id = codex["id"]
+        copied = Path(codex["path"])
+        before = copied.read_bytes()
+        files = set((home / ".codex/sessions").rglob("*.jsonl"))
+        filters = dict(cwd=str(project), currentAccountOnly=True, useStateDbOnly=True,
+                       includedThreadIds=[session_id])
+        visible = rpc(3, "thread/list", filters)["data"]
+
+        def check_index(*flags):
+            raw = subprocess.check_output(
+                [cli, "codex-check", "codex:" + session_id, "--json", *flags],
+                **options, timeout=15,
+            )
+            assert "SUNSET" not in raw and str(project) not in raw
+            return json.loads(raw)
+
+        status = check_index()
+        assert status["status"] in ("unindexed", "listed") and not status["refresh_attempted"]
+        repaired = check_index("--refresh")
+        assert repaired["status"] == "listed", repaired
+        assert [row["id"] for row in rpc(4, "thread/list", filters)["data"]] == [session_id]
+        assert check_index("--refresh") == dict(status="listed", refresh_attempted=False, custom_home=False)
+        assert copied.read_bytes() == before
+        assert set((home / ".codex/sessions").rglob("*.jsonl")) == files
+        print("Open Codex index:", "listed" if visible else "absent", "→ listed,",
+              "metadata refresh" if repaired["refresh_attempted"] else "no refresh needed",
+              "with unchanged files")
     assert path.read_bytes() == original and claude["count"] == codex["count"] == 4
+    for receipt in (claude, codex):
+        assert receipt["preservation"]["native_pairs"] == 2
+        assert receipt["preservation"]["images"] == 1
+    def verify_copy_history():
+        key = "codex:" + codex["id"]
+        result = json.loads(subprocess.check_output(
+            [cli, "copy-project", str(project), "--to", "claude", "--only", key, "--dry-run", "--json"],
+            **options, timeout=15
+        ))
+        assert result["ready"] == 0 and result["previous"][key] == claude["id"]
+        reverse = json.loads(subprocess.check_output(
+            [cli, "copy", key, "--to", "claude", "--if-new", "--json"],
+            **options, timeout=15
+        ))
+        assert reverse["created"] is False
+        assert reverse["review"]["previous"] == dict(id=claude["id"], status="unchanged")
+        origin = json.loads(subprocess.check_output(
+            [cli, "copy", "claude:" + claude["id"], "--to", "codex", "--if-new", "--json"],
+            **options, timeout=15
+        ))
+        assert origin["created"] is False
+        assert origin["review"]["previous"] == dict(id=codex["id"], status="unchanged")
+        assert origin["review"]["original"] == dict(id=session, status="unchanged")
+
+    verify_copy_history()
     check_codex(options, codex["id"])
-    check_claude(options, claude["id"])
+    verify_copy_history()
+    print("Native Codex read and resume preserved the link to the Claude Code copy")
+    check_models(options, claude["id"], codex["id"])
+
+    # Only change the disposable provider and archive the synthetic copy.
+    config = home / ".codex/config.toml"
+    previous = config.read_text(encoding="utf8")
+    config.write_text(previous.replace("loopback", "other"), encoding="utf8")
+    filtered = check_index("--refresh")
+    assert filtered["status"] == "provider_filtered" and not filtered["refresh_attempted"]
+    config.write_text(previous, encoding="utf8")
+    with codex_server(options) as rpc:
+        rpc(2, "thread/archive", {"threadId": session_id})
+    archived = check_index("--refresh")
+    assert archived["status"] == "archived" and not archived["refresh_attempted"]
+    assert not copied.exists()
+    assert path.read_bytes() == original
+    print("Provider change and Codex archive detected without an index refresh")
+
 
 
 if __name__ == "__main__":

@@ -1,7 +1,22 @@
 //! Local session discovery, preview, and copy-only migration.
+mod activity;
 mod adapters;
+mod doctor;
+pub use doctor::Diagnostics;
+mod history;
+mod image_review;
+pub use history::{Detail, Preservation, ToolBlock};
+use history::{Format, Tools};
+pub use image_review::{ImageReview, ImageStatus};
+mod copies;
+pub use copies::review::{CopyReview, Related};
+mod privacy;
+pub use privacy::Privacy;
 mod project;
+mod scan;
+use scan::Scan;
 mod stores;
+pub mod teams;
 pub use project::{Outcome, ProjectItem, Selection};
 use stores::STORES;
 
@@ -29,11 +44,13 @@ pub enum Role {
 }
 #[derive(Debug, Serialize)]
 pub struct Message {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
     pub role: Role,
     pub text: String,
     pub ts: Option<i64>,
 }
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Skipped {
     pub tools: usize,
     pub reasoning: usize,
@@ -44,6 +61,28 @@ pub struct Chat {
     pub project: PathBuf,
     pub messages: Vec<Message>,
     pub skipped: Skipped,
+}
+impl Chat {
+    // Use the portable record stream for lineage. A client can append local
+    // settings just by opening a conversation. The separate raw file version
+    // still guards writes against any change after preview.
+    fn content_version(&self) -> Result<String> {
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, self)?;
+        for m in &self.messages {
+            // Inline image bytes are deliberately omitted from renderer JSON.
+            if let Some(Detail::Image { data, .. }) = &m.detail {
+                hash.update(Sha256::digest(data.as_bytes()));
+            } else if let Some(Detail::Result { blocks, .. }) = &m.detail {
+                for block in blocks {
+                    if let ToolBlock::Image { data, .. } = block {
+                        hash.update(Sha256::digest(data.as_bytes()));
+                    }
+                }
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
 }
 #[derive(Serialize)]
 pub struct Summary {
@@ -60,6 +99,12 @@ pub struct Catalog {
 }
 #[derive(Serialize)]
 pub struct Preview {
+    #[serde(skip)]
+    excluded: Vec<usize>,
+    #[serde(skip)]
+    hidden_records: usize,
+    pub privacy: Privacy,
+    pub preservation: std::collections::BTreeMap<&'static str, Preservation>,
     pub key: String,
     pub version: String,
     pub chat: Chat,
@@ -68,6 +113,7 @@ pub struct Preview {
 }
 #[derive(Serialize)]
 pub struct Receipt {
+    pub preservation: Preservation,
     pub id: String,
     pub app: String,
     pub path: PathBuf,
@@ -77,6 +123,7 @@ pub struct Receipt {
 }
 
 pub struct Library {
+    journal: copies::Journal,
     homes: HashMap<&'static str, PathBuf>,
 }
 struct Source {
@@ -92,15 +139,37 @@ fn home(variable: &str, default: PathBuf) -> PathBuf {
         .unwrap_or(default)
 }
 
+// XDG variables must be absolute. Relative values could accidentally point
+// into a workspace when a user starts the CLI there.
+fn xdg_root(variable: &str, fallback: PathBuf) -> PathBuf {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(fallback)
+}
+
+fn config_root(base: &Path) -> PathBuf {
+    xdg_root("XDG_CONFIG_HOME", base.join(".config"))
+}
+
+fn desktop_config_root(base: &Path) -> PathBuf {
+    if cfg!(target_os = "linux") {
+        config_root(base)
+    } else {
+        base.join("Library/Application Support")
+    }
+}
+
 impl Library {
     pub fn local() -> Result<Self> {
         let base = dirs::home_dir().context("Cannot locate your home directory")?;
-        let support = base.join("Library/Application Support");
+        let support = desktop_config_root(&base);
         let mut lib = Self::new(
             home("CLAUDE_CONFIG_DIR", base.join(".claude")),
             home("CODEX_HOME", base.join(".codex")),
         );
-        let data = home("XDG_DATA_HOME", base.join(".local/share"));
+        lib.journal = copies::Journal::local(base.join(".turnraft"));
+        let data = xdg_root("XDG_DATA_HOME", base.join(".local/share"));
         lib.homes.extend([
             ("cursor", home("TURNRAFT_CURSOR_HOME", base.clone())),
             (
@@ -133,15 +202,23 @@ impl Library {
     }
     pub fn new(claude: PathBuf, codex: PathBuf) -> Self {
         Self {
+            journal: copies::Journal::default(),
             homes: HashMap::from([("claude", claude), ("codex", codex)]),
         }
     }
 
     // Neither the CLI nor the webview may submit arbitrary filesystem paths.
     fn sources(&self) -> (Vec<Source>, usize) {
+        self.sources_for(None)
+    }
+
+    fn sources_for(&self, agent: Option<&str>) -> (Vec<Source>, usize) {
         let mut sources = vec![];
         let mut unreadable = 0;
         for &app in ADAPTERS {
+            if agent.is_some_and(|name| name != app.name()) {
+                continue;
+            }
             let Some(home) = self.homes.get(app.name()) else {
                 continue;
             };
@@ -181,7 +258,11 @@ impl Library {
     }
 
     pub fn list(&self) -> Catalog {
-        let (files, mut unreadable) = self.sources();
+        let (files, unreadable) = self.sources();
+        self.catalog(&files, unreadable, None)
+    }
+
+    fn catalog(&self, files: &[Source], mut unreadable: usize, agent: Option<&str>) -> Catalog {
         let mut sessions = Vec::new();
         for file in files {
             match summarize(file) {
@@ -191,6 +272,9 @@ impl Library {
             }
         }
         for &store in STORES {
+            if agent.is_some_and(|name| name != store.name()) {
+                continue;
+            }
             let Some(path) = self.homes.get(store.name()).filter(|p| p.exists()) else {
                 continue;
             };
@@ -199,6 +283,14 @@ impl Library {
                 Err(_) => unreadable += 1,
             }
         }
+        // Never bind a title/project from one file to the contents of another.
+        let mut counts = HashMap::new();
+        for row in &sessions {
+            *counts.entry(row.key.clone()).or_insert(0) += 1;
+        }
+        let before = sessions.len();
+        sessions.retain(|row| counts[&row.key] == 1);
+        unreadable += before - sessions.len();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
         Catalog {
             sessions,
@@ -206,29 +298,14 @@ impl Library {
         }
     }
 
-    fn find(&self, key: &str) -> Result<Source> {
-        let mut matches = self.sources().0.into_iter().filter(|s| s.key == key);
-        let file = matches
-            .next()
-            .context("Session not found. Refresh the list.")?;
-        ensure!(
-            matches.next().is_none(),
-            "Duplicate session ID. Resolve the duplicate files first."
-        );
-        Ok(file)
+    pub fn preview(&self, key: &str) -> Result<Preview> {
+        Scan::new(self).recheck(key)
     }
 
-    pub fn preview(&self, key: &str) -> Result<Preview> {
-        let (source, id) = key.split_once(':').context("Invalid session key")?;
-        let (chat, version) = if let Some(store) = STORES.iter().find(|s| s.name() == source) {
-            let path = self.homes.get(source).context("Source unavailable")?;
-            stores::read(*store, path, id)?
-        } else {
-            let file = self.find(key)?;
-            read(file.app, &file.path)?
-        };
+    fn plan(&self, key: &str, source: &str, chat: Chat, version: String) -> Result<Preview> {
         let mut targets = Vec::new();
-        let blocked = if !chat.messages.iter().any(|m| m.role == Role::User) {
+        let mut preservation = std::collections::BTreeMap::new();
+        let blocked = if !chat.messages.iter().any(Message::user_text) {
             Some("no_text")
         } else if !chat.project.is_absolute()
             || chat.project.parent().is_none()
@@ -250,6 +327,7 @@ impl Library {
                 ));
                 if checked_directory(home, &rel, false).is_ok() {
                     targets.push(dest.name());
+                    preservation.insert(dest.name(), chat.preservation(dest.format(), &[]));
                 }
             }
             for &store in STORES {
@@ -259,13 +337,18 @@ impl Library {
                 let Some(path) = self.homes.get(store.name()) else {
                     continue;
                 };
-                if store.writer().is_some_and(|w| w.ready(path, &chat)) {
+                if let Some(writer) = store.writer().filter(|w| w.ready(path, &chat)) {
                     targets.push(store.name());
+                    preservation.insert(store.name(), chat.preservation(writer.format(), &[]));
                 }
             }
             targets.is_empty().then_some("missing_target")
         };
         Ok(Preview {
+            excluded: Vec::new(),
+            hidden_records: 0,
+            privacy: chat.privacy(),
+            preservation,
             key: key.to_string(),
             version,
             chat,
@@ -275,9 +358,22 @@ impl Library {
     }
 
     pub fn migrate(&self, key: &str, to: &str, expected_version: &str) -> Result<Receipt> {
-        self.publish(self.preview(key)?, to, expected_version)
+        self.publish(
+            self.preview(key)?,
+            to,
+            expected_version,
+            &self.journal.open(true)?,
+            copies::Policy::Always,
+        )
     }
-    fn publish(&self, plan: Preview, to: &str, expected_version: &str) -> Result<Receipt> {
+    fn publish(
+        &self,
+        mut plan: Preview,
+        to: &str,
+        expected_version: &str,
+        index: &copies::Index,
+        policy: copies::Policy<'_>,
+    ) -> Result<Receipt> {
         ensure!(
             expected_version == plan.version,
             "The source changed. Refresh and review the new messages."
@@ -286,14 +382,23 @@ impl Library {
             plan.targets.contains(&to),
             "Destination not available for this session"
         );
+        let route = self.route(&plan, self.family(index, &plan)?, to)?;
+        let slot = index.slot(route, policy)?;
+        let preservation = plan
+            .preservation
+            .remove(to)
+            .context("Missing conversion plan")?;
+        let count = plan.chat.text_count();
         if let Some(writer) = STORES
             .iter()
             .find(|s| s.name() == to)
             .and_then(|s| s.writer())
         {
-            return writer.save(&self.homes[to], &plan.chat);
+            plan.chat.prepare(writer.format(), &plan.excluded)?;
+            return writer.save(&self.homes[to], &plan.chat, count, preservation, &slot);
         }
         let dest = adapter(to)?;
+        plan.chat.prepare(dest.format(), &plan.excluded)?;
         let home = &self.homes[to];
         let now = Utc::now();
         let id = Uuid::new_v4();
@@ -309,13 +414,17 @@ impl Library {
         // Re-open what we wrote using the destination reader before publishing it.
         let (copy, _) = read(dest, tmp.path())?;
         verify(&plan.chat, &copy)?;
-        tmp.persist_noclobber(&path)?;
+        slot.publish(&id.to_string(), &copy.content_version()?, || {
+            tmp.persist_noclobber(&path)?;
+            Ok(())
+        })?;
         Ok(Receipt {
             id: id.to_string(),
             app: to.to_string(),
             path,
             project: copy.project,
-            count: copy.messages.len(),
+            count,
+            preservation,
             resume: dest.resume(id),
         })
     }
@@ -352,10 +461,27 @@ fn checked_directory(home: &Path, relative: &Path, create: bool) -> Result<PathB
     Ok(dir)
 }
 
-fn summarize(source: Source) -> Result<Option<Summary>> {
-    let f = File::open(source.path)?;
-    let updated = f
-        .metadata()?
+// A transcript can be replaced after discovery. Reject special files and
+// don't follow a replacement symlink or wait on a FIFO when opening it.
+fn open_transcript(path: &Path) -> Result<(File, fs::Metadata)> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    ensure!(path.symlink_metadata()?.is_file(), "Invalid transcript");
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "Invalid transcript");
+    Ok((file, meta))
+}
+
+fn summarize(source: &Source) -> Result<Option<Summary>> {
+    let (f, meta) = open_transcript(&source.path)?;
+    let updated = meta
         .modified()?
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -398,7 +524,7 @@ fn summarize(source: Source) -> Result<Option<Summary>> {
         }
     }
     Ok(Some(Summary {
-        key: source.key,
+        key: source.key.clone(),
         app: source.app.name(),
         project,
         updated,
@@ -407,9 +533,17 @@ fn summarize(source: Source) -> Result<Option<Summary>> {
 }
 
 fn read(app: &dyn Adapter, path: &Path) -> Result<(Chat, String)> {
+    read_observed(app, path, |_| {})
+}
+
+// Activity also needs native client events that are intentionally excluded from copies.
+fn read_observed(
+    app: &dyn Adapter,
+    path: &Path,
+    mut observe: impl FnMut(&Value),
+) -> Result<(Chat, String)> {
     const LIMIT: u64 = 256 * 1024 * 1024;
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
+    let (file, meta) = open_transcript(path)?;
     ensure!(meta.len() <= LIMIT, "Session larger than 256 MiB");
     let mut reader = app.reader();
     let mut digest = Sha256::new();
@@ -424,6 +558,7 @@ fn read(app: &dyn Adapter, path: &Path) -> Result<(Chat, String)> {
                 format!("Invalid JSON on line {number}. No partial copy was made.")
             })?;
             ensure!(v.is_object(), "Invalid session record at line {number}");
+            observe(&v);
             reader.accept(v)?;
         }
         line.clear();
@@ -444,7 +579,7 @@ fn verify(source: &Chat, copy: &Chat) -> Result<()> {
                 .messages
                 .iter()
                 .zip(&source.messages)
-                .all(|(a, b)| a.role == b.role && a.text == b.text),
+                .all(|(a, b)| a.role == b.role && a.text == b.text && a.detail == b.detail),
         "The destination did not preserve the conversation. No session was created."
     );
     Ok(())
@@ -453,3 +588,6 @@ fn verify(source: &Chat, copy: &Chat) -> Result<()> {
 mod usage;
 pub use usage::Usage;
 pub mod config;
+pub mod desk;
+pub mod pets;
+pub mod skills;

@@ -11,3 +11,7 @@
 *.sqlite*
 *.db
 *.vscdb*
+
+__pycache__/
+.ruff_cache/
+/scripts/node_modules/

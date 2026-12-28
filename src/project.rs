@@ -1,17 +1,36 @@
 //! Batch plans contain metadata only. Each conversation is validated and
 //! published independently, so one bad transcript need not lose other copies.
-use crate::{Library, Receipt, Skipped};
+use crate::{copies::Policy, Library, Receipt, Skipped};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Serialize)]
 pub struct ProjectItem {
+    /// Present in the target's current project list. False does not imply deletion.
+    pub listed: BTreeMap<&'static str, bool>,
+    /// Unchanged descendants returning to their original store. Null means
+    /// the original ID cannot be resolved in the current project list.
+    pub originals: BTreeMap<&'static str, Option<String>>,
+    /// Other selected sources from the same version yield one copy per target.
+    pub duplicates: BTreeMap<&'static str, String>,
+    #[serde(skip)]
+    family: Option<crate::copies::Family>,
+    /// For a project-wide filter, keep the reviewed destination
+    /// separate from the source version used by image inspection.
+    #[serde(skip)]
+    pub filter_token: Option<String>,
+    pub copies: BTreeMap<&'static str, String>,
+    pub preservation: BTreeMap<&'static str, crate::Preservation>,
     pub key: String,
     pub version: String,
     pub targets: Vec<&'static str>,
     pub count: usize,
     pub skipped: Skipped,
+    pub privacy: crate::Privacy,
     pub issue: Option<String>,
 }
 
@@ -23,6 +42,7 @@ pub struct Selection {
 
 #[derive(Serialize)]
 pub struct Outcome {
+    pub previous: Option<String>,
     pub key: String,
     pub receipt: Option<Receipt>,
     pub error: Option<String>,
@@ -43,31 +63,132 @@ fn validate<'a>(project: &Path, keys: impl Iterator<Item = &'a str>) -> Result<(
 
 impl Library {
     pub fn preview_project(&self, project: &Path, keys: &[String]) -> Result<Vec<ProjectItem>> {
+        self.plan_project(project, keys, None, false)
+    }
+
+    pub fn preview_project_without_images(
+        &self,
+        project: &Path,
+        keys: &[String],
+        to: &str,
+    ) -> Result<Vec<ProjectItem>> {
+        self.plan_project(project, keys, Some(to), false)
+    }
+
+    pub fn preview_project_hiding_sensitive(
+        &self,
+        project: &Path,
+        keys: &[String],
+        to: &str,
+    ) -> Result<Vec<ProjectItem>> {
+        self.plan_project(project, keys, Some(to), true)
+    }
+
+    fn plan_project(
+        &self,
+        project: &Path,
+        keys: &[String],
+        exclude_for: Option<&str>,
+        hide_sensitive: bool,
+    ) -> Result<Vec<ProjectItem>> {
         validate(project, keys.iter().map(String::as_str))?;
+        let index = self.journal.open(false)?;
         let mut items = Vec::with_capacity(keys.len());
+        let mut scan = crate::Scan::new(self);
         for key in keys {
-            let result = self.preview(key).and_then(|p| {
+            let result = scan.preview(key).and_then(|p| {
                 ensure!(
                     p.chat.project == project,
                     "Session belongs to another project"
                 );
+                let mut filter_token = None;
+                let p = if let Some(to) = exclude_for {
+                    let plan = if hide_sensitive {
+                        p.hiding_sensitive()?
+                    } else {
+                        p.excluding_all()?
+                    };
+                    if (!plan.excluded.is_empty() || plan.hidden_records > 0)
+                        && plan.targets.contains(&to)
+                    {
+                        filter_token = Some(self.review_copy(&plan, to)?.token);
+                    }
+                    plan
+                } else {
+                    p
+                };
+                let mut copies = BTreeMap::new();
+                let mut listed = BTreeMap::new();
+                let mut originals = BTreeMap::new();
+                let mut family = None;
+                if index.available() && !p.targets.is_empty() {
+                    let source = self.family(&index, &p)?;
+                    family = Some(source);
+                    for &to in &p.targets {
+                        let route = self.route(&p, source, to)?;
+                        if let Some(id) = index.previous(route)? {
+                            listed.insert(to, scan.listed(to, &id, project));
+                            copies.insert(to, id);
+                        } else if let Some(digest) = route.original() {
+                            let id = scan.original(to, digest, project);
+                            listed.insert(to, id.is_some());
+                            originals.insert(to, id);
+                        }
+                    }
+                }
                 Ok(ProjectItem {
+                    originals,
+                    duplicates: BTreeMap::new(),
+                    family,
+                    filter_token,
+                    listed,
+                    copies,
                     key: key.clone(),
                     version: p.version,
                     targets: p.targets,
-                    count: p.chat.messages.len(),
+                    count: p.chat.text_count(),
+                    preservation: p.preservation,
                     skipped: p.chat.skipped,
+                    privacy: p.privacy,
                     issue: p.blocked.map(str::to_owned),
                 })
             });
             items.push(result.unwrap_or_else(|e| ProjectItem {
+                originals: BTreeMap::new(),
+                duplicates: BTreeMap::new(),
+                family: None,
+                filter_token: None,
+                listed: Default::default(),
+                copies: Default::default(),
                 key: key.clone(),
                 version: String::new(),
                 targets: vec![],
                 count: 0,
+                preservation: Default::default(),
                 skipped: Skipped::default(),
+                privacy: Default::default(),
                 issue: Some(e.to_string()),
             }));
+        }
+        // Prefer the original source to a copy that may have lost a tool or
+        // image on the way. Never combine unrelated sessions by title or text.
+        let mut chosen = HashMap::new();
+        for (i, item) in items.iter().enumerate() {
+            let Some(family) = item.family else { continue };
+            for &to in &item.targets {
+                let rank = (family.depth, i);
+                let best = chosen.entry((family.id, to)).or_insert(rank);
+                *best = rank.min(*best);
+            }
+        }
+        for item in &mut items {
+            let Some(family) = item.family else { continue };
+            for &to in &item.targets {
+                let winner = chosen[&(family.id, to)].1;
+                if keys[winner] != item.key {
+                    item.duplicates.insert(to, keys[winner].clone());
+                }
+            }
         }
         Ok(items)
     }
@@ -78,28 +199,144 @@ impl Library {
         to: &str,
         items: &[Selection],
     ) -> Result<Vec<Outcome>> {
+        self.copy_project(project, to, items, false)
+    }
+
+    pub fn copy_project(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+        again: bool,
+    ) -> Result<Vec<Outcome>> {
+        self.run_project(project, to, items, &HashMap::new(), &HashSet::new(), |_| {
+            if again {
+                Policy::Always
+            } else {
+                Policy::First
+            }
+        })
+    }
+
+    /// Only explicitly checked rows can replace their exact previous receipt.
+    /// Newly copied sessions that appeared during confirmation are skipped.
+    pub fn copy_reviewed_project(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+        repeats: &HashMap<String, String>,
+    ) -> Result<Vec<Outcome>> {
+        self.copy_project_excluding(project, to, items, repeats, &HashMap::new())
+    }
+
+    /// An image-filtered row carries its single-copy review token instead of
+    /// the raw version. Dropping or changing the exclusion list fails closed.
+    pub fn copy_project_excluding(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+        repeats: &HashMap<String, String>,
+        excluded: &HashMap<String, Vec<usize>>,
+    ) -> Result<Vec<Outcome>> {
+        self.copy_project_filtered(project, to, items, repeats, excluded, &HashSet::new())
+    }
+
+    pub fn copy_project_filtered(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+        repeats: &HashMap<String, String>,
+        excluded: &HashMap<String, Vec<usize>>,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<Outcome>> {
+        let keys: HashSet<_> = items.iter().map(|s| &s.key).collect();
+        ensure!(
+            hidden
+                .iter()
+                .all(|key| keys.contains(key) && !excluded.contains_key(key)),
+            "Unexpected or conflicting copy filters"
+        );
+        ensure!(
+            excluded
+                .iter()
+                .all(|(k, v)| keys.contains(k) && !v.is_empty()),
+            "Unexpected image selection"
+        );
+        ensure!(
+            repeats.keys().all(|k| keys.contains(k)),
+            "Unexpected repeat selection"
+        );
+        self.run_project(project, to, items, excluded, hidden, |key| {
+            match repeats.get(key) {
+                Some(id) if id == "@origin" => Policy::Return,
+                Some(id) => Policy::Reviewed(id),
+                None => Policy::First,
+            }
+        })
+    }
+
+    fn run_project<'a>(
+        &self,
+        project: &Path,
+        to: &str,
+        items: &[Selection],
+        excluded: &HashMap<String, Vec<usize>>,
+        hidden: &HashSet<String>,
+        policy: impl Fn(&str) -> Policy<'a>,
+    ) -> Result<Vec<Outcome>> {
         validate(project, items.iter().map(|s| s.key.as_str()))?;
+        let index = self.journal.open(true)?;
+        let mut scan = crate::Scan::new(self);
         Ok(items
             .iter()
             .map(|s| {
-                let result = self.preview(&s.key).and_then(|plan| {
+                let result = scan.recheck(&s.key).and_then(|plan| {
                     ensure!(
                         plan.chat.project == project,
                         "Session belongs to another project"
                     );
-                    self.publish(plan, to, &s.version)
+                    if hidden.contains(&s.key) || excluded.contains_key(&s.key) {
+                        let plan = if hidden.contains(&s.key) {
+                            ensure!(
+                                plan.privacy.records > 0,
+                                "Copy preview expired. Review the source again."
+                            );
+                            plan.hiding_sensitive()?
+                        } else {
+                            plan.excluding(&excluded[&s.key])?
+                        };
+                        let review = self.review_copy(&plan, to)?;
+                        ensure!(
+                            s.version == review.token,
+                            "Copy preview expired. Review the source and destination again."
+                        );
+                        let version = plan.version.clone();
+                        self.publish(plan, to, &version, &index, policy(&s.key))
+                    } else {
+                        self.publish(plan, to, &s.version, &index, policy(&s.key))
+                    }
                 });
                 match result {
                     Ok(receipt) => Outcome {
+                        previous: None,
                         key: s.key.clone(),
                         receipt: Some(receipt),
                         error: None,
                     },
-                    Err(e) => Outcome {
-                        key: s.key.clone(),
-                        receipt: None,
-                        error: Some(e.to_string()),
-                    },
+                    Err(e) => {
+                        let previous = e
+                            .downcast_ref::<crate::copies::Previous>()
+                            .map(|p| p.0.clone());
+                        Outcome {
+                            key: s.key.clone(),
+                            receipt: None,
+                            error: previous.is_none().then(|| e.to_string()),
+                            previous,
+                        }
+                    }
                 }
             })
             .collect())

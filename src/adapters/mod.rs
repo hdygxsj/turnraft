@@ -1,9 +1,10 @@
 //! Native storage adapters only see the common conversation format.
 mod claude;
 mod codex;
+pub(crate) use codex::header as codex_header;
 mod qoder;
 
-use crate::{Chat, Message, Role, Skipped};
+use crate::{Chat, Detail, Format, Message, Role, Skipped, Tools};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -14,6 +15,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) trait Adapter: Sync {
+    fn format(&self) -> Format;
     fn name(&self) -> &'static str;
     fn resume(&self, id: Uuid) -> String;
     fn root(&self) -> &'static str;
@@ -82,7 +84,7 @@ pub(super) fn visible(
     if text.trim().is_empty() {
         return None;
     }
-    Some(Message { role, text, ts })
+    Some(Message::plain(role, text, ts))
 }
 
 fn is_client_context(text: &str) -> bool {
@@ -109,5 +111,56 @@ fn role(v: &Value) -> Option<Role> {
         "user" => Some(Role::User),
         "assistant" => Some(Role::Assistant),
         _ => None,
+    }
+}
+
+// Split mixed content only at a record boundary, retaining text on both sides.
+pub(crate) fn blocks(chat: &mut Chat, r: Role, value: &Value, ts: Option<i64>) {
+    let Some(items) = value.as_array() else {
+        if let Some(m) = visible(r, value, ts, &mut chat.skipped) {
+            chat.messages.push(m);
+        }
+        return;
+    };
+    let mut pending = Vec::new();
+    for b in items {
+        if let Some(text) = crate::history::text_block(b) {
+            if r == Role::User && is_client_context(text) {
+                chat.skipped.other += 1;
+            } else {
+                pending.push(text);
+            }
+            continue;
+        }
+        flush(chat, r, &mut pending, ts);
+        match b["type"].as_str() {
+            Some("tool_use" | "server_tool_use") if r == Role::Assistant => {
+                chat.push_tool(Message::call(&b["name"], &b["id"], &b["input"], ts))
+            }
+            Some("tool_result") => {
+                let m = Message::result(
+                    &b["tool_use_id"],
+                    &b["content"],
+                    b["is_error"] == true,
+                    ts,
+                    &mut chat.skipped,
+                );
+                chat.push_tool(m);
+            }
+            Some("thinking" | "reasoning") => chat.push_summary(b, ts),
+            Some("redacted_thinking") => chat.skipped.reasoning += 1,
+            Some("image" | "input_image" | "file" | "document" | "input_file") => {
+                chat.push_attachment(b, r, ts)
+            }
+            _ => chat.skipped.other += 1,
+        }
+    }
+    flush(chat, r, &mut pending, ts);
+}
+fn flush(chat: &mut Chat, r: Role, parts: &mut Vec<&str>, ts: Option<i64>) {
+    let text = parts.join("\n");
+    parts.clear();
+    if !text.trim().is_empty() {
+        chat.messages.push(Message::plain(r, text, ts));
     }
 }

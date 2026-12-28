@@ -1,0 +1,353 @@
+body {
+  background: transparent;
+  margin: 0;
+  font: 12px/1.4 system-ui;
+  color: #203936;
+  overflow: hidden;
+  user-select: none;
+}
+button {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: none;
+  position: fixed;
+  cursor: pointer;
+}
+#sail {
+  bottom: 0;
+  left: 20px;
+  width: 140px;
+  height: 104px;
+  cursor: grab;
+}
+#sail:active {
+  cursor: grabbing;
+}
+#bubble,
+#dismiss {
+  background: #f9fffc;
+  border: 1px solid #b8d4cb;
+  border-radius: 14px;
+  color: #184d46;
+  box-shadow: 0 3px 6px #152c3222;
+}
+#bubble {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 103px;
+  padding: 7px 9px;
+  max-height: 34px;
+  overflow: hidden;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#dismiss {
+  opacity: 0;
+  right: 7px;
+  bottom: 76px;
+  width: 22px;
+  height: 22px;
+  font-size: 16px;
+  z-index: 1;
+}
+body:hover #dismiss,
+#dismiss:focus-visible {
+  opacity: 1;
+}
+#tail {
+  transform-origin: 110px 60px;
+  animation: wave 3s ease-in-out infinite;
+}
+#boat {
+  transform-origin: 74px 84px;
+  animation: drift 4s ease-in-out infinite;
+}
+#eyes {
+  transform-origin: 70px 40px;
+  animation: blink 5s ease infinite;
+}
+#sail:hover #cat,
+body:has(#bubble:not([hidden])) #cat {
+  transform: translateY(-4px);
+}
+#cat {
+  transition: transform 0.22s ease-out;
+}
+@keyframes wave {
+  50% {
+    transform: rotate(-15deg);
+  }
+}
+@keyframes drift {
+  0%,
+  100% {
+    transform: rotate(-2deg);
+  }
+  50% {
+    transform: translateY(3px) rotate(2deg);
+  }
+}
+@keyframes blink {
+  0%,
+  42%,
+  47%,
+  100% {
+    transform: scaleY(1);
+  }
+  45% {
+    transform: scaleY(0.05);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+#sail svg,
+.pet-sprite {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.pet-sprite.pixel {
+  image-rendering: pixelated;
+}
+.pinned #sail {
+  top: 0;
+  bottom: auto;
+  height: 82px;
+  width: 100px;
+  left: 40px;
+}
+.pinned #sail svg,
+.pinned #sail .pet-sprite {
+  object-position: center top;
+}
+.pinned #bubble {
+  top: 85px;
+  bottom: auto;
+}
+.pinned #dismiss {
+  top: 9px;
+  bottom: auto;
+  right: 17px;
+}
+body[data-mood="pet"] #boat,
+body[data-mood="success"] #boat {
+  animation: cheer 0.65s ease-in-out 2;
+}
+body[data-mood="error"] #boat {
+  animation: shake 0.27s ease-in-out 3;
+}
+body[data-mood="work"] #tail {
+  animation-duration: 0.6s;
+}
+@keyframes cheer {
+  50% {
+    transform: translateY(-7px) rotate(-5deg);
+  }
+}
+@keyframes shake {
+  50% {
+    transform: translateX(4px) rotate(3deg);
+  }
+}
+#pet-menu:not([hidden]) {
+  display: grid;
+  position: fixed;
+  inset: 5px;
+  z-index: 3;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  border: 1px solid #cfded8;
+  box-shadow: 0 2px 5px #19383518;
+  background: #fcfffe;
+  border-radius: 16px;
+  padding: 8px;
+  gap: 4px;
+}
+#pet-menu .pet-summary {
+  grid-column: span 2;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #18594b;
+}
+#pet-menu .pet-summary #level {
+  padding-inline: 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  height: 19px;
+  color: #18594b;
+}
+#pet-menu button {
+  position: static;
+  font: 500 12px system-ui;
+  color: #263f3c;
+  border-radius: 7px;
+  background: #edf5f2;
+  height: 30px;
+}
+#pet-menu #back {
+  position: absolute;
+  right: 8px;
+  top: 6px;
+  width: 22px;
+  height: 22px;
+  font-size: 16px;
+  background: none;
+}
+#pet-menu button:hover {
+  background: #d7ebe3;
+  color: #0e614e;
+}
+#pet-menu [data-key="place"] {
+  background: #155e50;
+  color: white;
+}
+#pet-menu [data-key="place"]:hover {
+  background: #10493e;
+  color: white;
+}
+.grounded #sail::before {
+  content: "";
+  position: absolute;
+  bottom: 1px;
+  left: 25%;
+  width: 50%;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #19272442, transparent 72%);
+  z-index: -1;
+}
+.grounded #sail .pet-sprite {
+  object-position: center bottom;
+}
+body:not(.grounded)[data-stride] #sail {
+  animation: step 0.46s ease-in-out infinite alternate;
+}
+@keyframes step {
+  to {
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+#pet-menu:has(#jump:not([hidden])) {
+  gap: 3px;
+}
+#pet-menu:has(#jump:not([hidden])) > button:not(#back) {
+  height: 25px;
+}
+#pet-menu #jump {
+  grid-column: span 2;
+  color: #155e50;
+  font-weight: 600;
+}
+.grounded #sail {
+  transform-origin: center bottom;
+}
+body[data-air] #sail::before {
+  opacity: 0;
+}
+
+/* The pet is outside the window. Face the near hand towards the glass. */
+body[data-air="slide-left"],
+body[data-air="climb-left"] {
+  --face: 1;
+  --hand: 23px;
+}
+body[data-air="slide-right"],
+body[data-air="climb-right"] {
+  --face: -1;
+  --hand: -23px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  body[data-air^="slide-"] #sail > :is(svg, .pet-sprite) {
+    transform-origin: 50% 55%;
+    animation: grip 620ms ease-in-out infinite alternate;
+  }
+  body[data-air^="slide-"] #sail::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    left: calc(50% + var(--hand));
+    bottom: 60%;
+    width: 2px;
+    height: 14px;
+    border-radius: 2px;
+    background: linear-gradient(transparent, #faffff);
+    box-shadow: 0 1px 3px #16494144;
+    animation: slip 430ms ease-out infinite;
+  }
+}
+@keyframes grip {
+  from {
+    transform: scaleX(var(--face)) rotate(6deg);
+  }
+  to {
+    transform: scaleX(var(--face)) rotate(11deg) translateY(-2px);
+  }
+}
+@keyframes slip {
+  from {
+    transform: translateY(6px);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.9;
+  }
+  to {
+    transform: translateY(-25px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body[data-air^="climb-"] #sail > :is(svg, .pet-sprite) {
+    transform-origin: 50% 60%;
+    animation: pull-up 420ms ease-in-out infinite;
+  }
+  body[data-air^="climb-"] #sail::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    left: calc(50% + var(--hand) - 3px);
+    bottom: 64%;
+    width: 6px;
+    height: 3px;
+    border-radius: 3px;
+    background: #fffde7;
+    box-shadow: 0 1px 2px #2f351599;
+    animation: handhold 420ms ease-in-out infinite;
+  }
+}
+@keyframes pull-up {
+  0%,
+  100% {
+    transform: scaleX(var(--face)) rotate(9deg) translateY(1px);
+  }
+  45% {
+    transform: scaleX(var(--face)) rotate(-4deg) translateY(-3px);
+  }
+}
+@keyframes handhold {
+  0% {
+    transform: translateY(-7px);
+    opacity: 0;
+  }
+  20%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(16px);
+    opacity: 0;
+  }
+}

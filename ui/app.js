@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+const invoke = (cmd,args) => callNative(cmd,args);
 const names = {
   claude: "Claude Code",
   codex: "Codex",
@@ -11,33 +11,35 @@ const names = {
   opencode: "OpenCode",
 };
 const labels = {
+  ...managementLabels, ...deskLabels,
   ...toolLabels,
+  ...skillLabels,
   ...providerLabels,
   projects: ["项目", "Projects"],
-  batch: ["批量迁移", "Batch migrate"],
+  batch: ["批量复制", "Batch copy"],
   exitBatch: ["返回会话", "Back to chat"],
   projectSearch: ["搜索项目或路径", "Search projects or paths"],
   projectCount: [" 个项目", " projects"],
   selectAll: ["全选", "Select all"],
 
   selection: ["已选", "Selected"],
-  projectMove: ["迁移项目", "Migrate project"],
-  selectedMove: ["迁移所选", "Migrate selected"],
+  projectMove: ["复制项目", "Copy project"],
+  selectedMove: ["复制所选", "Copy selected"],
   copies: [
     "每条会话单独创建副本，保留原会话。",
     "Separate copies. Originals stay intact.",
   ],
   viewCopies: ["查看副本", "View copies"],
   checking: ["正在检查所选会话…", "Checking sessions…"],
-  writing: ["正在迁移…", "Migrating…"],
-  projectResult: ["迁移结果", "Migration results"],
+  writing: ["正在复制…", "Copying…"],
+  projectResult: ["复制结果", "Copy results"],
   sameAgent: ["已在目标 Agent 中", "Already in destination agent"],
   unavailable: ["目标不可用", "Destination unavailable"],
-  omitted: ["未迁移", "Excluded"],
+  omitted: ["未复制", "Excluded"],
   failed: ["失败", "Failed"],
   created: ["已创建", "Created"],
   noneReady: [
-    "所选会话没有可用的迁移目标。",
+    "所选会话没有可用的复制目标。",
     "No available destination for the selected sessions.",
   ],
   include: ["选择会话", "Select session"],
@@ -46,7 +48,7 @@ const labels = {
   agents: ["全部 Agent", "All agents"],
   browse: ["工作区与项目", "Workspaces and projects"],
   findFolder: ["搜索工作区或文件夹", "Find a workspace or folder"],
-  migrate: ["迁移", "Migrate"],
+  copyTo: ["复制到…", "Copy to…"],
   cursorSource: [
     "Cursor 本地记录，可能缺少历史消息。",
     "Cursor transcript may omit older messages.",
@@ -63,11 +65,8 @@ const labels = {
     "如果 OpenCode 没有可用的历史模型，请在继续时选择模型。",
     "Select a model in OpenCode if no previous model is available.",
   ],
-  desktop: [
-    "在 New Qoder 中打开对应项目查看副本。",
-    "Open the project in New Qoder to find your copy.",
-  ],
   recent: ["最近更新", "Recent first"],
+  diagnostics: ["环境诊断", "Diagnostics"],
   reload: ["重新扫描会话", "Rescan sessions"],
   local: ["仅在本机处理", "Local only"],
   unreadable: [" 项不可读取", " unreadable entries"],
@@ -94,21 +93,22 @@ const labels = {
   tools: ["工具记录", "tool records"],
   reasoning: ["推理记录", "reasoning items"],
   other: ["其他内容", "other items"],
-  confirm: ["选择迁移目标", "Choose a destination"],
+  confirm: ["复制到", "Choose a destination"],
   cancel: ["取消", "Cancel"],
   write: ["创建副本", "Create copy"],
   privacy: [
-    "继续对话时，目标应用可能会将消息发送给模型服务商。",
-    "Continuing the chat may share its history with the destination’s model provider.",
+    "工具参数和输出可能含密钥或文件内容。继续对话时，目标应用可能将历史记录发送给模型服务商。",
+    "Tool records can include secrets and file contents. Resuming may send the history to the new model provider.",
   ],
-  success: ["新会话已创建", "Session created"],
   open: ["查看副本", "View copy"],
   close: ["关闭", "Close"],
   copy: ["复制", "Copy"],
+  copyMessage: ["复制消息", "Copy message"],
+  copyCode: ["复制代码", "Copy code"],
   copied: ["已复制", "Copied"],
   error: ["操作未完成", "Could not complete operation"],
   readingError: ["无法读取会话", "Unable to read session"],
-  no_text: ["没有可迁移的用户正文", "No user text to copy"],
+  no_text: ["没有可复制的用户正文", "No user text to copy"],
   missing_project: [
     "原项目目录不存在或不可用",
     "Original project directory unavailable",
@@ -131,26 +131,36 @@ const date = (ts) => fmt(ts, { month: "short", day: "numeric" });
 const clock = (ts) =>
   fmt(ts, { hour: "2-digit", minute: "2-digit", hour12: false });
 const state = {
+  catalog: [],
+  archived: false,
   rows: [],
   filter: "all",
   folder: null,
   key: null,
   plan: null,
-  receipt: null,
   epoch: 0,
   scan: 0,
   busy: false,
   unreadable: 0,
 };
-const paths = {
-  duplicate: "M9 9h12v12H9zM5 15H3V3h12v2",
+const paths = { ...deskPaths,
+  skills: "m12 3 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
+  document: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5",
+  disable: "M8 5v14m8-14v14",
+  enable: "M6 4l13 8-13 8z",
+  dots: "M5 12h.1M12 12h.1M19 12h.1",
+  pin: "m15 3 6 6-2 1-5 5-1 5-9-9 5-1 5-5zM9 15l-6 6",
+  archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+  unarchive: "M4 15v5h16v-5M12 16V3m-5 5 5-5 5 5",
+  identifier: "M10 4 6 20m12-16-4 16M4 9h17M3 15h17",
+  duplicate: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2",
   eye: "M2 12S6 5 12 5s10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   hideKey: "M3 3l18 18M10 5a12 12 0 0 1 12 7l-3 4M6 7l-4 5s4 7 10 7l4-1",
   grip: "M9 5v1m0 5v1m0 5v1m6-13v1m0 5v1m0 5v1",
   plug: "m9 3 6 6m-8 2 6 6m-9 3 5-5m3-11 7 7-4 4-7-7zM15 6l4-4m-1 7 4-4",
-  batch: "M3 5h4v4H3zM3 15h4v4H3zM11 7h10M11 17h10",
+  batch: "M3 6l2 2 3-4m3 2h10M3 16l2 2 3-4m3 2h10",
   usage: "M4 20V11m8 9V4m8 16V8",
-  api: "M10 14a6 6 0 1 1 4 4L11 21H7v-3H4v-4h6Zm7-6h.01",
+  api: "M13 4a6 6 0 1 1-1.2 9.5L9 16H6v3H3v-4l7.5-7.5A6 6 0 0 1 13 4ZM17 7h.01",
   add: "M12 5v14M5 12h14",
   refresh:
     "M20 5v6h-6M4 19v-6h6M5.2 8a8 8 0 0 1 14.6 2M18.8 16a8 8 0 0 1-14.6-2",
@@ -160,6 +170,7 @@ const paths = {
   user: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
   sessions:
     "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 9h8m-8 4h5",
+  dismissImage: "M6 6l12 12M6 18 18 6",
   right: "m9 6 6 6-6 6",
   back: "m15 6-6 6 6 6",
   folder:
@@ -427,6 +438,32 @@ function skips(plan) {
   if (plan.key.startsWith("cursor:")) return t("cursorSource") + " " + detail;
   return plan.key.startsWith("trae:") ? t("snapshot") + " " + detail : detail;
 }
+function transferSummary(plans, to) {
+  if (!to) return "";
+  const counts = {};
+  for (const plan of plans) {
+    for (const [key, count] of Object.entries(plan.preservation?.[to] || {}))
+      counts[key] = (counts[key] || 0) + count;
+  }
+  const lines = [];
+  const add = (n, cn, one, many) => {
+    if (n) lines.push(n + " " + (zh ? cn : n === 1 ? one : many));
+  };
+  add(counts.hidden_records, "条记录已隐藏", "record withheld", "records withheld");
+  add(counts.native_pairs, "对原生工具调用与结果", "native tool pair", "native tool pairs");
+  add(counts.tool_text, "条工具记录转为历史文本", "tool record as text", "tool records as text");
+  add(counts.summaries, "条推理摘要转为文本", "summary as text", "summaries as text");
+  const attached = counts.tool_attachments || 0;
+  add(counts.images - attached, "张内嵌图片", "embedded image", "embedded images");
+  add(attached, "张图片附在工具结果的文字后", "image attached after tool output", "images attached after tool output");
+  add(counts.references, "个附件仅保留引用", "attachment reference only", "attachment references only");
+  add(counts.excluded_images, "张图片由你排除", "image excluded by you", "images excluded by you");
+  add(counts.omitted_images, "张图片无法复制", "image omitted", "images omitted");
+  if (counts.images)
+    lines.push(zh ? "未检查图片中的敏感信息。" : "Images have not been scanned for secrets.");
+  return lines.join("\n");
+}
+
 function renderReader(row, p) {
   $("project-panel").hidden = true;
   $("empty").hidden = true;
@@ -438,52 +475,35 @@ function renderReader(row, p) {
   $("cwd").title = p.chat.project || t("unknown");
   $("cwd").textContent = basename(p.chat.project);
   const msgs = p.chat.messages;
-  $("amount").textContent = msgs.length + t("text");
-  const stream = $("stream");
-  stream.replaceChildren();
-  stream.scrollTop = 0;
-  let offset = 0;
-  function page() {
-    const end = Math.min(offset + 80, msgs.length);
-    for (; offset < end; offset++) {
-      const m = msgs[offset],
-        person = m.role === "user" ? "user" : row.app;
-      const a = el("article"),
-        head = el("div", "sender"),
-        avatar = el("span", "avatar " + person);
-      avatar.append(icon(person));
-      head.append(avatar, person === "user" ? t("user") : names[row.app]);
-      if (m.ts) head.append(el("time", "", clock(m.ts)));
-      a.append(head, el("p", "", m.text));
-      stream.append(a);
-    }
-    if (offset < msgs.length) {
-      const more = el("button", "secondary", t("more"));
-      more.onclick = () => {
-        more.remove();
-        page();
-      };
-      stream.append(more);
-    }
-  }
-  page();
+  $("amount").textContent = msgs.filter((m) => !m.detail).length + t("text");
+  renderStream(msgs, row.app);
   $("scope").textContent = p.blocked ? t(p.blocked) : "";
-  $("skips").textContent = skips(p) === t("source") ? "" : skips(p);
+  const detail = skips(p);
+  $("skips").textContent = [historyCounts(msgs), detail === t("source") ? "" : detail]
+    .filter(Boolean).join("\n");
+  addImageReview($("skips"), [p]);
+  $("actions").hidden = !p.targets.length && !p.blocked && !$("skips").textContent;
   $("choices").replaceChildren();
   if (!p.targets.length) return;
-  const button = el("button", "primary", t("migrate"));
-  button.append(icon("arrow"));
+  const button = el("button", "primary", t("copyTo"));
+  button.prepend(icon("duplicate"));
   button.setAttribute("aria-haspopup", "dialog");
   button.onclick = () => review(row, p);
   $("choices").append(button);
 }
 async function select(row) {
   if (state.busy) return;
+  for (const b of document.querySelectorAll(".session-row"))
+    b.setAttribute("aria-current", String(b.dataset.key === row.key));
+  // A local title or pin edit should not reset the reader's scroll or open details.
+  if (state.plan?.key === row.key && !$("reader").hidden) {
+    $("title").textContent = row.title || t("untitled");
+    $("title").title = row.title;
+    return;
+  }
   const n = ++state.epoch;
   state.key = row.key;
   state.plan = null;
-  for (const b of document.querySelectorAll(".session-row"))
-    b.setAttribute("aria-current", String(b.dataset.key === row.key));
   notice(t("reading"));
   try {
     const p = await invoke("preview", { key: row.key });
@@ -494,8 +514,9 @@ async function select(row) {
     if (n === state.epoch) notice(t("readingError"), String(e));
   }
 }
-async function scan(preferred) {
+async function scan(preferred, copy) {
   if (state.busy) return;
+  dismissItemMenu();
   const n = ++state.scan;
   ++state.epoch;
   $("reload").disabled = true;
@@ -504,19 +525,20 @@ async function scan(preferred) {
   try {
     const catalog = await invoke("sessions");
     if (n !== state.scan) return;
-    state.rows = catalog.sessions;
-    if (
-      state.filter !== "all" &&
-      !state.rows.some((r) => r.app === state.filter)
-    )
-      state.filter = "all";
-    const scope = sessionFilters.scoped(state.rows, state.filter);
-    if (
-      state.folder &&
-      !scope.some((r) => sessionFilters.matches(r.project, state.folder))
-    )
-      state.folder = null;
-    renderFilters();
+    if (copy) {
+      // Never let the normal list fallback silently open a different session.
+      if (!catalog.sessions.some((r) => r.key === preferred && r.project === copy.project && r.app === copy.app)) {
+        projectError(txt("目标项目中未列出这份副本。请在目标端检查它是否已移动、归档或删除。", "This copy is no longer listed in the target project. Check whether it was moved, archived or deleted."));
+        return;
+      }
+      state.archived = metadata.get(preferred)?.archived === true;
+      batchMode = false;
+      state.filter = copy.app;
+      state.folder = { workspace: false, path: copy.project };
+      $("search").value = "";
+    }
+    state.catalog = catalog.sessions;
+    refreshLibrary();
     if (menu) renderTree();
     state.unreadable = catalog.unreadable;
     state.key = null;
@@ -535,19 +557,40 @@ async function scan(preferred) {
 function review(row, plan) {
   $("description").removeAttribute("title");
   $("excluded").hidden = true;
+  $("copy-records").hidden = true;
   $("write").textContent = t("write");
   $("confirm-title").textContent = t("confirm");
-  const count = plan.chat.messages.length;
-  $("description").textContent = zh
+  const count = plan.chat.messages.filter((m) => !m.detail).length;
+  const describe = (count) => $("description").textContent = zh
     ? `从 ${names[row.app]} 复制 ${count} 条消息，保留原会话。`
     : `Copy ${count} ${count === 1 ? "message" : "messages"} from ${names[row.app]}. The original stays intact.`;
   const detail = skips(plan);
-  $("losses").textContent = detail;
-  $("losses").hidden = detail === t("source");
+  const check = singleCopyReview(row, plan, choose);
+  const edits = imageEdits(choose);
+  function choose(to) {
+    const hiding = check.hiding();
+    const excluded = hiding ? [] : edits.numbers(row.key);
+    describe(count);
+    function summary(report, reviewedCount = count) {
+      describe(reviewedCount);
+      const preview = report ? { preservation: { [to]: report } } : plan;
+      const kept = to ? transferSummary([preview], to) : historyCounts(plan.chat.messages);
+      const info = [kept, detail === t("source") ? "" : detail].filter(Boolean);
+      $("losses").hidden = !info.length;
+      $("losses").textContent = info.join("\n");
+      if (to && !hiding) addImageReview($("losses"), [plan], to, {edits});
+    }
+    if (hiding || excluded.length) {
+      $("losses").hidden = false;
+      $("losses").textContent = txt("正在核对…", "Checking…");
+    } else summary();
+    check.choose(to, excluded, summary, edits);
+  }
   destinationPicker(
     plan.targets,
-    () => {},
+    choose,
     async (target) => {
+      if (!check.token()) return;
       state.busy = true;
       $("actions").inert = true;
       document.querySelector("aside").inert = true;
@@ -556,31 +599,31 @@ function review(row, plan) {
         const r = await invoke("migrate", {
           key: row.key,
           to: target,
-          version: plan.version,
+          token: check.token(),
+          excludedImages: check.hiding() ? [] : edits.numbers(row.key),
+          hideSensitive: check.hiding(),
         });
-        state.receipt = r;
-        $("done-title").textContent = t("success");
-        $("result").textContent = zh
-          ? "已向 " +
-            names[r.app] +
-            " 写入 " +
-            r.count +
-            " 条消息。可在以下项目目录中运行恢复命令。"
-          : "Saved " +
-            r.count +
-            " messages to " +
-            names[r.app] +
-            ". Run the command from this project directory.";
-        if (r.app === "opencode")
-          $("result").textContent += " " + t("chooseModel");
-        document.querySelector(".command").hidden = !r.resume;
-        if (!r.resume) $("result").textContent = t("desktop");
-        $("resumedir").textContent = r.project;
-        $("resume").textContent = r.resume;
-        $("copy").textContent = t("copy");
-        $("done").showModal();
+        const done = $("done");
+        const app = names[r.app];
+        $("done-title").replaceChildren(
+          icon(r.app),
+          zh ? "已复制到 " + app : "Copied to " + app,
+        );
+        $("result").textContent = basename(r.project) + " · " + messageCount(r.count);
+        if (r.preservation?.hidden_records)
+          $("result").append(el("br"), transferSummary([{ preservation: { [r.app]: r.preservation } }], r.app));
+        if (r.app === "opencode") $("result").append(el("br"), t("chooseModel"));
+        const checkCopy = $("check-copy");
+        checkCopy.hidden = r.app !== "codex";
+        checkCopy.onclick = checkCopy.hidden ? null : () => checkCodexList("codex:" + r.id);
+        done.returnValue = "";
+        done.onclose = () => {
+          if (done.returnValue === "view") viewCopy(r);
+          else scan(row.key);
+        };
+        done.showModal();
       } catch (e) {
-        $("error-text").textContent = String(e);
+        $("error-text").textContent = copyReviewError(e);
         $("error").showModal();
       } finally {
         state.busy = false;
@@ -593,14 +636,15 @@ function review(row, plan) {
 }
 function destinationPicker(targets, onChoice, onWrite) {
   const modal = $("confirm");
+  modal.copyRequest = null;
   modal.returnValue = "";
   const group = $("targets");
   group.replaceChildren();
   let target = null;
   function choose(value) {
     target = value;
-    onChoice(target);
     $("write").disabled = !target;
+    onChoice(target);
     $("storage-warning").hidden = !["opencode", "new-qoder"].includes(target);
   }
   for (const app of targets) {
@@ -616,47 +660,23 @@ function destinationPicker(targets, onChoice, onWrite) {
   }
   choose(group.querySelector(":checked")?.value ?? null);
   modal.onclose = async () => {
-    if (modal.returnValue === "write" && target && !state.busy)
+    if (modal.returnValue === "write" && target && !$("write").disabled && !state.busy)
       await onWrite(target);
   };
   modal.showModal();
   group.querySelector("input").focus({ preventScroll: true });
   group.parentElement.scrollTop = 0;
 }
-$("copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(state.receipt.resume);
-    $("copy").textContent = t("copied");
-  } catch {
-    const r = document.createRange();
-    r.selectNodeContents($("resume"));
-    const s = window.getSelection();
-    s.removeAllRanges();
-    s.addRange(r);
-    $("copy").textContent = t("manual");
-  }
-};
-$("open").onclick = () => {
-  $("done").close("open");
-};
-$("close").onclick = () => {
-  $("done").close("stay");
-};
-$("done").onclose = () => {
-  const go = $("done").returnValue === "open";
-  $("done").returnValue = "";
-  if (go) {
-    batchMode = false;
-    renderViews();
-    $("search").value = "";
-    state.filter = "all";
-    state.folder = null;
-    renderFilters();
-  }
-  scan(go ? state.receipt.app + ":" + state.receipt.id : state.key);
-};
+function messageCount(n) {
+  return zh ? n + t("text") : n + (n === 1 ? " message" : " messages");
+}
+
+function viewCopy(copy) {
+  return scan(copy.app + ":" + copy.id, copy);
+}
 $("error").onclose = () => scan(state.key);
 $("reload").onclick = refreshPage;
+$("diagnostics").onclick = showDiagnostics;
 $("search").oninput = filterList;
 $("language").onclick = () => {
   if (state.busy) return;
@@ -671,7 +691,9 @@ document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     if (toolPage) {
-      $("usage-search")?.focus();
+      const search = $("chat-search") || $("skill-search") || $("usage-search");
+      search?.focus();
+      search?.select();
       return;
     }
     $("search").focus();
@@ -680,5 +702,7 @@ document.addEventListener("keydown", (e) => {
 });
 initWorkspace();
 initProjects();
+initManagement();
+initDesk();
 localize();
 scan();

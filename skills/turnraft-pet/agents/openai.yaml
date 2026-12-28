@@ -1,0 +1,4 @@
+interface:
+  display_name: "Turnraft Pet Studio"
+  short_description: "Create and check Turnraft desktop pets and gameplay packs"
+  default_prompt: "Use $turnraft-pet to build and validate a custom desktop companion or gameplay pack for Turnraft."

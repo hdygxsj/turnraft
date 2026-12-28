@@ -16,7 +16,15 @@ struct File {
 }
 fn projects(base: &Path) -> HashMap<String, HashSet<PathBuf>> {
     let mut result = HashMap::<String, HashSet<PathBuf>>::new();
-    let root = base.join("Library/Application Support/Cursor/User/workspaceStorage");
+    // An explicit alternate home also owns its metadata. Never join an
+    // imported transcript to a similarly named project in the real home.
+    let overridden = std::env::var_os("TURNRAFT_CURSOR_HOME").is_some_and(|v| !v.is_empty());
+    let config = if cfg!(target_os = "linux") && overridden {
+        base.join(".config")
+    } else {
+        crate::desktop_config_root(base)
+    };
+    let root = config.join("Cursor/User/workspaceStorage");
     if root.is_symlink() {
         return result;
     }
@@ -54,7 +62,7 @@ fn projects(base: &Path) -> HashMap<String, HashSet<PathBuf>> {
     result
 }
 fn files(base: &Path) -> Vec<File> {
-    let root = base.join(".cursor/projects");
+    let root = base.join(PROJECTS);
     if root.is_symlink() || !root.is_dir() {
         return vec![];
     }
@@ -106,14 +114,41 @@ fn files(base: &Path) -> Vec<File> {
     }
     files
 }
+// Cursor prefixes a user turn with a wall-clock time and an explicit UTC offset.
+// Keep the timestamp on that user message only. Tool records have no individual clock.
+fn turn_time(text: &str) -> Option<i64> {
+    let (stamp, _) = text
+        .trim_start()
+        .strip_prefix("<timestamp>")?
+        .split_once("</timestamp>")?;
+    let (date, zone) = stamp.trim().strip_suffix(')')?.rsplit_once(" (UTC")?;
+    let offset = if zone.is_empty() {
+        0
+    } else {
+        let (hours, mins) = zone.split_once(':').unwrap_or((zone, "0"));
+        let hours = hours.parse::<i32>().ok()?;
+        let mins = mins.parse::<i32>().ok()?;
+        if !(-23..=23).contains(&hours) || !(0..60).contains(&mins) {
+            return None;
+        }
+        hours * 3600
+            + if zone.starts_with('-') {
+                -mins * 60
+            } else {
+                mins * 60
+            }
+    };
+    let local = chrono::NaiveDateTime::parse_from_str(date, "%A, %b %e, %Y, %I:%M %p").ok()?;
+    Some(local.and_utc().timestamp_millis() - i64::from(offset) * 1000)
+}
 fn parse(file: &File, summary: bool) -> Result<Chat> {
     let mut chat = Chat {
         project: file.project.clone(),
         ..Default::default()
     };
-    let f = fs::File::open(&file.path)?;
+    let (f, meta) = crate::open_transcript(&file.path)?;
     ensure!(
-        f.metadata()?.len() <= 256 * 1024 * 1024,
+        meta.len() <= 256 * 1024 * 1024,
         "Cursor session larger than 256 MiB"
     );
     for line in BufReader::new(f).lines() {
@@ -127,6 +162,7 @@ fn parse(file: &File, summary: bool) -> Result<Chat> {
             continue;
         };
         let mut parts = vec![];
+        let mut ts = crate::adapters::timestamp(&v);
         for part in v["message"]["content"]
             .as_array()
             .context("Unexpected Cursor format")?
@@ -135,6 +171,7 @@ fn parse(file: &File, summary: bool) -> Result<Chat> {
                 Some("text") => {
                     let text = part["text"].as_str().context("Missing Cursor text")?;
                     if who == Role::User {
+                        ts = ts.or_else(|| turn_time(text));
                         if let Some((_, tail)) =
                             text.split_once("<user_query>").filter(|(prefix, _)| {
                                 prefix.trim().is_empty()
@@ -159,19 +196,26 @@ fn parse(file: &File, summary: bool) -> Result<Chat> {
                         parts.push(text);
                     }
                 }
-                Some("tool_use" | "tool_result") => chat.skipped.tools += 1,
-                Some("thinking" | "reasoning") => chat.skipped.reasoning += 1,
-                _ => chat.skipped.other += 1,
+                _ if summary => {}
+                _ => {
+                    plain(&mut chat, who, parts.join("\n"), ts);
+                    parts.clear();
+                    crate::adapters::blocks(&mut chat, who, &json!([part]), ts);
+                }
             }
         }
-        plain(&mut chat, who, parts.join("\n"), None);
+        plain(&mut chat, who, parts.join("\n"), ts);
         if summary && !chat.messages.is_empty() && who == Role::User {
             break;
         }
     }
     Ok(chat)
 }
+const PROJECTS: &str = ".cursor/projects";
 impl Store for Cursor {
+    fn session_directory(&self, home: &Path) -> Option<PathBuf> {
+        Some(home.join(PROJECTS))
+    }
     fn name(&self) -> &'static str {
         "cursor"
     }
@@ -198,11 +242,28 @@ impl Store for Cursor {
         }
         Ok(rows)
     }
+    fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
+        let mut entries = HashMap::new();
+        for file in files(path) {
+            entries
+                .entry(file.id.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(file));
+        }
+        let base = path.join(".cursor");
+        Ok(Box::new(move |id| {
+            let file = entries
+                .remove(id)
+                .flatten()
+                .context("Missing or ambiguous Cursor transcript")?;
+            crate::scan::check_directories(&file.path, &base)?;
+            parse(&file, false)
+        }))
+    }
     fn read(&self, path: &Path, id: &str) -> Result<Chat> {
-        let f = files(path)
-            .into_iter()
-            .find(|f| f.id == id)
-            .context("Cursor transcript unavailable")?;
-        parse(&f, false)
+        let mut matches = files(path).into_iter().filter(|f| f.id == id);
+        let file = matches.next().context("Cursor transcript unavailable")?;
+        ensure!(matches.next().is_none(), "Ambiguous Cursor transcript");
+        parse(&file, false)
     }
 }

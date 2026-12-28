@@ -1,0 +1,190 @@
+# Turnraft
+
+[简体中文](README.md) · [Contributor guide](CONTRIBUTING.md) · [Security](SECURITY.md) · [Team protocol](docs/bridge.md)
+
+Copy coding conversations between agents, or talk to one lead agent and let it delegate work in a shared project. A Rust library powers both the macOS desktop app and the CLI. The Linux CLI is available as a preview.
+
+![Project browser with synthetic conversations](docs/project-overview.png)
+
+## Start with a read-only check
+
+Install stable Rust and the Xcode command line tools on macOS, or a C build toolchain on Linux. Run these commands at the repository root. No API key is required.
+
+```sh
+cargo build --release --locked -p turnraft
+./target/release/turnraft doctor
+./target/release/turnraft list
+```
+
+On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. Codex, Claude Code and OpenCode preserve matched parallel tool calls and embedded screenshots. OpenCode attaches images after the result text. Turnraft restores the original order when you copy back.
+
+## Upgrading from 0.6.0
+
+Back up your Turnraft data and native agent settings before upgrading. Quit the old app and check the active profiles in API settings after starting the new version. OpenCode profiles written by 0.6.0 can be verified against the original file format. If you changed unrelated settings, preview **Restore API fields** before confirming.
+
+The old `migrate` and `migrate-project` commands still work as aliases for `copy` and `copy-project`. Old copies have no receipts, so exclude them manually when repeating a batch. Scripts that need the transcript in `copy --dry-run --json` must opt in with `--include-messages`.
+
+## Preview a copy
+
+Initialize the destination client first. Replace `codex:UUID` with a full session ID from the first column of the list.
+
+```sh
+./target/release/turnraft copy codex:UUID --to claude --dry-run
+```
+
+Remove `--dry-run` to create a separate session. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
+
+| Client | CLI name | Read | Write |
+| --- | --- | --- | --- |
+| Codex | `codex` | Yes | Yes |
+| Claude Code | `claude` | Yes | Yes |
+| Qoder CLI | `qoder-cli` | Yes | Yes |
+| New Qoder | `new-qoder` | Yes | Experimental |
+| OpenCode | `opencode` | SQLite | Experimental |
+| TRAE | `trae` | Cached messages | No |
+| Cursor | `cursor` | Local transcripts | No |
+
+Project copies skip recorded versions by default, including sessions previously copied individually. The source ID, its version, the project and both storage locations determine a match. Records start with version 0.34. For a single session, the desktop lets you open the original or the previous copy before creating another one. A changed destination stays intact. Select the checkbox to create a new, independent chat.
+
+![Single-copy review with an original in Codex](docs/single-copy-en.png)
+
+A direct CLI `copy` creates an independent session by default. Add `--if-new` to skip a recorded copy or an unchanged return. With `--json`, this flag reports `created`. The `--dry-run --json` output includes a `review` object. Use `--review TOKEN` with the returned `review.token` to confirm the reviewed version and destination.
+
+In **Copy again**, select individual sessions to repeat. Uncheck **First copy** if you only want to repeat old versions. **Not listed** means Turnraft could not find that ID in the destination project. Check the destination for moved or archived sessions before creating another copy.
+
+![Selective repeat in a sample project](docs/copy-again-en.png)
+
+Use `--only` once per source ID to limit a batch. Without that filter, `--copy-again` includes all eligible sessions in scope.
+
+```sh
+./target/release/turnraft copy-project "$PWD" --to claude --only codex:UUID --copy-again --dry-run
+```
+
+### Leave images out of a copy
+
+In the copy dialog, open **View images** and choose **Exclude image**. **Include image** reverses the choice. Each occurrence is independent. The original chat stays intact. Tool results retain a `[Image excluded]` marker where each removed image appeared.
+
+Use `--exclude-all-images` with `copy` or `copy-project` to omit every recognized embedded image. For individual images, use the one-based positions from `inspect-image` in source order, including images in tool results. Pass the same list with the `review.token` returned by the dry run.
+
+```sh
+turnraft copy codex:UUID --to claude --exclude-image 1,3 --dry-run --json
+turnraft copy codex:UUID --to claude --exclude-image 1,3 --review TOKEN
+```
+
+`excluded_images` counts your choices separately from `omitted_images` for unsupported images. Text, attachment references and repeated occurrences are independent. Image filtering does not redact text. Each selection has a separate copy history.
+
+### Review possible credentials
+
+The desktop checks conversation text, tool calls and results locally. In a single copy, select a flagged record to inspect the original. Confirm explicitly to include it. Batch and project environment copies leave flagged chats unchecked. Choose whether to keep the original text or withhold matching records in the single and batch copy dialogs. These checks can miss secrets and do not inspect images or attachment contents.
+
+![Withholding credential matches in a project copy](docs/copy-privacy-en.png)
+
+**CLI change in 0.40** — `copy --dry-run --json` and its `migrate` alias now omit `chat` by default. Scripts that need the transcript must add `--include-messages`. Both that option and `preview --json` expose message text. The summary includes `privacy.records` and up to 32 zero-based positions in `privacy.hits`. Project previews provide this report in `items[].privacy`.
+
+Use `--skip-sensitive` with `copy` or `copy-project` to skip entire flagged chats. A skipped single copy reports `created: false` and `reason: "sensitive"` in JSON. Batch results list the skipped IDs in `sensitive`. To keep the rest of a chat, pass `--hide-sensitive` to both the dry run and the write. This replaces whole matches and calls and results sharing their tool IDs with placeholders. It excludes all embedded images in flagged chats. A private key spanning records is withheld through its end marker or the end of the chat. Unflagged chats keep their usual settings. Check the target's `hidden_records` and `excluded_images` counts under `preservation`. Placeholders count as messages. Filtered copies have independent copy records. This option conflicts with `--skip-sensitive`, image filters and `--include-messages`. Without either privacy flag, CLI copies preserve flagged text.
+
+```sh
+turnraft copy codex:UUID --to claude --hide-sensitive --dry-run --json
+turnraft copy-project "$PWD" --from codex --to claude --hide-sensitive --dry-run --json
+```
+
+### Find a thread in Codex
+
+Select **Check Codex list** after copying to Codex, from the session context menu, or next to the thread ID in Teams. If the local file is missing from the index, select **Refresh index**. Turnraft asks the installed Codex CLI to read metadata for that ID, then checks the list again. It does not send a new turn or create another copy.
+
+![A successful index refresh using an isolated Codex CLI](docs/codex-list-en.png)
+
+Run `turnraft codex-check codex:UUID --json` from a shell. For `unindexed`, add `--refresh`. The `listed` result confirms a match in the CLI with project and current-account filters. The desktop may use a different home, account or cached list. Ordinary copies never start Codex automatically.
+
+### Check a batch in Codex
+
+After a project copy, **Check Codex list** checks only successful Codex copies. In the project view, select existing Codex sessions to check them together. Only unindexed rows have a checkbox. Select the ones to refresh and confirm. Copy a thread ID from the right of any row.
+
+![All four copied sessions in the Codex CLI list](docs/codex-batch-en.png)
+
+Run `turnraft codex-check --project "$PWD" --json` for local sessions in an exact project directory, or pass multiple `codex:UUID` keys. These commands return a map keyed by session ID. Add `--refresh` to refresh only unindexed threads. Single-key JSON retains its original shape. A failed lookup reports `unavailable` for affected rows. Older CLIs may lack the required filters.
+
+### Round trips
+
+For copies created since 0.36, a batch skips unchanged copies going back to their original store. **View original** opens the source conversation when available. Select a copy to explicitly send it back as a new session. If you continue the conversation in another agent, the updated version can be copied independently.
+
+![Unchanged copies returning to Codex in a sample project](docs/copy-origin-en.png)
+
+When sending an original and its copies to a third agent, Turnraft chooses the original first, then the copy with the fewest conversions. Use `--only` to choose another source. The CLI reports skipped returns in `originals` and redundant selections in `duplicates`. Each batch creates at most one copy per recorded source version, even with `--copy-again`. Older copies lack this association.
+
+Close the destination client and back up its database before experimental writes. Linux testing covers synthetic stores. Check [storage paths and overrides](docs/guide.md#存储位置) if an agent is missing.
+
+## Export a conversation
+
+Right-click a session and choose **Export chat**. [Check the counts and size](docs/export-review-en.png), then save a new Markdown, JSON or [offline HTML file](docs/export-file-en.png). The default replaces entire records matching credential patterns, paired tool calls and results, and multiline private keys with `[REDACTED]`. Home paths are shortened to `~`. All formats omit embedded image bytes. Review files for missed secrets before sharing.
+
+```sh
+turnraft export codex:UUID --format html --dry-run --json
+turnraft export codex:UUID --format html --review TOKEN --output chat.html
+```
+
+Replace `TOKEN` with the returned `token`. Changing the session, format or masking setting invalidates this review. Existing files are never replaced. Without `--dry-run` or `--output` the command prints the transcript. Use `--unmasked` only when the original text is needed.
+
+## Restore API settings
+
+Codex, Claude Code, Qoder CLI and OpenCode support local profiles. If you added an MCP server or changed permissions after switching, use [Restore API fields](docs/restore-api-en.png) to keep those edits. Turnraft checks the current API fields against the last switch and takes a snapshot before writing. If a credential, endpoint or model has changed, review your backups first.
+
+Run `turnraft api status codex --json` to see saved profile IDs. Preview a switch with `turnraft api switch codex PROFILE_ID` or a restore with `turnraft api restore codex`. Add `--keep-edits` to the restore command when `recovery` is `available`. Repeat the reviewed command with `--version TOKEN` from its preview to apply. Keep the native settings and snapshots private. They may contain plaintext keys.
+
+When switching or restoring Codex settings, expand the preview to see which projects may lose or regain chats in the default list. Local files stay intact. Two profiles can share a provider ID, so **resuming an existing chat may send earlier messages to the new endpoint**. Turnraft estimates this from local session headers without starting Codex. Use `--projects` on a preview for paths and counts. Omit it when applying with `--version`.
+
+![Endpoint change preview with synthetic profiles](docs/provider-endpoint-en.png)
+
+## Manage backups
+
+Open Backups to compare versions and see snapshot sizes. [Clean up snapshots](docs/backup-cleanup-en.png) lets you review duplicates or versions older than 30 or 90 days. Manual snapshots, records needed for paused MCP servers and the five most recent automatic snapshots are protected. Cleanup never runs in the background.
+
+Use `turnraft backups list codex` to inspect snapshots and `turnraft backups clean codex --policy duplicates` to preview cleanup. Adding `--version TOKEN` permanently deletes all previewed candidates. Add `--only SNAPSHOT_ID` for each version to delete just those items.
+
+## Privacy
+
+Browsing and copying run locally. Previews and copies can contain sensitive text, file paths and tool results. Resuming a session may send this content to the destination model provider.
+
+## Use a team
+
+Select a workspace and a lead in Teams. Add a second Codex instance or a read-only Claude Code member. Send the lead a task, review its proposed delegation and approve it. This runs installed CLIs and can incur model charges.
+
+Expand a Codex assignment to copy the **Member thread** ID or check the Codex list. On macOS, **Open in Codex** inside the assignment opens that member’s thread. The button at the top opens the lead. Conversation mode starts a fresh native Codex thread for each assignment by default. Follow-ups made directly in a member’s thread stay there. Other team members can still see changes to shared files.
+
+![Member thread controls with a simulated Codex client](docs/team-member-en.png)
+
+For a Claude Code member, Turnraft checks the local session after the CLI exits. A failed or cancelled assignment can still have a verified session. On macOS, **Continue in Terminal** opens that session with the assignment’s tool settings. Review the workspace and the provider in your terminal before sending a message. If the CLI did not save a verifiable record, the link is unavailable. Reports already received remain available. After a failure, **Reassign** starts a separate task once approved. Check the workspace for partial edits first.
+
+![Opening a retained Claude Code session after a simulated model error](docs/claude-recovery-en.png)
+
+**View follow-ups** reads up to ten recent turns from a linked Codex or Claude Code member session. **Quote in draft** appends one reply to the lead draft and clears auto-approval. Check the text before sending it. Neither action contacts a model or modifies the original report.
+
+![Reading later member turns with a synthetic thread](docs/team-followups-en.png)
+
+Use `turnraft teams member-history RUN_ID --call 1` to inspect the first assignment. Add `--before N` with the returned `before` value to read earlier turns. The output contains unmasked messages.
+
+If a member fails, choose the same member or another teammate and click **Reassign**. Review the task, permissions and existing file changes before approving. This action never reuses automatic approval.
+
+If the lead fails after members report back, open the run and choose **Retry summary only**. Review the request and saved reports before confirming. Turnraft invokes the original lead with read-only permissions and skips all member calls. A native Codex lead resumes its thread, which can send prior history to the provider. Model charges may apply.
+
+![Reviewing a saved report with simulated clients](docs/team-summary-en.png)
+
+With Codex as lead, conversation mode uses the native Codex app server by default. Click the thread label to copy its full ID. A copied transcript and a copy resumed as a native thread have distinct labels. Only requests made through Turnraft can trigger team delegation.
+
+If you continue the lead thread in Codex, choose **Review delegation** to compare your latest message with the original assignment. Approve to run that exact task or cancel and send new instructions. Another turn in Codex invalidates an open review. Your draft stays in Turnraft.
+
+![Reviewing a pending assignment after a new message from a simulated Codex client](docs/team-review-en.png)
+
+When you resume or approve a delegation in a native Codex chat, Turnraft checks the workspace provider settings. A thread may keep its original provider while a separate Codex member uses the new default. Review both services before continuing. Cancelling preserves the draft and the pending assignment.
+
+![Reviewing a pinned lead and the current default in a test workspace](docs/team-provider-en.png)
+
+### Use a saved profile once
+
+After restoring your global settings, a native team thread may refer to the missing `turnraft` provider. When a saved Codex profile matches the last verified URL, you can select it for this lead action. This leaves the default provider and other Codex members alone. The next message or approval needs a new confirmation. If no profile matches, restore the original provider or start a new chat.
+
+![Temporary Codex profile selection in a test workspace](docs/team-once-en.png)
+
+## License
+
+[MIT](LICENSE). Third-party agent icons are from [Lobe Icons](https://github.com/lobehub/lobe-icons). See the [icon license](ui/icons/LICENSE.txt).

@@ -1,9 +1,33 @@
 use super::*;
+use anyhow::ensure;
 use chrono::SecondsFormat;
 use serde_json::json;
 
+/// Bound metadata-only checks to the header. Never return the JSON to the UI.
+pub(crate) fn header(path: &Path, home: &Path, id: Uuid) -> Result<Value> {
+    use crate::{open_transcript, scan::check_directories};
+    use std::io::{BufRead, BufReader, Read};
+    check_directories(path, home)?;
+    let (file, _) = open_transcript(path)?;
+    let mut first = String::new();
+    BufReader::new(file.take(4 * 1024 * 1024)).read_line(&mut first)?;
+    let meta: Value = serde_json::from_str(&first)?;
+    ensure!(
+        meta["type"] == "session_meta" && meta["payload"]["id"] == id.to_string(),
+        "Unexpected Codex metadata"
+    );
+
+    Ok(meta)
+}
+
 pub(super) struct Codex;
 impl Adapter for Codex {
+    fn format(&self) -> Format {
+        Format {
+            tools: Tools::Responses,
+            images: true,
+        }
+    }
     fn name(&self) -> &'static str {
         "codex"
     }
@@ -54,6 +78,26 @@ impl Adapter for Codex {
                 m.ts.and_then(DateTime::<Utc>::from_timestamp_millis)
                     .unwrap_or(now)
                     .to_rfc3339_opts(SecondsFormat::Millis, true);
+            if let Some(detail) = &m.detail {
+                let payload = match detail {
+                    Detail::Call { id, name } => {
+                        json!({"type":"function_call","name":name,"arguments":m.text,"call_id":id})
+                    }
+                    Detail::Result { id, .. } => {
+                        json!({"type":"function_call_output","call_id":id,"output":m.result_content(Tools::Responses)?})
+                    }
+                    Detail::Image { mime, data } => {
+                        json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:{mime};base64,{data}")}]})
+                    }
+                    _ => bail!("Unsupported history record"),
+                };
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"timestamp":time,"type":"response_item","payload":payload})
+                )?;
+                continue;
+            }
             let (block, event) = match m.role {
                 Role::User => ("input_text", "user_message"),
                 Role::Assistant => ("output_text", "agent_message"),
@@ -78,7 +122,7 @@ impl Adapter for Codex {
 #[derive(Default)]
 struct CodexReader {
     chat: Chat,
-    events: Vec<Message>,
+    events: Vec<(usize, Message)>,
 }
 impl Reader for CodexReader {
     fn accept(&mut self, v: Value) -> Result<()> {
@@ -94,7 +138,9 @@ impl Reader for CodexReader {
                 }
             }
             (Some("event_msg"), Some("thread_rolled_back")) => {
-                bail!("This thread was rolled back. Migration stopped to avoid restoring discarded turns.")
+                bail!(
+                    "This thread was rolled back. Copy stopped to avoid restoring discarded turns."
+                )
             }
             (Some("event_msg"), Some(kind @ ("user_message" | "agent_message"))) => {
                 let r = if kind == "user_message" {
@@ -103,19 +149,57 @@ impl Reader for CodexReader {
                     Role::Assistant
                 };
                 if let Some(m) = visible(r, &p["message"], ts, &mut Skipped::default()) {
-                    self.events.push(m);
+                    self.events.push((self.chat.messages.len(), m));
                 }
             }
             (Some("response_item"), Some("message")) => {
                 if let Some(r) = role(&p["role"]) {
-                    if let Some(m) = visible(r, &p["content"], ts, &mut self.chat.skipped) {
-                        self.chat.messages.push(m);
-                    }
+                    blocks(&mut self.chat, r, &p["content"], ts);
                 } else {
                     self.chat.skipped.other += 1;
                 }
             }
-            (Some("response_item"), Some("reasoning")) => self.chat.skipped.reasoning += 1,
+            (Some("response_item"), Some("reasoning")) => self.chat.push_summary(p, ts),
+            (
+                Some("response_item"),
+                Some("function_call" | "custom_tool_call" | "local_shell_call"),
+            ) => {
+                let (name, input) = match p["type"].as_str() {
+                    Some("custom_tool_call") => (p["name"].clone(), json!({"input":p["input"]})),
+                    Some("local_shell_call") => (json!("local_shell"), p["action"].clone()),
+                    _ => (p["name"].clone(), p["arguments"].clone()),
+                };
+                // Flatten a named tool namespace into a portable tool name.
+                let name = match (p["namespace"].as_str(), name.as_str()) {
+                    (Some(ns), Some(n)) if !ns.is_empty() => json!(format!("{ns}__{n}")),
+                    _ => name,
+                };
+                let id = p.get("call_id").unwrap_or(&p["id"]);
+                self.chat.push_tool(Message::call(&name, id, &input, ts));
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                // Some imported outputs only carry a record ID. Never use it to
+                // invent a link to a call, retain the output as history instead.
+                let missing = json!("");
+                let m = Message::result(
+                    p.get("call_id")
+                        .filter(|v| v.is_string())
+                        .unwrap_or(&missing),
+                    &p["output"],
+                    p["is_error"] == true,
+                    ts,
+                    &mut self.chat.skipped,
+                );
+                self.chat.push_tool(m);
+            }
+            (Some("response_item"), Some("web_search_call")) if p["action"].is_object() => {
+                self.chat.push_tool(Message::call(
+                    &json!("web_search"),
+                    &p["id"],
+                    &p["action"],
+                    ts,
+                ));
+            }
             (Some("response_item"), Some(t)) if t.contains("call") => self.chat.skipped.tools += 1,
             (Some("response_item" | "compacted"), _) => self.chat.skipped.other += 1,
             _ => {}
@@ -123,18 +207,31 @@ impl Reader for CodexReader {
         Ok(())
     }
     fn finish(mut self: Box<Self>) -> Result<Chat> {
-        if self.chat.messages.is_empty() {
-            self.chat.messages = self.events;
+        if !self.chat.messages.iter().any(|m| m.detail.is_none()) {
+            // Event-only transcripts may have tied or missing timestamps. Insert
+            // displayed text at its original position among response records.
+            let mut ordered = Vec::with_capacity(self.events.len() + self.chat.messages.len());
+            let mut events = self.events.into_iter().peekable();
+            for (i, record) in self.chat.messages.into_iter().enumerate() {
+                while let Some((_, m)) = events.next_if(|(at, _)| *at == i) {
+                    ordered.push(m);
+                }
+                ordered.push(record);
+            }
+            ordered.extend(events.map(|(_, m)| m));
+            self.chat.messages = ordered;
         } else {
             // A partial display stream is normal, but a missing history role
             // must not silently truncate an older event-only conversation.
             for role in [Role::User, Role::Assistant] {
-                if self.events.iter().any(|m| m.role == role)
-                    && !self.chat.messages.iter().any(|m| m.role == role)
+                if self.events.iter().any(|(_, m)| m.role == role)
+                    && !self
+                        .chat
+                        .messages
+                        .iter()
+                        .any(|m| m.role == role && m.detail.is_none())
                 {
-                    bail!(
-                        "Incomplete Codex history. Review the original session before migrating."
-                    );
+                    bail!("Incomplete Codex history. Review the original session before copying.");
                 }
             }
         }

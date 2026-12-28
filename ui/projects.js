@@ -14,6 +14,8 @@ function sourceRows(agent) {
 function renderViews() {
   for (const [view, label, symbol] of [
     ["projects", "projects", "folder"],
+    ["skills", "skills", "skills"],
+    ...deskViews,
     ["usage", "usage", "usage"],
     ["api", "api", "api"],
   ]) {
@@ -21,6 +23,7 @@ function renderViews() {
     b.replaceChildren(icon(symbol), t(label));
     b.setAttribute("aria-pressed", String((toolPage || "projects") === view));
   }
+  renderDeskNav();
   $("back-project").replaceChildren(icon("batch"), t("batch"));
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
@@ -42,6 +45,12 @@ function initProjects() {
     syncSelection();
   };
   $("move-project").onclick = reviewProject;
+  $("archive-selection").onclick = () => {
+    const keys = projectRows
+      .filter((r) => checkedKeys.has(r.key))
+      .map((r) => r.key);
+    if (keys.length) manageItems(keys, "archived", !state.archived);
+  };
 }
 let lastPreview = null;
 function openSession(row) {
@@ -60,26 +69,38 @@ function openBatch(path) {
   currentMatches = visibleProjects.get(path) || [];
   const all = sessionFilters
     .scoped(state.rows, state.filter)
-    .filter((r) => r.project === path);
+    .filter((r) => r.project === path)
+    .sort(sessionFilters.pinnedFirst);
   const scope = JSON.stringify([
     path,
     state.filter,
-    currentMatches.map((r) => r.key),
+    currentMatches.map((r) => r.key).sort(),
   ]);
   if (scope !== selectionScope)
     checkedKeys = new Set(currentMatches.map((r) => r.key));
   selectionScope = scope;
   showProject(path, all, path === activeProject);
 }
+function sessionCount(n) {
+  return !zh && n === 1 ? "1 session" : n + t("total");
+}
 function projectList(rows, preferred = state.key) {
+  dismissItemMenu();
   const projects = new Map();
   for (const row of rows) {
     if (!projects.has(row.project)) projects.set(row.project, []);
     projects.get(row.project).push(row);
   }
+  for (const items of projects.values()) items.sort(sessionFilters.pinnedFirst);
   visibleProjects = projects;
   $("total").textContent =
-    projects.size + t("projectCount") + " · " + rows.length + t("total");
+    (state.archived
+      ? t("archives")
+      : !zh && projects.size === 1
+        ? "1 project"
+        : projects.size + t("projectCount")) +
+    " · " +
+    sessionCount(rows.length);
   const list = $("list");
   const scroll = list.scrollTop;
   list.replaceChildren();
@@ -89,13 +110,23 @@ function projectList(rows, preferred = state.key) {
     state.plan = null;
     batchMode = false;
     $("back-project").hidden = true;
-    notice(t(state.rows.length ? "noMatch" : "empty"));
+    notice(
+      t(
+        state.rows.length
+          ? "noMatch"
+          : state.archived
+            ? "emptyArchive"
+            : state.catalog.length
+              ? "allArchived"
+              : "empty",
+      ),
+    );
     return;
   }
   const first =
     rows.find((r) => r.key === preferred) ||
     projects.get(activeProject)?.[0] ||
-    rows[0];
+    projects.values().next().value[0];
   const query = $("search").value.trim();
   if (!batchMode || !projects.has(activeProject)) activeProject = first.project;
   expanded.add(activeProject);
@@ -143,7 +174,7 @@ function projectList(rows, preferred = state.key) {
             b.focus();
           }
         };
-        branch.append(row);
+        branch.append(itemActions(row, r));
       }
       if (shown < items.length) {
         const more = el(
@@ -156,7 +187,7 @@ function projectList(rows, preferred = state.key) {
         more.onclick = () => {
           const n = shown;
           reveal(40);
-          branch.children[n]?.focus();
+          branch.children[n]?.querySelector(".session-row")?.focus();
         };
         branch.append(more);
       }
@@ -178,7 +209,7 @@ function projectList(rows, preferred = state.key) {
       if (e.key === "ArrowRight") {
         e.preventDefault();
         if (branch.hidden) b.click();
-        else branch.firstElementChild?.focus();
+        else branch.querySelector(".session-row")?.focus();
       }
       if (e.key === "ArrowLeft" && !branch.hidden) {
         e.preventDefault();
@@ -186,18 +217,13 @@ function projectList(rows, preferred = state.key) {
       }
     };
     toggle(!!query || expanded.has(path));
-    const head = el("div", "tree-heading");
-    head.append(b);
-    if (path) {
-      const batch = toolButton("batch", "batch", () => {
-        expanded.add(path);
-        toggle(true);
-        openBatch(path);
-      });
-      batch.classList.add("tree-batch");
-      batch.setAttribute("aria-label", t("batch") + " · " + basename(path));
-      head.append(batch);
-    }
+    const head = path
+      ? itemActions(b, null, () => {
+          expanded.add(path);
+          toggle(true);
+          openBatch(path);
+        })
+      : b;
     group.append(head, branch);
     list.append(group);
   }
@@ -225,7 +251,7 @@ function showProject(path, rows, keep = false) {
   $("project-icon").replaceChildren(icon("folder"));
   $("project-name").textContent = basename(path);
   $("project-name").title = path || t("missing_project");
-  $("project-total").textContent = rows.length + t("total");
+  $("project-total").textContent = sessionCount(rows.length);
   const distribution = $("distribution");
   distribution.replaceChildren();
   const counts = new Map();
@@ -283,7 +309,16 @@ function syncSelection() {
     input.checked = checkedKeys.has(input.value);
   $("selection").textContent = zh
     ? `已选 ${n} / ${total} 条会话`
-    : `${n} of ${total} sessions selected`;
+    : `${n} of ${sessionCount(total)} selected`;
+  const selectedCodex = projectRows.filter(
+    (r) => r.app === "codex" && checkedKeys.has(r.key),
+  );
+  codexBatchButton($("check-project"), selectedCodex, activeProject);
+  const archive = $("archive-selection");
+  archive.textContent = t(
+    state.archived ? "restoreSelected" : "archiveSelected",
+  );
+  archive.disabled = !n;
   const button = $("move-project");
   button.hidden = !activeProject;
   button.disabled = !n;
@@ -321,11 +356,14 @@ async function reviewProject() {
   }
   const targets = Array.from(new Set(plans.flatMap((p) => p.targets)));
   const issue = (item, to) =>
-    byKey.get(item.key).app === to
-      ? t("sameAgent")
-      : labels[item.issue]
-        ? t(item.issue)
-        : item.issue || t("unavailable");
+    item.duplicates[to]
+      ? txt("同一来源版本，已选用 ", "Same version, using ") +
+        names[byKey.get(item.duplicates[to]).app]
+      : byKey.get(item.key).app === to
+        ? t("sameAgent")
+        : labels[item.issue]
+          ? t(item.issue)
+          : item.issue || t("unavailable");
   if (!targets.length) {
     projectError(
       [t("noneReady"), ...new Set(plans.map((p) => issue(p, null)))].join(" "),
@@ -334,22 +372,154 @@ async function reviewProject() {
   }
   $("confirm-title").textContent = t("confirm");
   $("description").textContent =
-    basename(project) + " · " + rows.length + t("total");
+    basename(project) + " · " + sessionCount(rows.length);
   $("description").title = project;
   const excluded = $("excluded");
-  function choose(to) {
-    const ready = plans.filter((p) => p.targets.includes(to));
-    const dropped = plans.filter((p) => !p.targets.includes(to));
+  const selected = new Set();
+  const imageChoices = new Map();
+  const eligible = (to) =>
+    plans.filter((p) => p.targets.includes(to) && selected.has(p.key));
+  const initial = plans;
+  let hiding = false;
+  const edits = imageEdits((to) => choose(to, true));
+  async function choose(to, editing = false) {
+    const modal = $("confirm");
+    const task = Symbol();
+    modal.copyRequest = task;
+    const previousSelection = new Set(selected);
+    const prior = new Map(plans.map((p) => [p.key, p]));
+    const revised = [];
+    const records = $("copy-records");
+    records.replaceChildren();
+    records.hidden = true;
+    $("write").disabled = true;
+    $("excluded").hidden = true;
+    const option = () => privacyOption(true, hiding, (on) => {
+      if (!modal.open || modal.copyRequest !== task) return;
+      hiding = on;
+      choose(to, true);
+    });
+    for (const p of initial) {
+      const hideSensitive = !!(hiding && p.privacy?.records);
+      const excludedImages = hideSensitive ? [] : edits.numbers(p.key);
+      if (!to || (!hideSensitive && !excludedImages.length) || !p.targets.includes(to) || p.duplicates[to]) {
+        revised.push(p);
+        continue;
+      }
+      $("losses").hidden = false;
+      $("losses").textContent = txt("正在核对…", "Checking…");
+      try {
+        const review = await invoke("copy_review", {
+          key: p.key, version: p.version, to, excludedImages, hideSensitive,
+        });
+        if (!modal.open || modal.copyRequest !== task) return;
+        verifyFilter(review, hideSensitive, excludedImages);
+        const old = review.previous;
+        revised.push({
+          ...p,
+          filterToken: review.token,
+          hideSensitive,
+          count: review.count ?? p.count,
+          preservation: { ...p.preservation, [to]: review.preservation },
+          copies: old ? { [to]: old.id } : {},
+          originals: review.original ? { [to]: review.original.id } : {},
+          listed: { [to]: (old || review.original)?.status !== "not_listed" },
+        });
+      } catch (error) {
+        if (modal.open && modal.copyRequest === task) {
+          $("write").textContent = t("write");
+          $("losses").textContent = copyReviewError(error);
+          if (hiding) {
+            records.hidden = false;
+            records.append(option());
+          }
+          if (!hideSensitive) addImageReview($("losses"), [p], to, {edits});
+        }
+        return;
+      }
+    }
+    plans = revised;
+    selected.clear();
+    imageChoices.clear();
+    const options = plans.filter(
+      (p) => p.targets.includes(to) && !p.duplicates[to],
+    );
+    const original = options.filter((p) => Object.hasOwn(p.originals, to));
+    const previous = options.filter((p) => p.copies[to]);
+    const fresh = options.filter(
+      (p) => !p.copies[to] && !Object.hasOwn(p.originals, to),
+    );
+    const flagged = options.filter((p) => p.privacy?.records);
+    if (editing) {
+      for (const p of options) {
+        if (!previousSelection.has(p.key)) continue;
+        // A different review may require fresh approval for a repeat,
+        // a return to the original, or a credential-bearing transcript.
+        if (prior.get(p.key)?.filterToken !== p.filterToken &&
+            (p.copies[to] || Object.hasOwn(p.originals, to) || p.privacy?.records)) continue;
+        selected.add(p.key);
+      }
+    } else {
+      for (const p of fresh) if (!p.privacy?.records) selected.add(p.key);
+    }
+    const hasImages = options.some((p) => {
+      const report = p.preservation?.[to];
+      return report?.images || report?.omitted_images || report?.excluded_images;
+    });
+    records.hidden = !previous.length && !original.length && !flagged.length && !hasImages;
+    if (!records.hidden) {
+      if (flagged.length) records.append(option());
+      // Keep flagged sessions outside every ordinary Select all control.
+      for (const sensitive of [false, true]) {
+        for (const [rows, repeat, returning] of [
+          [fresh, false, false],
+          [previous, true, false],
+          [original, true, true],
+        ]) {
+          const items = rows.filter(
+            (p) => Boolean(p.privacy?.records) === sensitive,
+          );
+          if (!items.length) continue;
+          records.append(
+            copySelectionGroup({
+              items,
+              repeat,
+              returning,
+              sensitive,
+              to,
+              project,
+              byKey,
+              selected,
+              imageChoices,
+              edits,
+              onChange: () => update(to),
+            }),
+          );
+        }
+      }
+    }
+    update(to);
+  }
+  function update(to) {
+    const ready = eligible(to);
+    $("write").disabled = !ready.length;
+    const dropped = plans.filter(
+      (p) => !p.targets.includes(to) || p.duplicates[to],
+    );
     const count = ready.reduce((sum, p) => sum + p.count, 0);
-    $("write").textContent = to
-      ? zh
-        ? `创建 ${ready.length} 份副本`
-        : `Create ${ready.length} copies`
-      : t("write");
+    $("write").textContent = !to
+      ? t("write")
+      : !ready.length
+        ? txt("未选择会话", "No sessions selected")
+        : zh
+          ? `创建 ${ready.length} 份副本`
+          : ready.length === 1
+            ? "Create 1 copy"
+            : `Create ${ready.length} copies`;
     excluded.hidden = !to || !dropped.length;
     excluded.open = false;
     excluded.querySelector("summary").textContent =
-      t("omitted") + " · " + dropped.length + t("total");
+      t("omitted") + " · " + sessionCount(dropped.length);
     excluded.querySelector("div").replaceChildren(
       ...dropped.map((item) => {
         const r = byKey.get(item.key);
@@ -358,7 +528,7 @@ async function reviewProject() {
           "",
           names[r.app] +
             " · " +
-            (r.title || t("untitled")) +
+            copyItemTitle(r, item) +
             " — " +
             issue(item, to),
         );
@@ -370,32 +540,58 @@ async function reviewProject() {
     const cache = ready.some((p) =>
       ["cursor", "trae"].includes(byKey.get(p.key).app),
     );
+    const sensitiveCount = ready.filter((p) => p.privacy?.records && !p.hideSensitive).length;
     const warning = cache
       ? zh
         ? "部分来源为本地缓存，历史可能不完整。"
         : "Some local histories may be incomplete."
       : "";
-    $("losses").hidden = false;
+    $("losses").hidden = !!to && !ready.length;
     $("losses").textContent = to
-      ? count +
-        t("text") +
-        " · " +
-        skips({ key: "", chat: { skipped } }) +
-        " " +
-        warning
+      ? [
+          messageCount(count),
+          transferSummary(ready, to),
+          skips({ key: "", chat: { skipped } }),
+          warning,
+          sensitiveCount
+            ? txt(
+                "将原样复制 " + sensitiveCount + " 条可能含凭据的会话",
+                "Including " +
+                  sensitiveCount +
+                  " potentially sensitive chats unchanged",
+              )
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
       : t("copies");
+    if (to) addImageReview($("losses"), ready.filter((p) => !p.hideSensitive), to, {batch: imageChoices, edits});
   }
   destinationPicker(targets, choose, async (to) => {
-    const items = plans
-      .filter((p) => p.targets.includes(to))
-      .map(({ key, version }) => ({ key, version }));
+    const ready = eligible(to);
+    const items = ready.map(({ key, version, filterToken }) => ({ key, version: filterToken || version }));
+    const excludedImages = Object.fromEntries(ready.filter((p) => p.filterToken && !p.hideSensitive)
+      .map((p) => [p.key, edits.numbers(p.key)]));
+    const selectedPlans = new Map(ready.map((p) => [p.key, p]));
+    const repeats = Object.fromEntries(
+      ready
+        .filter((p) => p.copies[to] || Object.hasOwn(p.originals, to))
+        .map((p) => [p.key, p.copies[to] || "@origin"]),
+    );
     if (!items.length) return;
     lockProject(true, "writing");
     try {
-      const results = await invoke("migrate_project", { project, to, items });
+      const results = await invoke("migrate_project", {
+        project,
+        to,
+        items,
+        repeats,
+        excludedImages,
+        hideSensitive: ready.filter((p) => p.hideSensitive).map((p) => p.key),
+      });
       const successful = results.filter((r) => r.receipt);
       const errors = results.filter((r) => r.error);
-      const dropped = plans.length - results.length;
+      const dropped = plans.length - successful.length - errors.length;
       const ids = new Set(successful.map((r) => r.key));
       checkedKeys = new Set(errors.map((r) => r.key));
       $("report-title").textContent = t("projectResult");
@@ -405,30 +601,55 @@ async function reviewProject() {
         t("omitted") + " " + dropped,
         t("failed") + " " + errors.length,
       ].join(" · ");
+      const report = $("report");
+      codexBatchButton(
+        $("check-copies"),
+        successful
+          .filter((r) => r.receipt.app === "codex")
+          .map((r) => ({
+            key: "codex:" + r.receipt.id,
+            title: copyItemTitle(byKey.get(r.key), selectedPlans.get(r.key)),
+          })),
+        project,
+      );
+      let destination;
       $("report-rows").replaceChildren(
         ...results.map((r) => {
           const line = el("div", "result-row");
           const row = byKey.get(r.key);
           line.append(
-            el("strong", "", row.title || t("untitled")),
-            el("code", "", r.error || r.receipt.resume || r.receipt.id),
+            el("strong", "", copyItemTitle(row, selectedPlans.get(r.key))),
+            r.error
+              ? el("code", "", r.error)
+              : el(
+                  "span",
+                  "",
+                  r.previous
+                    ? txt("已有复制记录", "Previous copy")
+                    : messageCount(r.receipt.count),
+                ),
           );
+          if (r.receipt && successful.length > 1) {
+            const open = action(t("open"), "", () => {
+              destination = r.receipt;
+              report.close("view");
+            });
+            open.setAttribute(
+              "aria-label",
+              t("open") + " · " + copyItemTitle(row, selectedPlans.get(r.key)),
+            );
+            line.append(open);
+          }
           return line;
         }),
       );
-      $("view-copies").hidden = !successful.length;
-      const report = $("report");
+      $("view-copies").hidden = successful.length !== 1;
+      $("view-copies").textContent = t("open");
       report.returnValue = "";
       report.onclose = async () => {
         const view = report.returnValue === "view";
         if (view) {
-          batchMode = false;
-          state.filter = to;
-          state.folder = { workspace: false, path: project };
-          $("search").value = "";
-          renderViews();
-          renderFilters();
-          await scan(to + ":" + successful[0].receipt.id);
+          await viewCopy(destination || successful[0].receipt);
         } else {
           const failed = new Set(errors.map((r) => r.key));
           await scan();
@@ -447,4 +668,169 @@ async function reviewProject() {
       lockProject(false);
     }
   });
+}
+
+// Keep new and repeated copies independent. Only an explicit selection
+// authorizes replacing the last receipt for an existing version.
+function copySelectionGroup({
+  items,
+  repeat,
+  returning,
+  sensitive,
+  to,
+  project,
+  byKey,
+  selected,
+  imageChoices,
+  edits,
+  onChange,
+}) {
+  const detail = el(
+    "details",
+    returning ? "origin-group" : repeat ? "repeat-group" : "fresh-group",
+  );
+  const summary = el("summary");
+  const listed = (p) => p.listed[to] === true;
+  const missing = repeat ? items.filter((p) => !listed(p)).length : 0;
+  if (missing) items.sort((a, b) => Number(listed(a)) - Number(listed(b)));
+  if (sensitive) detail.classList.add("sensitive-group");
+  detail.open = sensitive
+    ? items.length <= 3
+    : repeat
+      ? missing > 0 || items.length <= 3
+      : items.length === 1;
+  detail.append(summary);
+  const boxes = new Map();
+  const all = tick(
+    repeat ? txt("全部再复制", "Copy all again") : txt("全选", "Select all"),
+    !repeat,
+    (on) => {
+      for (const [key, input] of boxes) {
+        input.checked = on;
+        toggle(key, on);
+      }
+      sync();
+      onChange();
+    },
+  );
+  all.classList.add(repeat ? "repeat-all" : "fresh-all");
+  if (items.length > 1 && !sensitive) detail.append(all);
+  function toggle(key, on) {
+    if (on) selected.add(key);
+    else selected.delete(key);
+  }
+  function sync() {
+    const n = items.filter((p) => selected.has(p.key)).length;
+    const master = all.querySelector("input");
+    master.checked = n === items.length;
+    master.indeterminate = n > 0 && !master.checked;
+    const label = returning
+      ? txt("来自 " + names[to] + " 的副本", "Copies from " + names[to])
+      : repeat
+        ? txt("再复制", "Copy again")
+        : txt("首次复制", "First copy");
+    summary.textContent =
+      (sensitive ? txt("可能含凭据 · ", "Possible credentials · ") : "") +
+      label +
+      " · " +
+      n +
+      " / " +
+      items.length +
+      (missing ? " · " + missing + txt(" 条未列出", " not listed") : "");
+  }
+  for (const p of items) {
+    const row = byKey.get(p.key);
+    const line = el("div", repeat ? "copy-record" : "fresh-record");
+    const name = el("span", "", copyItemTitle(row, p));
+    name.title = names[row.app] + " · " + name.textContent + " · " + row.key;
+    const label = tick(name, selected.has(p.key), (on) => {
+      toggle(p.key, on);
+      sync();
+      onChange();
+    });
+    const input = label.querySelector("input");
+    input.setAttribute(
+      "aria-label",
+      (repeat ? txt("再复制", "Copy again") : t("include")) +
+        " · " +
+        name.title,
+    );
+    input.after(icon(row.app));
+    boxes.set(p.key, input);
+    line.append(label);
+    imageChoices.set(p.key, { title: name.textContent, input });
+    if (!p.hideSensitive) addImageReview(line, [p], to, {batch: imageChoices, edits});
+    if (sensitive) {
+      const inspect = action(txt("查看原文", "Inspect"), "inspect-hit", () =>
+        showCredentialHit(row, p, p.privacy.hits[0].index),
+      );
+      inspect.title = credentialCount(p.privacy.records);
+      line.append(inspect);
+    }
+    detail.append(line);
+    if (!repeat) continue;
+    const id = returning ? p.originals[to] : p.copies[to];
+    if (listed(p)) {
+      const archived = metadata.get(to + ":" + id)?.archived;
+      const open = action(
+        archived
+          ? txt("查看归档", "View archived")
+          : returning
+            ? txt("查看原会话", "View original")
+            : t("open"),
+        "",
+        () => {
+          $("confirm").close("cancel");
+          viewCopy({ app: to, id, project });
+        },
+      );
+      open.title = names[to] + " · " + id;
+      open.setAttribute(
+        "aria-label",
+        open.textContent + " · " + name.textContent,
+      );
+      line.append(open);
+    } else {
+      const note = el("small", "", txt("未列出", "Not listed"));
+      note.title = id ? names[to] + " · " + id : names[to];
+      line.append(note);
+    }
+  }
+  if (sensitive)
+    detail.append(
+      el(
+        "p",
+        "",
+        items[0].hideSensitive ? txt(
+          "逐条勾选后，命中记录及关联工具将替换为占位符。检查可能漏报。",
+          "Select chats individually. Matches and linked tools become placeholders. Checks can miss secrets.",
+        ) : txt(
+          "逐条勾选后将按原文复制，包含疑似凭据。",
+          "Selected chats will include any credentials in the original text.",
+        ),
+      ),
+    );
+  if (repeat)
+    detail.append(
+      el(
+        "p",
+        "",
+        missing
+          ? txt(
+              "请先在目标端核对未列出的会话。勾选后会新建副本。",
+              "Check unlisted chats in the destination before copying again.",
+            )
+          : returning
+            ? txt(
+                "副本没有变化。勾选后会在 " + names[to] + " 另建会话。",
+                "These copies are unchanged. Check a row to create a separate session in the original project.",
+              )
+            : txt(
+                "勾选要再复制的会话，原副本会保留。",
+                "Check sessions to copy again. Existing copies stay intact.",
+              ),
+      ),
+    );
+  sync();
+  return detail;
 }

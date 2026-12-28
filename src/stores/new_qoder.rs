@@ -40,6 +40,12 @@ fn uuid() -> String {
 }
 
 impl Writer for NewQoder {
+    fn format(&self) -> Format {
+        Format {
+            tools: Tools::Joined,
+            images: false,
+        }
+    }
     fn check(&self, db: &Connection) -> Result<()> {
         db.prepare("SELECT workspace_id, root_paths_json, workspace_source, product_mode, archived, deleted_at FROM workspaces LIMIT 0")?;
         db.prepare(
@@ -76,16 +82,40 @@ impl Writer for NewQoder {
                 "Session still in progress"
             );
             let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let ts = Some(row.get(1)?);
             let mut texts = vec![];
             for block in payload["parts"]
                 .as_array()
                 .context("Unsupported New Qoder message")?
             {
+                if block["type"] != "text" {
+                    plain(&mut chat, who, texts.join("\n"), ts);
+                    texts.clear();
+                }
                 match block["type"].as_str() {
                     Some("text") if block["parentToolUseId"].is_null() => {
                         texts.push(block["text"].as_str().context("Invalid text block")?)
                     }
-                    Some("thinking" | "reasoning") => chat.skipped.reasoning += 1,
+                    Some("tool")
+                        if who == Role::Assistant && block["tool"]["parentToolUseId"].is_null() =>
+                    {
+                        let tool = &block["tool"];
+                        let result = match tool["status"].as_str() {
+                            Some("completed") => Some((&tool["response"], false)),
+                            Some("failed") => Some((&tool["response"], true)),
+                            _ => None,
+                        };
+                        joined(
+                            &mut chat,
+                            &tool["name"],
+                            &tool["id"],
+                            &tool["input"],
+                            result,
+                            ts,
+                        );
+                    }
+                    Some("image" | "file") => chat.push_attachment(block, who, ts),
+                    Some("thinking" | "reasoning") => chat.push_summary(block, ts),
                     Some(kind) if kind.contains("tool") => chat.skipped.tools += 1,
                     _ => chat.skipped.other += 1,
                 }
@@ -137,10 +167,28 @@ impl Writer for NewQoder {
         let mut turn = String::new();
         let mut started = now;
         let mut answered = false;
-        for (index, m) in chat.messages.iter().enumerate() {
+        let mut seq = 0;
+        let mut iter = chat.messages.iter();
+        while let Some(m) = iter.next() {
             let ts = m.ts.unwrap_or(now);
             let part_id = uuid();
-            let mut payload = json!({"parts":[{"id":part_id,"type":"text","text":m.text,"parentToolUseId":null}]});
+            let (part, segment) = match &m.detail {
+                Some(Detail::Call { id, name }) => {
+                    let (output, error) = joined_result(&mut iter, id)?;
+                    let input: Value = serde_json::from_str(&m.text)?;
+                    let status = if error { "failed" } else { "completed" };
+                    (
+                        json!({"id":part_id,"type":"tool","tool":{"id":id,"name":name,"input":input,"parentToolUseId":null,"status":status,"response":output}}),
+                        name.as_str(),
+                    )
+                }
+                None => (
+                    json!({"id":part_id,"type":"text","text":m.text,"parentToolUseId":null}),
+                    m.text.as_str(),
+                ),
+                _ => anyhow::bail!("Unexpected New Qoder record"),
+            };
+            let mut payload = json!({"parts":[part]});
             let (role, mid, start) = match m.role {
                 Role::User => {
                     turn = uuid();
@@ -165,7 +213,7 @@ impl Writer for NewQoder {
             };
             let body = payload.to_string();
             let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
-            let seq = index + 1;
+            seq += 1;
             db.execute(
                 INSERT_MESSAGE,
                 params![
@@ -183,7 +231,7 @@ impl Writer for NewQoder {
             )?;
             db.execute(
                 INSERT_SEGMENT,
-                params![id, mid, turn, seq, part_id, m.text, m.text.to_lowercase()],
+                params![id, mid, turn, seq, part_id, segment, segment.to_lowercase()],
             )?;
         }
         Ok((id, String::new()))

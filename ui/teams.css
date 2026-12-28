@@ -1,0 +1,542 @@
+.topbar .views button {
+  height: clamp(42px, 6.65vh, 58px);
+}
+.team-new {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 0 3px 12px;
+  font-size: 13px;
+}
+.team-side span,
+.team-task span,
+.team-task small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.team-side {
+  font-size: 14px;
+}
+.team-history {
+  font-size: 12px;
+  margin: 20px 12px 6px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.team-task {
+  align-items: flex-start;
+  height: 60px;
+  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.team-task small,
+.team-roster small,
+.team-step small,
+.team-run time {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 450;
+}
+.team-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  flex-direction: column;
+  min-height: 65vh;
+}
+.team-empty h2 {
+  font-size: 18px;
+  font-weight: 550;
+}
+.team-empty .agent-logo {
+  height: 28px;
+  width: 28px;
+}
+.team-options .desk-group {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1.3fr auto 32px;
+  gap: 8px;
+  border-top: 1px solid var(--rule);
+  padding: 10px 0;
+}
+.team-options .desk-input {
+  width: 100%;
+}
+.team-options .badge {
+  min-width: 0;
+}
+.team-options .desk-picker {
+  padding: 0 8px;
+}
+.team-options .badge,
+.team-overview .badge,
+.team-step .badge {
+  font-size: 14px;
+  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+}
+.team-options .agent-logo,
+.team-overview .agent-logo,
+.team-step .agent-logo {
+  width: 21px;
+  height: 21px;
+}
+.team-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.team-field > .desk-input {
+  flex: none;
+}
+.team-options .desk-check {
+  font-size: 13px;
+  margin: 0;
+}
+.team-overview .tool-heading {
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.team-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+}
+.team-thread code {
+  font-size: 12px;
+}
+.team-meta button:hover,
+.team-meta button:focus-visible {
+  color: var(--green);
+}
+.team-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 13px;
+  color: var(--muted);
+}
+.team-path svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.team-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 26px;
+  border-bottom: 1px solid var(--rule);
+  padding: 23px 0;
+}
+.team-roster small {
+  overflow-wrap: anywhere;
+}
+.team-roster .desk-group {
+  gap: 8px;
+}
+.team-compose {
+  margin-top: 22px;
+  border: 1px solid var(--field);
+  border-radius: 14px;
+  padding: 12px;
+}
+.team-compose:focus-within {
+  border-color: var(--ring);
+}
+.team-options .desk-group > .secondary {
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+}
+.team-options button svg {
+  width: 16px;
+  height: 16px;
+}
+.team-options .secondary:disabled {
+  visibility: hidden;
+}
+.team-options .badge {
+  white-space: nowrap;
+}
+.team-options .desk-group .badge {
+  font-size: 13px;
+}
+
+.team-input {
+  font-size: 14px;
+  font-family: inherit;
+  line-height: 1.6;
+  min-height: 58px;
+  height: clamp(70px, 12vh, 140px);
+  padding: 4px;
+  border: none;
+  display: block;
+}
+.team-compose .team-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.team-buttons {
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.team-note {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 16px 0;
+  line-height: 1.65;
+}
+.team-run {
+  margin-top: 22px;
+}
+.team-run strong {
+  font-size: 15px;
+  color: var(--green);
+}
+.team-text {
+  font-size: 14px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 9px 0;
+}
+.team-step {
+  padding: 18px 0 12px;
+  border-top: 1px solid var(--rule);
+}
+.team-run > .team-text {
+  margin-bottom: 22px;
+}
+.team-step details {
+  margin: 8px 0 6px;
+}
+.team-step summary {
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.team-step.is-current small {
+  color: var(--green);
+}
+.team-step.is-current small::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  margin-right: 7px;
+}
+.team-chat .badge {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 550;
+}
+.team-user {
+  width: fit-content;
+  max-width: 88%;
+  margin: 24px 0 20px auto;
+  padding: 10px 15px;
+  background: var(--rail);
+  border-radius: 16px;
+}
+.team-answer {
+  margin: 8px 0 24px;
+}
+.team-call {
+  margin: 12px 0 18px;
+  border-left: 2px solid var(--field);
+  padding: 5px 0 5px 14px;
+}
+.team-call[open] {
+  border-color: var(--ring);
+}
+.team-call summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  cursor: pointer;
+}
+.team-call summary::-webkit-details-marker {
+  display: none;
+}
+.team-call small,
+.team-call summary > span:not(.badge) {
+  color: var(--muted);
+  font-size: 12px;
+}
+.team-call summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.team-call[open] summary::after {
+  transform: rotate(45deg);
+}
+.team-resume-note {
+  color: var(--muted);
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.team-member-links {
+  margin-top: 10px;
+  gap: 8px 16px;
+}
+.team-member-links .team-path {
+  font-size: 12px;
+}
+.team-member-links .team-open-member {
+  color: var(--green);
+  font-weight: 550;
+}
+.member-history .desk-body {
+  overflow: hidden;
+}
+.member-history .desk-group code,
+.member-history .member-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+.member-history .member-status {
+  flex: 1;
+}
+.member-history .member-nav {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+.member-history .member-nav button {
+  min-height: 28px;
+  font-size: 12px;
+}
+.member-history .member-turns {
+  overflow: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0 8px 0 2px;
+  overflow-anchor: none;
+}
+.member-history .member-turn + .member-turn {
+  border-top: 1px solid var(--rule);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.member-history .team-user {
+  width: fit-content;
+  margin: 2px 0 12px auto;
+}
+.member-history p.team-text {
+  color: var(--ink);
+  font-size: 14px;
+}
+.member-history .team-answer {
+  margin: 6px 0;
+}
+.member-history .member-quote {
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 560;
+}
+.member-history .team-note {
+  margin: 0;
+}
+.team-report {
+  color: var(--muted);
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+.team-chat .problem {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-failure summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.team-failure .team-text {
+  color: var(--muted);
+  font-size: 13px;
+}
+.team-external-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.team-external-label::before,
+.team-external-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+.team-recent-codex {
+  background: var(--rail);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.team-recent-codex strong {
+  color: var(--green);
+  font-size: 14px;
+}
+.team-recent-codex small {
+  display: block;
+  margin-top: 12px;
+}
+.team-recent-codex small,
+.team-original-task small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.team-recent-codex .team-text,
+.team-original-task .team-text {
+  margin: 5px 0 0;
+}
+.team-delegation-review .team-note { margin: 0; }
+.team-summary-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.team-summary-recovery button { color: var(--green); }
+.team-summary-request {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.team-summary-request p { margin: 6px 0 0; }
+.team-summary-review details {
+  border-block-start: 1px solid var(--rule);
+  padding-block: 12px;
+}
+.team-summary-review summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.team-summary-review summary::-webkit-details-marker { display: none; }
+.team-summary-review summary .badge { flex: none; }
+.team-summary-review summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  align-self: center;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.team-summary-review details[open] summary::after { transform: rotate(45deg); }
+.team-summary-review details p {
+  margin: 10px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.team-reassign {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.team-reassign .desk-picker {
+  flex: 0 1 235px;
+  min-width: 0;
+}
+#workspace:has(.team-chat) {
+  overflow-anchor: none;
+}
+
+.desk-sheet.team-destination {
+  width: min(466px, 92vw);
+}
+.team-destination .desk-body {
+  padding: 0;
+}
+.team-destination dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px 18px;
+  align-items: baseline;
+  padding-block: 4px;
+  margin: 0;
+}
+.team-destination dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.team-destination dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.team-destination dd:last-child {
+  font-weight: 600;
+  color: var(--green);
+}
+.team-destination .desk-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.team-destination .desk-body .caution {
+  color: var(--hint);
+}
+.team-destination > .desk-group {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.team-profile {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.team-profile > span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.team-profile strong {
+  overflow-wrap: anywhere;
+}
+.team-profile .desk-picker {
+  width: 100%;
+  min-width: 0;
+}

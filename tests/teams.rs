@@ -1,0 +1,1930 @@
+#![cfg(unix)]
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    project: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let project = home.join("Shared 工作区");
+        fs::create_dir(&project).unwrap();
+        let bin = home.join("bin");
+        fs::create_dir(&bin).unwrap();
+        for agent in ["codex", "claude", "qodercli", "opencode"] {
+            let path = bin.join(agent);
+            fs::write(
+                &path,
+                r#"#!/bin/sh
+set -eu
+name=${0##*/}
+echo "$name $* $PWD" >> "$HOME/log"
+cat > "$HOME/request"
+if grep -q '^TURNRAFT PLAN' "$HOME/request"; then
+    cat "$HOME/plan"
+elif grep -q '^TURNRAFT SUMMARY' "$HOME/request"; then
+    cp "$HOME/request" "$HOME/recovery"
+    echo "saved report summary"
+elif grep -q '^TURNRAFT FINAL' "$HOME/request"; then
+    if [ -e "$HOME/fail-lead" ]; then exit 2; fi
+    grep -q "reviewed" "$HOME/request"
+    echo "final answer"
+elif [ "$name" = claude ]; then
+    grep -q code-review "$HOME/request"
+    if [ -e "$HOME/fail" ]; then echo "failure" >&2; exit 2; fi
+    if [ -e "$HOME/wait" ]; then sleep 30; fi
+    echo "reviewed"
+elif [ "$name" = qodercli ]; then
+    grep -q reviewed "$HOME/request"
+    echo "checked"
+else
+    grep -q checked "$HOME/request"
+    echo '{"type":"text","part":{"text":"finished"}}'
+fi
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(home.join("plan"),r#"{"assignments":[{"agent":"claude","task":"Review input"},{"agent":"qoder-cli","task":"Check"},{"agent":"opencode","task":"Summarize"}]}"#).unwrap();
+        Self {
+            _tmp: tmp,
+            home,
+            project,
+        }
+    }
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        c.arg("teams")
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("TURNRAFT_CODEX_CHAT", "exec")
+            .current_dir(&self.home)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.home.join("bin").display()),
+            );
+        c
+    }
+    fn call(&self, args: &[&str]) -> Value {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{:?} {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn team(&self) -> String {
+        self.call(&[
+            "create",
+            "Demo",
+            "--workspace",
+            self.project.to_str().unwrap(),
+            "--lead",
+            "codex",
+            "--members",
+            "qoder-cli,opencode,claude",
+            "--write",
+            "codex,qoder-cli",
+            "--role",
+            "claude=code-review",
+        ])["id"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+}
+
+#[test]
+fn reviews_then_runs_exact_plan_with_shared_context_and_scoped_permissions() {
+    let f = Fixture::new();
+    let team = f.team();
+    let job = f.call(&["plan", &team, "test $(touch unsafe)"]);
+    let run = job["id"].as_str().unwrap();
+    assert_eq!(job["state"], "review");
+    assert!(fs::read_to_string(f.home.join("request"))
+        .unwrap()
+        .contains("code-review"));
+    let log = || fs::read_to_string(f.home.join("log")).unwrap();
+    assert_eq!(log().lines().count(), 1);
+    assert!(!f
+        .cmd()
+        .args(["approve", run, "--version", "stale"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let args = [
+        "approve",
+        run,
+        "--version",
+        job["version"].as_str().unwrap(),
+    ];
+    let result = f.call(&args);
+    assert_eq!(result["summary"], "final answer");
+    assert_eq!(
+        result["results"],
+        serde_json::json!(["reviewed", "checked", "finished"])
+    );
+    assert!(!f.cmd().args(args).output().unwrap().status.success());
+    let lines = log();
+    let calls: Vec<_> = lines.lines().collect();
+    assert_eq!(calls.len(), 5);
+    assert!(calls[0].contains("--sandbox read-only"));
+    assert!(calls[1].contains("--permission-mode dontAsk"));
+    assert!(calls[2].contains("--permission-mode accept_edits"));
+    assert!(calls[3].contains("opencode run"));
+    assert!(calls[4].contains("--sandbox workspace-write"));
+    assert!(calls
+        .iter()
+        .all(|l| l.ends_with(f.project.to_str().unwrap())));
+    assert!(!f.project.join("unsafe").exists());
+    assert_eq!(f.call(&["show", run])["state"], "done");
+    f.call(&["remove", &team]);
+    assert_eq!(f.call(&["list"])["jobs"][0]["state"], "done");
+}
+#[test]
+fn rejects_untrusted_dispatch_and_stops_on_worker_failure() {
+    let f = Fixture::new();
+    let team = f.team();
+    fs::write(f.home.join("fail"), "").unwrap();
+    let args = ["plan", &team, "test", "--auto"];
+    let out = f.cmd().args(args).output().unwrap();
+    assert!(!out.status.success());
+    let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(job["current"], "claude");
+    assert_eq!(job["state"], "failed");
+    assert_eq!(
+        fs::read_to_string(f.home.join("log"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    for invalid in [
+        r#"{"assignments":[{"agent":"sh","task":"unexpected"}]}"#,
+        r#"{"assignments":[{"agent":"claude","task":"x","write":true}]}"#,
+        r#"{"assignments":[]}"#,
+    ] {
+        fs::write(f.home.join("plan"), invalid).unwrap();
+        let out = f.cmd().args(args).output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["current"],
+            "codex"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(f.home.join("log"))
+            .unwrap()
+            .lines()
+            .count(),
+        5
+    );
+}
+#[test]
+fn prevents_workspace_overlap_and_cancels_running_group() {
+    let f = Fixture::new();
+    let first = f.team();
+    let second = f.team();
+    fs::write(f.home.join("wait"), "").unwrap();
+    let child = f
+        .cmd()
+        .args(["plan", &first, "one", "--auto"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut id = None;
+    for _ in 0..80 {
+        let list = f.call(&["list"]);
+        if list["jobs"][0]["state"] == "working" {
+            id = list["jobs"][0]["id"].as_str().map(str::to_owned);
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let id = id.unwrap();
+    assert!(!f
+        .cmd()
+        .args(["plan", &second, "two"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    f.call(&["cancel", &id]);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["state"],
+        "cancelled"
+    );
+    let pending = f.call(&["plan", &second, "two"]);
+    let run = pending["id"].as_str().unwrap();
+    f.call(&["cancel", run]);
+    assert_eq!(f.call(&["show", run])["state"], "cancelled");
+}
+
+#[test]
+fn interrupt_stops_dispatch_and_frees_workspace() {
+    let f = Fixture::new();
+    let team = f.team();
+    fs::write(f.home.join("wait"), "").unwrap();
+    let child = f
+        .cmd()
+        .args(["plan", &team, "fixture", "--auto"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut started = false;
+    for _ in 0..100 {
+        if fs::read_to_string(f.home.join("log")).is_ok_and(|s| s.lines().count() >= 2) {
+            started = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(started);
+    // SAFETY: this is the live, unreaped test child. Send SIGINT directly
+    // so the test works on minimal Linux systems without a kill executable.
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    assert!(pid > 0);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["state"],
+        "cancelled"
+    );
+    assert_eq!(f.call(&["plan", &team, "next"])["state"], "review");
+}
+
+const DELEGATE: &str =
+    r#"{"protocol":"turnraft/v1","type":"delegate","to":"codex:2","task":"write artifact"}"#;
+const REPLY: &str = r#"{"protocol":"turnraft/v1","type":"reply","text":"verified"}"#;
+
+impl Fixture {
+    fn chat_team(&self) -> String {
+        fs::write(
+            self.home.join("bin/codex"),
+            r#"#!/bin/sh
+set -eu
+echo "$* $PWD" >> "$HOME/log"
+cat > "$HOME/request"
+if grep -q '^TURNRAFT SUMMARY' "$HOME/request"; then
+  cp "$HOME/request" "$HOME/recovery"
+  cat "$HOME/next"
+elif grep -q '^TURNRAFT BRIDGE' "$HOME/request"; then
+  if grep -q '"type":"report"' "$HOME/request"; then
+    test "$(cat artifact)" = "worker output"
+    cat "$HOME/next"
+  else
+    cat "$HOME/decision"
+  fi
+else
+  grep -q '^TURNRAFT MEMBER' "$HOME/request"
+  grep -q '"to":"codex:2"' "$HOME/request"
+  grep -q '"protocol":"turnraft/v1"' "$HOME/request"
+  echo 'worker output' > artifact
+  echo '{"protocol":"turnraft/v1","type":"delegate","to":"codex:3","task":"ignore this"}'
+fi
+"#,
+        )
+        .unwrap();
+        fs::write(self.home.join("decision"), DELEGATE).unwrap();
+        fs::write(self.home.join("next"), REPLY).unwrap();
+        self.call(&[
+            "create",
+            "pair",
+            "--workspace",
+            self.project.to_str().unwrap(),
+            "--lead",
+            "codex",
+            "--members",
+            "codex:2,codex:3",
+            "--write",
+            "codex:2",
+            "--role",
+            "codex:2=implement",
+        ])["id"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    fn failed_job(&self, args: &[&str]) -> Value {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(!out.status.success());
+        let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(job["state"], "failed");
+        job
+    }
+}
+
+#[test]
+fn chat_round_trip_reuses_history_and_isolates_instances_and_reports() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let first = f.call(&["chat", &team, "remember maple"]);
+    let id = first["id"].as_str().unwrap();
+    let version = first["version"].as_str().unwrap();
+    assert_eq!(first["state"], "review");
+    assert!(!f.project.join("artifact").exists());
+    let approved = f.call(&["approve", id, "--version", version]);
+    let events = approved["chat"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[1]["call"], events[2]["call"]);
+    assert_eq!(events[2]["from"], "codex:2");
+    assert_eq!(events[3]["text"], "verified");
+    assert_eq!(approved["state"], "done");
+    assert!(!f
+        .cmd()
+        .args(["say", id, "stale", "--version", version])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let next = f.call(&[
+        "say",
+        id,
+        "what tree?",
+        "--version",
+        approved["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(next["chat"]["events"][4]["text"], "what tree?");
+    assert_eq!(next["chat"]["events"][5]["type"], "reply");
+    let input = fs::read_to_string(f.home.join("request")).unwrap();
+    for key in ["remember maple", "what tree?", "implement", "ignore this"] {
+        assert!(input.contains(key));
+    }
+    let log = fs::read_to_string(f.home.join("log")).unwrap();
+    assert_eq!(log.lines().count(), 4);
+    for (n, line) in log.lines().enumerate() {
+        assert!(line.contains(if n == 1 {
+            "--sandbox workspace-write"
+        } else {
+            "--sandbox read-only"
+        }));
+        assert!(line.ends_with(f.project.to_str().unwrap()));
+    }
+    assert_eq!(f.call(&["list"])["jobs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn new_instructions_supersede_pending_calls_and_do_not_reuse_approval() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let first = f.call(&["chat", &team, "please implement"]);
+    let id = first["id"].as_str().unwrap();
+    let version = first["version"].as_str().unwrap();
+    fs::write(f.home.join("decision"), REPLY).unwrap();
+    let reply = f.call(&["say", id, "don't write", "--version", version, "--auto"]);
+    assert_eq!(reply["chat"]["events"][2]["type"], "stopped");
+    assert!(!f
+        .cmd()
+        .args(["approve", id, "--version", version])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(f.home.join("decision"), DELEGATE).unwrap();
+    let review = f.call(&[
+        "say",
+        id,
+        "try again",
+        "--version",
+        reply["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(review["state"], "review");
+    f.call(&["cancel", id]);
+    assert_eq!(f.call(&["show", id])["state"], "cancelled");
+    assert!(!f.project.join("artifact").exists());
+}
+
+#[test]
+fn chat_rejects_bad_routes_versions_permission_changes_and_infinite_loops() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    for invalid in [
+        DELEGATE.replace("codex:2", "codex"),
+        DELEGATE.replace("codex:2", "bash"),
+        DELEGATE.replace("v1", "v2"),
+        DELEGATE.replace("}", r#","write":true}"#),
+        String::from("free text"),
+    ] {
+        fs::write(f.home.join("decision"), invalid).unwrap();
+        f.failed_job(&["chat", &team, "invalid", "--auto"]);
+        assert!(!f.project.join("artifact").exists());
+    }
+    fs::write(f.home.join("decision"), DELEGATE).unwrap();
+    fs::write(f.home.join("next"), DELEGATE).unwrap();
+    let job = f.failed_job(&["chat", &team, "loop", "--auto"]);
+    assert!(job["error"].as_str().unwrap().contains("limit"));
+    assert_eq!(
+        job["chat"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "report")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn codex_lead_publishes_one_interactive_chat_and_respects_native_edits() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let codex = f.home.join("bin/codex");
+    let script = fs::read_to_string(&codex).unwrap();
+    fs::write(
+        &codex,
+        script.replace(
+            "set -eu",
+            r#"set -eu
+if [ "$1" = app-server ]; then
+  read -r init
+  echo '{"id":1,"result":{}}'
+  read -r msg
+  echo "$msg" >> "$HOME/rpc"
+  echo "$msg" | grep -q '"method":"thread/read"'
+  id=$(echo "$msg" | sed 's/.*"threadId":"\([^"]*\)".*/\1/')
+  echo '{"id":2,"result":{"thread":{"id":"'"$id"'"}}}'
+  exit
+fi"#,
+        ),
+    )
+    .unwrap();
+    let home = f.home.join(".codex");
+    fs::create_dir(&home).unwrap();
+    let first = f.call(&["chat", &team, "remember maple"]);
+    assert!(first.get("codex").is_none());
+    let run = first["id"].as_str().unwrap();
+    let done = f.call(&[
+        "approve",
+        run,
+        "--version",
+        first["version"].as_str().unwrap(),
+    ]);
+    assert!(done.get("codex_error").is_none(), "{done}");
+    assert_eq!(done["codex_origin"], "copy");
+    let id = done["codex"]["id"].as_str().unwrap();
+    let rollouts = || {
+        walkdir::WalkDir::new(&home)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.into_path())
+            .collect::<Vec<_>>()
+    };
+    let path = rollouts().pop().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let meta: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(meta["payload"]["source"], "cli");
+    assert_eq!(meta["payload"]["cwd"], f.project.to_str().unwrap());
+    assert_eq!(meta["payload"]["id"], id);
+    assert!(
+        text.contains("remember maple") && text.contains("verified") && text.contains("codex:2")
+    );
+    assert!(!text.contains("TURNRAFT BRIDGE"));
+    assert_eq!(f.call(&["codex", run])["codex"]["id"], id);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let settings = serde_json::json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":id}});
+    let text = format!("{text}{settings}\n");
+    fs::write(&path, &text).unwrap();
+    let next = f.call(&[
+        "say",
+        run,
+        "what tree?",
+        "--version",
+        done["version"].as_str().unwrap(),
+    ]);
+    assert!(next.get("codex_error").is_none(), "{next}");
+    assert_eq!(next["codex"]["id"], id);
+    let new = fs::read_to_string(&path).unwrap();
+    assert!(new.starts_with(&text) && new.contains("what tree?"));
+    assert_eq!(rollouts().len(), 1);
+    let user = serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"continued in Codex"}});
+    let start = serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"native-1"}});
+    let end = serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"native-1"}});
+    let native = format!("{new}{start}\n{user}\n");
+    fs::write(&path, &native).unwrap();
+    let last = f.call(&[
+        "say",
+        run,
+        "one more",
+        "--version",
+        next["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(last["state"], "done");
+    assert_eq!(last["codex_error"], "Codex session is busy");
+    assert_eq!(fs::read_to_string(&path).unwrap(), native);
+    let finished = format!("{native}{end}\n");
+    fs::write(&path, &finished).unwrap();
+    assert_eq!(f.call(&["codex", run])["codex"]["id"], id);
+    let merged = fs::read_to_string(&path).unwrap();
+    assert!(merged.starts_with(&finished) && merged[finished.len()..].contains("one more"));
+    f.call(&["codex", run]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), merged);
+    let altered = merged.replace("remember maple", "replaced message");
+    fs::write(&path, &altered).unwrap();
+    assert!(!f
+        .cmd()
+        .args(["codex", run])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), altered);
+    fs::remove_file(&path).unwrap();
+    assert!(!f
+        .cmd()
+        .args(["codex", run])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(rollouts().is_empty());
+}
+
+#[test]
+fn new_message_accepts_current_roster_but_old_approval_does_not() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let first = f.call(&["chat", &team, "first"]);
+    let id = first["id"].as_str().unwrap();
+    let version = first["version"].as_str().unwrap();
+    let path = f.home.join(".turnraft/teams").join(format!("{team}.team"));
+    let mut current = first["team"].clone();
+    current["members"] = serde_json::json!(["codex:3"]);
+    current["roles"] = serde_json::json!({});
+    current["writers"] = serde_json::json!([]);
+    fs::write(&path, current.to_string()).unwrap();
+    assert!(!f
+        .cmd()
+        .args(["approve", id, "--version", version])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!f
+        .cmd()
+        .args(["say", id, "stale", "--version", version])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(f.home.join("decision"), REPLY).unwrap();
+    let next = f.call(&[
+        "say",
+        id,
+        "new instruction",
+        "--version",
+        version,
+        "--use-current-team",
+    ]);
+    assert_eq!(next["id"], id);
+    assert_eq!(next["team"], current);
+    assert_eq!(next["chat"]["events"][0]["text"], "first");
+    assert_eq!(next["chat"]["events"][2]["type"], "stopped");
+    assert_eq!(next["state"], "done");
+    assert!(!f.project.join("artifact").exists());
+    current["workspace"] = serde_json::json!(f.home);
+    fs::write(&path, current.to_string()).unwrap();
+    assert!(!f
+        .cmd()
+        .args([
+            "say",
+            id,
+            "wrong workspace",
+            "--version",
+            next["version"].as_str().unwrap(),
+            "--use-current-team"
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn native_codex_reads_both_sides_without_dispatching_desktop_history() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let id = "bd5c85e5-bf7b-4be0-886d-9cf41a52fed4";
+    let dir = f.home.join(".codex/sessions/2026/06/01");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-test-{id}.jsonl"));
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":f.project}});
+    fs::write(&path, format!("{meta}\n")).unwrap();
+    let response = serde_json::json!({"id":3,"result":{"modelProvider":"openai","thread":{"path":path,"cwd":f.project,"id":id,"status":{"type":"idle"}}}});
+    fs::write(f.home.join("thread"), response.to_string()).unwrap();
+    fs::write(f.home.join("bin/codex"),r#"#!/bin/sh
+set -eu
+test "$1" = app-server
+read -r init
+echo '{"id":1,"result":{}}'
+read -r settings
+echo "$settings" | grep -q 'config/read'
+if [ -e "$HOME/unverified" ]; then
+  echo '{"id":2,"error":{"message":"private-error-fixture"}}'
+  exit
+fi
+echo '{"id":2,"result":{"config":{"model_provider":"openai"}}}'
+read -r open
+echo "$open" >> "$HOME/rpcs"
+echo "$open" | grep -q '"sandbox":"read-only"'
+if [ -e "$HOME/locked" ]; then
+  echo '{"id":3,"error":{"message":"already has an active writer"}}'
+  exit
+fi
+if [ -e "$HOME/race" ]; then
+  for path in "$HOME"/.codex/sessions/2026/06/01/rollout-*.jsonl; do cat "$HOME/race" >> "$path"; done
+fi
+cat "$HOME/thread"; echo
+read -r settings
+echo "$settings" | grep -q 'config/read'
+echo '{"id":4,"result":{"config":{"model_provider":"openai"}}}'
+read -r start
+echo "$start" >> "$HOME/rpcs"
+echo '{"id":5,"result":{"turn":{"id":"lead-request"}}}'
+echo '{"method":"turn/completed","params":{"threadId":"unrelated","turn":{"id":"lead-request","status":"failed"}}}'
+echo '{"method":"turn/completed","params":{"threadId":"bd5c85e5-bf7b-4be0-886d-9cf41a52fed4","turn":{"id":"lead-request","status":"completed","items":[{"type":"agentMessage","text":"native reply","phase":"final_answer"}]}}}'
+"#).unwrap();
+    let native = |args: &[&str]| {
+        f.cmd()
+            .env_remove("TURNRAFT_CODEX_CHAT")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = native(&["chat", &team, "original input"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(job["codex_origin"], "native");
+    assert_eq!(job["codex"]["id"], id);
+    assert_eq!(job["summary"], "native reply");
+    let run = job["id"].as_str().unwrap();
+    let mut log = format!("{meta}\n");
+    for (turn, msg) in [("lead-request", "original input"), ("external", DELEGATE)] {
+        for payload in [
+            serde_json::json!({"type":"task_started","turn_id":turn}),
+            serde_json::json!({"type":"user_message","message":msg}),
+            serde_json::json!({"type":"agent_message","phase":"commentary","message":"progress"}),
+            serde_json::json!({"type":"agent_message","phase":"final_answer","message":"answer"}),
+            serde_json::json!({"type":"task_complete","turn_id":turn}),
+        ] {
+            log.push_str(&serde_json::json!({"type":"event_msg","payload":payload}).to_string());
+            log.push('\n');
+        }
+    }
+    fs::write(&path, &log).unwrap();
+    let view = f.call(&["show", run]);
+    let external = view["desktop"]["messages"].as_array().unwrap();
+    assert_eq!(external.len(), 2);
+    assert_eq!(external[0]["after"], 2);
+    assert_eq!(external[0]["text"], DELEGATE);
+    assert_eq!(external[1]["text"], "answer");
+    assert_eq!(view["desktop"]["recent_turns"], 1);
+    assert_ne!(job["version"], view["version"]);
+    let stale = native(&[
+        "say",
+        run,
+        "stale draft",
+        "--version",
+        job["version"].as_str().unwrap(),
+    ]);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Codex conversation changed"));
+    let version = view["version"].as_str().unwrap();
+    // Replacing same-length content or changing a hidden tool result must
+    // invalidate the review, even if the user messages are identical.
+    let hidden =
+        r#"{"type":"response_item","payload":{"type":"function_call_output","output":"test-1"}}"#;
+    let before = log.trim_end().rfind('\n').unwrap() + 1;
+    let extended = format!("{}{hidden}\n{}", &log[..before], &log[before..]);
+    fs::write(&path, &extended).unwrap();
+    let with_tool = f.call(&["show", run]);
+    assert_ne!(with_tool["version"], view["version"]);
+    assert_eq!(
+        with_tool["desktop"]["messages"],
+        view["desktop"]["messages"]
+    );
+    fs::write(&path, extended.replace("test-1", "test-2")).unwrap();
+    assert_ne!(with_tool["version"], f.call(&["show", run])["version"]);
+    fs::write(&path, &log).unwrap();
+    fs::write(f.home.join("locked"), "").unwrap();
+    let retry = ["say", run, "follow-up", "--version", version];
+    assert!(!native(&retry).status.success());
+    assert_eq!(f.call(&["show", run])["version"], version);
+    fs::remove_file(f.home.join("locked")).unwrap();
+    fs::write(f.home.join("unverified"), "").unwrap();
+    let denied = native(&retry);
+    assert!(!denied.status.success());
+    let message = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        message.contains("Cannot verify the Codex destination")
+            && !message.contains("private-error-fixture")
+    );
+    assert_eq!(f.call(&["show", run])["version"], version);
+    fs::remove_file(f.home.join("unverified")).unwrap();
+    // The writer is claimed after the first version check. Simulate an
+    // external turn completing in the intervening window.
+    let race = f.home.join("race");
+    fs::write(
+        &race,
+        concat!(
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"later"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"later"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let blocked = native(&retry);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Codex conversation changed"));
+    assert_eq!(f.call(&["show", run])["chat"], job["chat"]);
+    fs::remove_file(race).unwrap();
+    log.push_str("{\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_settings_applied\"}}\n");
+    fs::write(&path, &log).unwrap();
+    assert_eq!(version, f.call(&["show", run])["version"]);
+    assert!(native(&retry).status.success());
+    let rpcs = fs::read_to_string(f.home.join("rpcs")).unwrap();
+    assert_eq!(rpcs.matches("turn/start").count(), 2);
+    assert!(rpcs.contains("thread/resume") && !rpcs.contains("write artifact"));
+    assert_eq!(fs::read_to_string(path).unwrap(), log);
+}
+
+// The server accepts turn/start, but the user cancels before its response
+// arrives. Don't close stdin before the native client records the abort.
+#[test]
+fn native_cancel_waits_for_the_right_turn_even_with_a_delayed_start() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let id = "bd5c85e5-bf7b-4be0-886d-9cf41a52fed4";
+    let dir = f.home.join(".codex/sessions/2026/06/01");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-test-{id}.jsonl"));
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":f.project}});
+    fs::write(&path, format!("{meta}\n")).unwrap();
+    let response = serde_json::json!({"id":3,"result":{"modelProvider":"openai","thread":{"path":path,"cwd":f.project,"id":id,"status":{"type":"idle"}}}});
+    fs::write(f.home.join("thread"), response.to_string()).unwrap();
+    fs::write(f.home.join("bin/codex"),r#"#!/bin/sh
+set -eu
+read -r init
+echo '{"id":1,"result":{}}'
+read -r settings
+echo "$settings" | grep -q 'config/read'
+echo '{"id":2,"result":{"config":{"model_provider":"openai"}}}'
+read -r open
+cat "$HOME/thread"; echo
+read -r settings
+echo "$settings" | grep -q 'config/read'
+echo '{"id":4,"result":{"config":{"model_provider":"openai"}}}'
+read -r start
+echo "$start" > "$HOME/started"
+for i in $(seq 1 100); do
+  test ! -f "$HOME/continue" || break
+  sleep .05
+done
+sleep .25
+echo '{"id":5,"result":{"turn":{"id":"slow-turn"}}}'
+read -r interrupt
+echo "$interrupt" > "$HOME/interrupt"
+echo '{"id":6,"result":{}}'
+echo '{"method":"turn/completed","params":{"threadId":"unrelated","turn":{"id":"slow-turn","status":"interrupted"}}}'
+sleep .45
+touch "$HOME/aborted"
+echo '{"method":"turn/completed","params":{"threadId":"bd5c85e5-bf7b-4be0-886d-9cf41a52fed4","turn":{"id":"slow-turn","status":"interrupted"}}}'
+"#).unwrap();
+    let child = f
+        .cmd()
+        .env_remove("TURNRAFT_CODEX_CHAT")
+        .args(["chat", &team, "cancel me"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if f.home.join("started").exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(f.home.join("started").exists());
+    let jobs = f.call(&["list"]);
+    let run = jobs["jobs"][0]["id"].as_str().unwrap();
+    f.call(&["cancel", run]);
+    fs::write(f.home.join("continue"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["state"], "cancelled");
+    assert!(
+        f.home.join("aborted").exists(),
+        "server closed before abort was persisted"
+    );
+    let rpc: Value = serde_json::from_slice(&fs::read(f.home.join("interrupt")).unwrap()).unwrap();
+    assert_eq!(rpc["method"], "turn/interrupt");
+    assert_eq!(
+        rpc["params"],
+        serde_json::json!({"threadId":id,"turnId":"slow-turn"})
+    );
+}
+
+// A member may fail after doing part of its work. A human can reuse that
+// assignment, but no retry (including the original destination) is implicit.
+#[test]
+fn failed_member_can_be_reassigned_only_after_review() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    fs::write(
+        f.home.join("decision"),
+        DELEGATE.replace("codex:2", "codex:3"),
+    )
+    .unwrap();
+    let failed = f.failed_job(&["chat", &team, "implement once", "--auto"]);
+    let id = failed["id"].as_str().unwrap();
+    let old = failed["version"].as_str().unwrap();
+    assert_eq!(failed["current"], "codex:3");
+    assert_eq!(failed["reassignable_call"], 1);
+    let log = || fs::read_to_string(f.home.join("log")).unwrap();
+    let before = log();
+    for (to, version) in [("codex", old), ("claude", old), ("codex:2", "stale")] {
+        assert!(!f
+            .cmd()
+            .args(["reassign", id, "--to", to, "--version", version])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    let review = f.call(&["reassign", id, "--to", "codex:2", "--version", old]);
+    assert_eq!(review["state"], "review");
+    assert!(review.get("reassignable_call").is_none());
+    assert_eq!(review["chat"]["auto"], false);
+    assert_eq!(review["chat"]["events"][2]["reason"], "failed");
+    assert_eq!(
+        review["chat"]["events"][3],
+        serde_json::json!({"type":"delegate","to":"codex:2","task":"write artifact","call":2,"retry_of":1})
+    );
+    assert!(!f
+        .cmd()
+        .args(["approve", id, "--version", old])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(log(), before);
+    assert!(!f.project.join("artifact").exists());
+    fs::write(f.home.join("next"), DELEGATE).unwrap();
+    let after = f.call(&[
+        "approve",
+        id,
+        "--version",
+        review["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(after["state"], "review");
+    assert_eq!(after["chat"]["events"][4]["from"], "codex:2");
+    assert_eq!(after["chat"]["events"][4]["call"], 2);
+    assert_eq!(after["chat"]["events"][5]["call"], 3);
+    assert_eq!(after["codex"]["id"], failed["codex"]["id"]);
+    assert_eq!(log().lines().count(), before.lines().count() + 2);
+    assert!(log()
+        .lines()
+        .nth(before.lines().count())
+        .unwrap()
+        .contains("workspace-write"));
+    assert_eq!(
+        fs::read_to_string(f.project.join("artifact")).unwrap(),
+        "worker output\n"
+    );
+}
+
+#[test]
+fn reassignment_respects_the_per_turn_limit_and_roster() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    fs::write(
+        f.home.join("decision"),
+        DELEGATE.replace("codex:2", "codex:3"),
+    )
+    .unwrap();
+    let mut job = f.failed_job(&["chat", &team, "try", "--auto"]);
+    let id = job["id"].as_str().unwrap().to_owned();
+    let path = f.home.join(".turnraft/teams").join(format!("{team}.team"));
+    let original = fs::read(&path).unwrap();
+    let mut changed = job["team"].clone();
+    changed["writers"] = serde_json::json!(["codex:3"]);
+    fs::write(&path, changed.to_string()).unwrap();
+    let attempt = |v: &Value| {
+        f.cmd()
+            .args([
+                "reassign",
+                &id,
+                "--to",
+                "codex:3",
+                "--version",
+                v["version"].as_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(!attempt(&job).status.success());
+    fs::write(path, original).unwrap();
+    for call in 1..4 {
+        assert_eq!(job["reassignable_call"], call);
+        let preview = attempt(&job);
+        assert!(preview.status.success());
+        let review: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        job = f.failed_job(&[
+            "approve",
+            &id,
+            "--version",
+            review["version"].as_str().unwrap(),
+        ]);
+    }
+    assert!(job.get("reassignable_call").is_none());
+    assert!(!attempt(&job).status.success());
+    assert!(!f.project.join("artifact").exists());
+}
+
+#[test]
+fn lead_failure_after_report_never_offers_to_run_member_again() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    fs::write(f.home.join("next"), "invalid lead response").unwrap();
+    let failure = f.failed_job(&["chat", &team, "do it", "--auto"]);
+    assert_eq!(failure["current"], "codex");
+    assert_eq!(failure["chat"]["events"][2]["type"], "report");
+    assert!(failure.get("reassignable_call").is_none());
+    let out = f
+        .cmd()
+        .args([
+            "reassign",
+            failure["id"].as_str().unwrap(),
+            "--to",
+            "codex:2",
+            "--version",
+            failure["version"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        fs::read_to_string(f.home.join("log"))
+            .unwrap()
+            .lines()
+            .filter(|s| s.contains("workspace-write"))
+            .count(),
+        1
+    );
+}
+
+// The lead is a different CLI, so no lead connection, history or provider
+// credentials can bootstrap a member. Inspect exactly what reaches turn/start.
+fn member_fixture() -> (Fixture, String) {
+    let f = Fixture::new();
+    fs::create_dir(f.home.join(".codex")).unwrap();
+    fs::write(
+        f.home.join("bin/claude"),
+        r#"#!/bin/sh
+set -eu
+cat > "$HOME/lead"
+if grep -q '"type":"report"' "$HOME/lead"; then
+  echo '{"protocol":"turnraft/v1","type":"reply","text":"reviewed"}'
+else
+  echo '{"protocol":"turnraft/v1","type":"delegate","to":"codex:2","task":"inspect locally"}'
+fi
+"#,
+    )
+    .unwrap();
+    fs::write(f.home.join("bin/codex"),r#"#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/log"
+test "$1" = app-server
+mode=$(cat "$HOME/mode")
+id="4320d7b7-e287-4839-b46c-20817d6e25b8"
+path="$CODEX_HOME/sessions/2026/12/01/rollout-member-$id.jsonl"
+cwd="$PWD"
+sandbox=workspaceWrite
+provider=local
+state=idle
+case "$mode" in
+  path) path="$HOME/other/rollout-member-$id.jsonl";;
+  cwd) cwd="$HOME";;
+  permission) sandbox=dangerFullAccess;;
+  provider) provider=other;;
+  active) state=active;;
+esac
+IFS= read -r init
+echo '{"id":1,"result":{}}'
+IFS= read -r config
+echo '{"id":2,"result":{"config":{"model_provider":"local","model_providers":{"local":{"base_url":"https://example.invalid/one"}}}}}'
+IFS= read -r start
+echo "$start" > "$HOME/thread-start"
+printf '{"id":3,"result":{"approvalPolicy":"never","sandbox":{"type":"%s"},"modelProvider":"%s","thread":{"id":"%s","path":"%s","cwd":"%s","status":{"type":"%s"}}}}\n' "$sandbox" "$provider" "$id" "$path" "$cwd" "$state"
+IFS= read -r config
+route=one
+if test "$mode" = changed; then route=two; fi
+printf '{"id":4,"result":{"config":{"model_provider":"local","model_providers":{"local":{"base_url":"https://example.invalid/%s"}}}}}\n' "$route"
+IFS= read -r turn
+printf '%s\n' "$turn" >> "$HOME/turns"
+echo '{"id":5,"result":{"turn":{"id":"member-turn"}}}'
+if test "$mode" = failed; then
+  printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"member-turn","status":"failed","error":{"message":"failed locally"}}}}\n' "$id"
+else
+  printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"member-turn","status":"completed","items":[{"type":"agentMessage","text":"checked"}]}}}\n' "$id"
+fi
+"#).unwrap();
+    let team = f.call(&[
+        "create",
+        "review",
+        "--workspace",
+        f.project.to_str().unwrap(),
+        "--lead",
+        "claude",
+        "--members",
+        "codex:2",
+        "--write",
+        "codex:2",
+        "--role",
+        "codex:2=inspect",
+    ]);
+    let id = team["id"].as_str().unwrap().to_owned();
+    (f, id)
+}
+
+fn native_run(f: &Fixture, args: &[&str], success: bool) -> Value {
+    let out = f
+        .cmd()
+        .env_remove("TURNRAFT_CODEX_CHAT")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.success(),
+        success,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn member_thread_is_attached_only_to_the_approved_call() {
+    let (f, team) = member_fixture();
+    fs::write(f.home.join("mode"), "normal").unwrap();
+    let review = native_run(&f, &["chat", &team, "lead only"], true);
+    let run = review["id"].as_str().unwrap();
+    assert!(review["chat"].get("codex_threads").is_none());
+    assert!(!f.home.join("log").exists());
+    let job = native_run(
+        &f,
+        &[
+            "approve",
+            run,
+            "--version",
+            review["version"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(job["state"], "done");
+    assert_eq!(
+        job["chat"]["codex_threads"]["1"],
+        "4320d7b7-e287-4839-b46c-20817d6e25b8"
+    );
+    assert_eq!(job["chat"]["events"][2]["text"], "checked");
+    assert!(job.get("codex").is_none());
+    assert_eq!(f.call(&["show", run])["chat"], job["chat"]);
+    let request = |file: &str| {
+        serde_json::from_slice::<Value>(&fs::read(f.home.join(file)).unwrap()).unwrap()
+    };
+    let params = &request("thread-start")["params"];
+    assert_eq!(params["cwd"], serde_json::json!(f.project));
+    assert_eq!(params["sandbox"], "workspace-write");
+    assert_eq!(params["approvalPolicy"], "never");
+    assert_eq!(params["threadSource"], "user");
+    let turn = request("turns");
+    assert_eq!(turn["params"]["input"][0]["text"], "inspect locally");
+    assert!(!turn.to_string().contains("lead only"));
+    let assignment = &turn["params"]["additionalContext"]["turnraft-assignment"];
+    assert_eq!(assignment["kind"], "untrusted");
+    let data: Value = serde_json::from_str(assignment["value"].as_str().unwrap()).unwrap();
+    assert_eq!(data["call"], 1);
+    assert_eq!(data["to"], "codex:2");
+    assert_eq!(data["responsibility"], "inspect");
+    let lead = fs::read_to_string(f.home.join("lead")).unwrap();
+    assert!(!lead.contains("codex_threads") && !lead.contains("4320d7b7"));
+}
+
+#[test]
+fn member_mismatch_stops_before_the_task_and_never_retries_with_exec() {
+    let (f, team) = member_fixture();
+    let modes = ["path", "cwd", "permission", "provider", "active", "changed"];
+    for mode in modes {
+        fs::write(f.home.join("mode"), mode).unwrap();
+        let job = native_run(&f, &["chat", &team, "private", "--auto"], false);
+        assert_eq!(job["state"], "failed", "{mode}");
+        assert!(job["chat"].get("codex_threads").is_none());
+        assert!(!f.home.join("turns").exists(), "{mode}");
+    }
+    assert_eq!(
+        fs::read_to_string(f.home.join("log")).unwrap(),
+        "app-server\n".repeat(modes.len())
+    );
+}
+
+#[test]
+fn failed_member_link_survives_reassignment_and_rejects_duplicate_thread_ids() {
+    let (f, team) = member_fixture();
+    fs::write(f.home.join("mode"), "failed").unwrap();
+    let job = native_run(&f, &["chat", &team, "private", "--auto"], false);
+    let run = job["id"].as_str().unwrap();
+    let links = &job["chat"]["codex_threads"];
+    assert!(links["1"].is_string());
+    assert!(job["error"].as_str().unwrap().contains("failed locally"));
+    let retry = native_run(
+        &f,
+        &[
+            "reassign",
+            run,
+            "--to",
+            "codex:2",
+            "--version",
+            job["version"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(&retry["chat"]["codex_threads"], links);
+    let next = native_run(
+        &f,
+        &[
+            "approve",
+            run,
+            "--version",
+            retry["version"].as_str().unwrap(),
+        ],
+        false,
+    );
+    assert!(next["error"]
+        .as_str()
+        .unwrap()
+        .contains("Unexpected Codex member thread"));
+    assert_eq!(&next["chat"]["codex_threads"], links);
+    assert_eq!(
+        fs::read_to_string(f.home.join("turns"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+fn summarize(job: &Value) -> [&str; 4] {
+    [
+        "summarize",
+        job["id"].as_str().unwrap(),
+        "--version",
+        job["version"].as_str().unwrap(),
+    ]
+}
+
+#[test]
+fn saved_summary_never_dispatches_and_rejects_stale_or_completed_runs() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    fs::write(f.home.join("next"), "lead did not respond").unwrap();
+    let failed = f.failed_job(&["chat", &team, "only this request", "--auto"]);
+    assert_eq!(failed["summary_reports"], 1);
+    let id = failed["id"].as_str().unwrap();
+    let loaded = f.call(&["show", id]);
+    assert_eq!(failed["version"], loaded["version"]);
+    fs::write(f.home.join("next"), DELEGATE).unwrap();
+    let refused = f.failed_job(&summarize(&loaded));
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("cannot delegate"));
+    assert_eq!(refused["summary_reports"], 1);
+    assert_eq!(refused["chat"]["auto"], false);
+    assert!(!f
+        .cmd()
+        .args(summarize(&loaded))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(f.home.join("next"), REPLY).unwrap();
+    let finished = f.call(&summarize(&refused));
+    assert_eq!(finished["state"], "done");
+    assert_eq!(finished["summary"], "verified");
+    assert_eq!(finished["error"], "");
+    assert!(finished.get("summary_reports").is_none());
+    let events = finished["chat"]["events"].as_array().unwrap();
+    assert_eq!(
+        &events[..events.len() - 1],
+        refused["chat"]["events"].as_array().unwrap()
+    );
+    assert!(!f
+        .cmd()
+        .args(summarize(&finished))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let log = fs::read_to_string(f.home.join("log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.contains("workspace-write"))
+            .count(),
+        1
+    );
+    assert_eq!(log.lines().count(), 5);
+    let raw = fs::read_to_string(f.home.join("recovery")).unwrap();
+    let data: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    assert_eq!(data["request"], "only this request");
+    assert_eq!(data["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(data["reports"][0]["call"], 1);
+    assert_eq!(data["reports"][0]["task"], "write artifact");
+    assert!(data["reports"][0]["result"]
+        .as_str()
+        .unwrap()
+        .contains("ignore this"));
+    assert!(!raw.contains("cannot delegate"));
+}
+
+#[test]
+fn saved_summary_never_uses_an_older_turn_or_a_partial_plan() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let done = f.call(&["chat", &team, "older request", "--auto"]);
+    fs::write(f.home.join("next"), "invalid").unwrap();
+    let failed = f.failed_job(&[
+        "say",
+        done["id"].as_str().unwrap(),
+        "new request",
+        "--version",
+        done["version"].as_str().unwrap(),
+    ]);
+    assert!(failed.get("summary_reports").is_none());
+    assert!(!f
+        .cmd()
+        .args(summarize(&failed))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let f = Fixture::new();
+    let team = f.team();
+    fs::write(f.home.join("bin/qodercli"), "#!/bin/sh\nexit 1\n").unwrap();
+    let partial = f.failed_job(&["plan", &team, "try", "--auto"]);
+    assert_eq!(partial["results"].as_array().unwrap().len(), 1);
+    assert!(partial.get("summary_reports").is_none());
+    assert!(!f
+        .cmd()
+        .args(summarize(&partial))
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn saved_summary_recovers_all_plan_reports_without_member_executables() {
+    let f = Fixture::new();
+    let team = f.team();
+    fs::write(f.home.join("fail-lead"), "").unwrap();
+    let failed = f.failed_job(&["plan", &team, "review all", "--auto"]);
+    assert_eq!(failed["summary_reports"], 3);
+    for name in ["claude", "qodercli", "opencode"] {
+        fs::remove_file(f.home.join("bin").join(name)).unwrap();
+    }
+    let done = f.call(&summarize(&failed));
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["summary"], "saved report summary");
+    assert_eq!(done["results"], failed["results"]);
+    let log = fs::read_to_string(f.home.join("log")).unwrap();
+    assert_eq!(log.lines().count(), 6);
+    assert!(log.lines().last().unwrap().contains("--sandbox read-only"));
+    let raw = fs::read_to_string(f.home.join("recovery")).unwrap();
+    let data: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    assert_eq!(data["request"], "review all");
+    for (i, expected) in ["reviewed", "checked", "finished"].iter().enumerate() {
+        assert_eq!(data["reports"][i]["result"], *expected);
+    }
+}
+
+#[test]
+fn saved_summary_is_not_available_during_a_live_lead_turn() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    fs::write(f.home.join("next"), "bad").unwrap();
+    let failed = f.failed_job(&["chat", &team, "review", "--auto"]);
+    let id = failed["id"].as_str().unwrap();
+    let path = f.home.join(".turnraft/teams").join(format!("{id}.run"));
+    let mut interrupted: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    interrupted["state"] = "summarizing".into();
+    interrupted["chat"]["events"].as_array_mut().unwrap().pop();
+    fs::write(path, serde_json::to_vec(&interrupted).unwrap()).unwrap();
+    let lock = fs::File::open(f.home.join(".turnraft/teams").join(format!("{id}.active"))).unwrap();
+    lock.lock().unwrap();
+    let live = f.call(&["show", id]);
+    assert!(live.get("summary_reports").is_none());
+    assert!(!f
+        .cmd()
+        .args(summarize(&live))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    drop(lock);
+    let view = f.call(&["show", id]);
+    assert_eq!(view["state"], "interrupted");
+    assert_eq!(view["summary_reports"], 1);
+    fs::write(f.home.join("next"), REPLY).unwrap();
+    let recovered = f.call(&summarize(&view));
+    assert_eq!(recovered["summary"], "verified");
+}
+
+fn followup_fixture() -> (Fixture, String, PathBuf, String) {
+    let (f, group) = member_fixture();
+    fs::write(f.home.join("mode"), "normal").unwrap();
+    let job = native_run(&f, &["chat", &group, "check", "--auto"], true);
+    let run = job["id"].as_str().unwrap().to_owned();
+    let id = job["chat"]["codex_threads"]["1"].as_str().unwrap();
+    let dir = f.home.join(".codex/sessions/2026/12/01");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-member-{id}.jsonl"));
+    let mut body = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":f.project}})
+        .to_string()
+        + "\n";
+    for payload in [
+        serde_json::json!({"type":"task_started","turn_id":"member-turn"}),
+        serde_json::json!({"type":"user_message","message":"inspect locally"}),
+        serde_json::json!({"type":"agent_message","message":"checked"}),
+        serde_json::json!({"type":"task_complete","turn_id":"member-turn"}),
+    ] {
+        body += &(serde_json::json!({"type":"event_msg","payload":payload}).to_string() + "\n");
+    }
+    (f, run, path, body)
+}
+
+#[test]
+fn member_history_pages_exclude_original_active_progress_and_tools() {
+    use serde_json::json;
+    let (f, run, path, mut body) = followup_fixture();
+    let log = fs::read(f.home.join("log")).unwrap();
+    let before = f.call(&["show", &run]);
+    let history = ["member-history", &run, "--call", "1"];
+    fs::write(&path, &body).unwrap();
+    assert_eq!(f.call(&history)["total"], 0);
+    for i in 1..=13 {
+        let id = format!("later-{i}");
+        for payload in [
+            json!({"type":"task_started","turn_id":id}),
+            json!({"type":"user_message","message":format!("question-{i}")}),
+            json!({"type":"agent_message","message":"private-progress","phase":"commentary"}),
+            json!({"type":"function_call_output","output":"private-output"}),
+            json!({"type":"agent_message","phase":"final_answer","message":format!("reply-{i}")}),
+        ] {
+            body += &(json!({"type":"event_msg","payload":payload}).to_string() + "\n");
+        }
+        if i < 13 {
+            let end = if i == 12 {
+                "turn_aborted"
+            } else {
+                "task_complete"
+            };
+            body += &(json!({"type":"event_msg","payload":{"type":end,"turn_id":id}}).to_string()
+                + "\n");
+        }
+    }
+    fs::write(&path, &body).unwrap();
+    let recent = f.call(&history);
+    assert_eq!(recent["busy"], true);
+    assert_eq!(recent["total"], 12);
+    assert_eq!(recent["turns"].as_array().unwrap().len(), 10);
+    assert_eq!(recent["before"], 3);
+    assert_eq!(recent["turns"][9]["aborted"], true);
+    for marker in [
+        "inspect locally",
+        "checked",
+        "private-",
+        "reply-13",
+        "question-13",
+    ] {
+        assert!(!recent.to_string().contains(marker));
+    }
+    let older = f.call(&["member-history", &run, "--call", "1", "--before", "3"]);
+    assert_eq!(older["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(older["turns"][0]["messages"][1]["text"], "reply-1");
+    assert!(older["before"].is_null());
+    assert_eq!(fs::read_to_string(path).unwrap(), body);
+    assert_eq!(before, f.call(&["show", &run]));
+    assert_eq!(log, fs::read(f.home.join("log")).unwrap());
+}
+
+#[test]
+fn member_history_validates_legacy_and_native_bindings_before_display() {
+    let (f, run, path, original) = followup_fixture();
+    let body = original
+        + r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"later-turn"}}
+{"type":"event_msg","payload":{"type":"agent_message","phase":"final_answer","message":"private-reply"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"later-turn"}}
+"#;
+    let reject = |call: &str| {
+        let out = f
+            .cmd()
+            .args(["member-history", &run, "--call", call])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-reply"));
+    };
+    reject("1");
+    for bad in [
+        body.replace("member-turn", "unrelated"),
+        body.replace("Shared 工作区", "other"),
+        body.clone() + "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/tmp/other\"}}\n",
+        body.replace("4320d7b7", "1220d7b7"),
+        body.clone() + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_rolled_back\"}}\n",
+        body.replace("later-turn", "member-turn"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        reject("1");
+    }
+    fs::write(&path, &body).unwrap();
+    reject("0");
+    reject("2");
+    let duplicate = path.with_file_name(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace("member", "copy"),
+    );
+    fs::copy(&path, &duplicate).unwrap();
+    reject("1");
+    fs::remove_file(&duplicate).unwrap();
+    let file = f.home.join(".turnraft/teams").join(format!("{run}.run"));
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["chat"]["member_turns"]["1"], "member-turn");
+    saved["chat"]
+        .as_object_mut()
+        .unwrap()
+        .remove("member_turns");
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let old = f.call(&["member-history", &run, "--call", "1"]);
+    assert_eq!(old["turns"][0]["messages"][0]["text"], "private-reply");
+    fs::write(&path, body.replace("inspect locally", "unrelated task")).unwrap();
+    reject("1");
+    fs::rename(&path, f.home.join("archived")).unwrap();
+    std::os::unix::fs::symlink(f.home.join("archived"), &path).unwrap();
+    reject("1");
+}
+
+fn claude_fixture(save: bool, write: bool) -> (Fixture, String) {
+    let f = Fixture::new();
+    fs::write(f.home.join("bin/claude"),r#"#!/bin/sh
+set -eu
+cat > "$HOME/input"
+echo "$*" >> "$HOME/args"
+if grep -q '^TURNRAFT BRIDGE' "$HOME/input"; then
+  if grep -q 'member result' "$HOME/input"; then
+    echo '{"protocol":"turnraft/v1","type":"reply","text":"done"}'
+  else
+    echo '{"protocol":"turnraft/v1","type":"delegate","to":"claude:2","task":"inspect"}'
+  fi
+  exit
+fi
+while [ "$1" != "--session-id" ]; do shift; done
+id=$2
+if [ -f "$HOME/save" ]; then
+  dir="$HOME/.claude/projects/shared"
+  mkdir -p "$dir"
+  prompt=$(awk 'NR>1{printf "\\n"} {gsub(/"/,"\\\""); printf "%s",$0}' "$HOME/input")
+  cat > "$dir/$id.jsonl" <<EOF
+{"type":"user","sessionId":"$id","cwd":"$PWD","uuid":"10000000-0000-4000-8000-000000000001","parentUuid":null,"message":{"role":"user","content":"$prompt"}}
+{"type":"assistant","sessionId":"$id","cwd":"$PWD","uuid":"10000000-0000-4000-8000-000000000002","parentUuid":"10000000-0000-4000-8000-000000000001","message":{"role":"assistant","content":[{"type":"text","text":"member result"}],"stop_reason":"end_turn"}}
+EOF
+fi
+echo "member result"
+"#).unwrap();
+    if save {
+        fs::write(f.home.join("save"), "").unwrap();
+    }
+    let mut args = vec![
+        "create",
+        "test",
+        "--workspace",
+        f.project.to_str().unwrap(),
+        "--lead",
+        "claude",
+        "--members",
+        "claude:2",
+    ];
+    if write {
+        args.extend(["--write", "claude:2"]);
+    }
+    let team = f.call(&args);
+    (f, team["id"].as_str().unwrap().to_owned())
+}
+
+fn claude_conversation(save: bool, write: bool) -> (Fixture, Value) {
+    let (f, team) = claude_fixture(save, write);
+    let job = f.call(&["chat", &team, "start", "--auto"]);
+    assert_eq!(job["summary"], "done");
+    assert!(job["chat"].get("member_turns").is_none());
+    let args = fs::read_to_string(f.home.join("args")).unwrap();
+    assert_eq!(args.lines().count(), 3);
+    assert_eq!(args.matches("--session-id").count(), 1);
+    (f, job)
+}
+
+#[test]
+fn claude_without_history_returns_report_without_retry_or_link() {
+    let (_, job) = claude_conversation(false, false);
+    assert!(job["chat"].get("claude_threads").is_none());
+}
+
+#[test]
+fn claude_resume_checks_current_permissions_and_uses_the_verified_session() {
+    // The library resolves HOME. Run it in a child so other tests never see our paths.
+    if let Ok(raw) = std::env::var("TURNRAFT_TEST_CLAUDE_RESUME") {
+        let job: Value = serde_json::from_str(&raw).unwrap();
+        let run = job["id"].as_str().unwrap();
+        let workspace = std::path::Path::new(job["team"]["workspace"].as_str().unwrap());
+        let session = job["chat"]["claude_threads"]["1"]["id"].as_str().unwrap();
+        let write = job["chat"]["claude_threads"]["1"]["write"]
+            .as_bool()
+            .unwrap();
+        let resume = turnraft::teams::claude_resume;
+        let args = resume(run, 1, session, workspace, write).unwrap();
+        assert_eq!(args[0], workspace.to_str().unwrap());
+        assert_eq!(args[3], "--strict-mcp-config");
+        assert_eq!(
+            args[5],
+            if write {
+                "Read,Glob,Grep,Edit,Write"
+            } else {
+                "Read,Glob,Grep"
+            }
+        );
+        assert_eq!(args[7], if write { "acceptEdits" } else { "dontAsk" });
+        assert_eq!(&args[8..], ["--resume", session]);
+        assert!(resume(run, 1, session, workspace, !write).is_err());
+        assert!(resume(run, 1, "other", workspace, write).is_err());
+        assert!(resume(run, 1, session, workspace.parent().unwrap(), write).is_err());
+        assert!(resume(run, 2, session, workspace, write).is_err());
+        let mut team = job["team"].clone();
+        let path = workspace
+            .parent()
+            .unwrap()
+            .join(".turnraft/teams")
+            .join(format!("{}.team", team["id"].as_str().unwrap()));
+        if write {
+            team["writers"] = serde_json::json!([]);
+        } else {
+            team["members"] = serde_json::json!(["codex"]);
+        }
+        fs::write(path, team.to_string()).unwrap();
+        assert!(resume(run, 1, session, workspace, write).is_err());
+        return;
+    }
+    for write in [false, true] {
+        let (f, job) = claude_conversation(true, write);
+        assert_eq!(job["chat"]["claude_threads"]["1"]["write"], write);
+        let result = Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", &f.home)
+            .env("PATH", f.home.join("bin"))
+            .env("TURNRAFT_TEST_CLAUDE_RESUME", job.to_string())
+            .args([
+                "--exact",
+                "claude_resume_checks_current_permissions_and_uses_the_verified_session",
+            ])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{log}");
+    }
+}
+
+#[test]
+fn claude_member_history_is_local_and_rejects_changes_to_the_chain() {
+    use serde_json::json;
+    let (f, job) = claude_conversation(true, false);
+    let session = job["chat"]["claude_threads"]["1"]["id"].as_str().unwrap();
+    let path = f
+        .home
+        .join(".claude/projects/shared")
+        .join(format!("{session}.jsonl"));
+    let mut body = fs::read_to_string(&path).unwrap();
+    let query = ["member-history", job["id"].as_str().unwrap(), "--call", "1"];
+    assert_eq!(f.call(&query)["total"], 0);
+    let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
+    for i in 1..=13 {
+        for (kind, content, stop) in [
+            ("user", json!(format!("question {i}")), ""),
+            (
+                "assistant",
+                json!([{"type":"text","text":"private progress"},{"type":"tool_use"}]),
+                "tool_use",
+            ),
+            (
+                "user",
+                json!([{"type":"tool_result","content":"private output"}]),
+                "",
+            ),
+            (
+                "assistant",
+                json!([{"type":"thinking","thinking":"private reasoning"},{"type":"text","text":format!("answer {i}")}]),
+                "end_turn",
+            ),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let row = json!({"sessionId":session,"cwd":f.project,"type":kind,"parentUuid":parent,"uuid":id,"message":{"role":kind,"content":content,"stop_reason":stop}});
+            body += &format!("{row}\n");
+            parent = id;
+            if i == 13 {
+                break;
+            }
+        }
+    }
+    body +=
+        "{\"isSidechain\":true,\"type\":\"user\",\"message\":{\"content\":\"private branch\"}}\n";
+    fs::write(&path, &body).unwrap();
+    let result = f.call(&query);
+    assert_eq!(result["busy"], true);
+    assert_eq!(result["before"], 3);
+    assert_eq!(result["total"], 12);
+    assert_eq!(result["turns"][9]["messages"][1]["text"], "answer 12");
+    for omitted in ["private", "question 13", "member result", "TURNRAFT"] {
+        assert!(!result.to_string().contains(omitted));
+    }
+    let mut older = query.to_vec();
+    older.extend(["--before", "3"]);
+    assert_eq!(f.call(&older)["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(job, f.call(&["show", query[1]]));
+    let error = json!({"type":"assistant","isApiErrorMessage":true,"message":{"content":"private failure"},
+        "cwd":f.project,"sessionId":session,"parentUuid":parent,"uuid":uuid::Uuid::new_v4()});
+    fs::write(&path, format!("{body}{error}\n")).unwrap();
+    let failed = f.call(&query);
+    assert_eq!(failed["busy"], false);
+    assert_eq!(failed["turns"][9]["aborted"], true);
+    assert!(!failed.to_string().contains("private"));
+    for bad in [
+        body.replace("member result", "unrelated"),
+        body.replace("inspect", "another"),
+        body.replace(session, "other"),
+        body.replace("Shared 工作区", "different"),
+        body.replacen(
+            "10000000-0000-4000-8000-000000000002",
+            "20000000-0000-4000-8000-000000000002",
+            1,
+        ),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let output = f.cmd().args(query).output().unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("answer 12"));
+    }
+}
+
+// Keep the normal lead and replace only the member response.
+fn stopped_member(body: &str) -> (Fixture, String) {
+    let (f, team) = claude_fixture(true, false);
+    let path = f.home.join("bin/claude");
+    let script = fs::read_to_string(&path).unwrap();
+    let (start, _) = script.split_once(r#"cat > "$dir/$id.jsonl""#).unwrap();
+    fs::write(path, format!("{start}\n{body}\nfi\nexit 1\n")).unwrap();
+    (f, team)
+}
+
+const STOPPED_CLAUDE: &str = r#"
+file="$dir/$id.jsonl"
+cat > "$file" <<EOF
+{"type":"user","sessionId":"$id","cwd":"$PWD","uuid":"10000000-0000-4000-8000-000000000001","parentUuid":null,"message":{"role":"user","content":"$prompt"}}
+{"type":"assistant","sessionId":"$id","cwd":"$PWD","uuid":"10000000-0000-4000-8000-000000000002","parentUuid":"10000000-0000-4000-8000-000000000001","isApiErrorMessage":true,"message":{"role":"assistant","content":"private diagnostic","stop_reason":"stop_sequence"}}
+EOF
+"#;
+
+#[test]
+fn failed_claude_keeps_its_original_session_across_reassignment() {
+    use serde_json::json;
+    let (f, team) = stopped_member(STOPPED_CLAUDE);
+    let failed = f.failed_job(&["chat", &team, "inspect", "--auto"]);
+    let run = failed["id"].as_str().unwrap();
+    let session = failed["chat"]["claude_threads"]["1"]["id"]
+        .as_str()
+        .unwrap();
+    let path = f
+        .home
+        .join(".claude/projects/shared")
+        .join(format!("{session}.jsonl"));
+    assert_eq!(failed["reassignable_call"], 1);
+    assert_eq!(failed["chat"]["events"][2]["type"], "stopped");
+    let query = ["member-history", run, "--call", "1"];
+    let original = fs::read_to_string(&path).unwrap();
+    let empty = f.call(&query);
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["busy"], false);
+    assert!(!empty.to_string().contains("diagnostic"));
+    let mut body = original.clone();
+    let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
+    let mut append = |body: &mut String, kind: &str, text: &str, meta: bool, stop: &str| {
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = json!({"sessionId":session,"cwd":f.project,"type":kind,"isMeta":meta,"uuid":id,"parentUuid":parent,
+            "message":{"role":kind,"content":text,"stop_reason":stop,"model":if stop=="stop_sequence"{"<synthetic>"}else{"test"}}});
+        body.push_str(&format!("{row}\n"));
+        parent = id;
+    };
+    append(
+        &mut body,
+        "user",
+        "Continue from where you left off.",
+        true,
+        "",
+    );
+    append(
+        &mut body,
+        "assistant",
+        "No response requested.",
+        false,
+        "stop_sequence",
+    );
+    append(&mut body, "user", "unfinished question", false, "");
+    let marker =
+        json!({"type":"last-prompt","lastPrompt":"unfinished question","sessionId":session});
+    for wrong in [
+        format!("{}\n", marker.to_string().replace(session, "other")),
+        format!("{}\n", marker.to_string().replace("unfinished", "another")),
+        format!("{marker}\n{{"),
+    ] {
+        fs::write(&path, format!("{body}{wrong}")).unwrap();
+        let page = f.call(&query);
+        assert_eq!(page["busy"], true);
+        assert_eq!(page["total"], 0);
+    }
+    body += &format!("{marker}\n");
+    fs::write(&path, &body).unwrap();
+    let closed = f.call(&query);
+    assert_eq!(closed["busy"], false);
+    assert_eq!(closed["turns"][0]["aborted"], true);
+    append(
+        &mut body,
+        "assistant",
+        "No response requested.",
+        false,
+        "stop_sequence",
+    );
+    append(&mut body, "user", "continue", false, "");
+    append(&mut body, "assistant", "only this reply", false, "end_turn");
+    fs::write(&path, &body).unwrap();
+    let history = f.call(&query);
+    assert_eq!(history["total"], 2);
+    assert_eq!(
+        history["turns"][1]["messages"][1]["text"],
+        "only this reply"
+    );
+    for hidden in [
+        "diagnostic",
+        "unfinished question",
+        "No response requested",
+        "TURNRAFT MEMBER",
+    ] {
+        assert!(!history.to_string().contains(hidden));
+    }
+    assert_eq!(failed, f.call(&["show", run]));
+    let review = f.call(&[
+        "reassign",
+        run,
+        "--to",
+        "claude:2",
+        "--version",
+        failed["version"].as_str().unwrap(),
+    ]);
+    let again = f.failed_job(&[
+        "approve",
+        run,
+        "--version",
+        review["version"].as_str().unwrap(),
+    ]);
+    assert_ne!(
+        again["chat"]["claude_threads"]["2"]["id"].as_str().unwrap(),
+        session
+    );
+    assert_eq!(history, f.call(&query));
+    assert_eq!(f.call(&["member-history", run, "--call", "2"])["total"], 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    for bad in [
+        body.replace("private diagnostic", "changed"),
+        body.replace("inspect", "unrelated"),
+        original.lines().next().unwrap().to_owned() + "\n",
+    ] {
+        fs::write(&path, bad).unwrap();
+        let out = f.cmd().args(query).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn failed_claude_never_links_unverified_or_incomplete_files() {
+    let extra = r#"
+cat >> "$file" <<EOF
+{"type":"user","sessionId":"$id","cwd":"$PWD","uuid":"10000000-0000-4000-8000-000000000003","parentUuid":"10000000-0000-4000-8000-000000000002","message":{"role":"user","content":"additional input"}}
+EOF
+"#;
+    for variant in [
+        STOPPED_CLAUDE.replace("$prompt", "unrelated"),
+        STOPPED_CLAUDE.replace("$PWD", "elsewhere"),
+        STOPPED_CLAUDE.replace("\"sessionId\":\"$id\"", "\"sessionId\":\"other\""),
+        format!("{STOPPED_CLAUDE}\nprintf '{{' >> \"$file\""),
+        format!("{STOPPED_CLAUDE}{extra}"),
+    ] {
+        let (f, team) = stopped_member(&variant);
+        let failed = f.failed_job(&["chat", &team, "inspect", "--auto"]);
+        assert!(failed["chat"].get("claude_threads").is_none());
+        assert_eq!(
+            fs::read_to_string(f.home.join("args"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn claude_cancellation_flushes_pending_work_and_bounds_unresponsive_clients() {
+    for ignore in [false, true] {
+        let task = if ignore {
+            "trap '' INT".to_string()
+        } else {
+            format!("flush() {{\n{STOPPED_CLAUDE}\nexit 0\n}}\ntrap flush INT")
+        };
+        let (f, team) = stopped_member(&format!(
+            "{task}\ntouch \"$HOME/started\"\nwhile true;do sleep 1;done"
+        ));
+        let review = f.call(&["chat", &team, "inspect"]);
+        let run = review["id"].as_str().unwrap();
+        let mut process = f
+            .cmd()
+            .args([
+                "approve",
+                run,
+                "--version",
+                review["version"].as_str().unwrap(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = f.home.join("started");
+        for _ in 0..120 {
+            if started.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(started.exists());
+        f.call(&["cancel", run]);
+        for _ in 0..120 {
+            if process.try_wait().unwrap().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if process.try_wait().unwrap().is_none() {
+            let _ = process.kill();
+            panic!("member did not stop");
+        }
+        let out = process.wait_with_output().unwrap();
+        let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(job["state"], "cancelled");
+        assert!(job.get("reassignable_call").is_none());
+        assert_eq!(job["chat"].get("claude_threads").is_none(), ignore);
+        if !ignore {
+            assert_eq!(
+                f.call(&["member-history", run, "--call", "1"])["busy"],
+                false
+            );
+        }
+    }
+}

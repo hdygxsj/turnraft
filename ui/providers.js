@@ -1,5 +1,16 @@
 "use strict";
 const providerLabels = {
+  recoverApi: ["仅恢复 API 配置", "Restore API fields"],
+  lastApplied: ["上次切换", "Last applied"],
+  recoveryFields: ["恢复字段", "Fields to restore"],
+  recoveryWarning: [
+    "会先备份当前文件，再把这些字段恢复到首次切换前的状态。其他设置将保留。恢复后请重启客户端。",
+    "Turnraft will back up the current file and restore these fields to their values before the first switch. Other settings will stay intact. Restart the client afterwards.",
+  ],
+  staleSettings: [
+    "预览后配置已变化。请关闭此窗口，刷新后重新预览。",
+    "Settings changed after preview. Close this dialog, refresh and preview again.",
+  ],
   duplicate: ["复制供应商", "Duplicate provider"],
   reorder: [
     "拖动排序，或用上下方向键移动",
@@ -95,6 +106,66 @@ function toolButton(symbol, label, fn) {
   b.append(icon(symbol));
   return b;
 }
+function recoveryNotice(data) {
+  const notice = el("section", "api-recovery");
+  notice.setAttribute("role", "status");
+  const available = data.recovery === "available";
+  const moved = data.recovery === "path_changed";
+  const reasons = {
+    available: txt("其他设置已更改", "Other settings changed"),
+    managed_changed: txt(
+      "API 配置已在外部修改",
+      "API fields were edited externally",
+    ),
+    missing: txt("找不到原配置文件", "Settings file is missing"),
+    path_changed: txt("配置文件路径已更改", "Settings path changed"),
+    unverified: txt("无法核实 API 配置", "API settings could not be verified"),
+  };
+  const info = el("div");
+  info.append(
+    el("strong", "", reasons[data.recovery] || reasons.unverified),
+    el(
+      "p",
+      "",
+      available
+        ? txt(
+            "恢复 API 配置时会保留 MCP、权限等改动。",
+            "Keep your changes to MCP servers, permissions and other settings.",
+          )
+        : moved
+          ? txt(
+              "请切回原路径后刷新。本机备份位于 ",
+              "Switch back to the original path and refresh. Local backup at ",
+            ) + data.storage
+          : txt(
+              "切换和自动恢复已暂停，请先核对备份。",
+              "Switching and automatic restore are paused. Review your backups first.",
+            ),
+    ),
+  );
+  notice.append(info);
+  const actions = el("div", "api-recovery-actions");
+  if (!moved) {
+    const history = action(txt("查看备份", "View backups"), "secondary", () => {
+      extensionApp = apiApp;
+      extensionKind = "api";
+      setTool("history");
+      refreshPage();
+    });
+    history.id = "api-history";
+    actions.append(history);
+    notice.append(actions);
+  }
+  if (available) {
+    const restore = action(t("recoverApi"), "primary", () =>
+      previewChange(data, null, "recover"),
+    );
+    restore.id = "recover-api";
+    actions.append(restore);
+  }
+  return notice;
+}
+
 function showProfiles(data) {
   const area = $("workspace"),
     add = action(t("addProfile"), "primary", () => editor(data));
@@ -102,8 +173,9 @@ function showProfiles(data) {
   const controls = el("div", "provider-controls");
   const search = el("input");
   search.type = "search";
-  search.placeholder = t("findProvider");
-  search.setAttribute("aria-label", search.placeholder);
+  search.placeholder = txt("搜索供应商", "Find provider");
+  search.title = t("findProvider");
+  search.setAttribute("aria-label", search.title);
   if (data.profiles.length) {
     const field = el("label", "search");
     field.append(search);
@@ -115,16 +187,14 @@ function showProfiles(data) {
     path = el("code", "", data.path);
   path.title = data.path;
   native.append(icon("folder"), path);
-  if (data.active) {
+  if (data.active && !data.conflict) {
     const restore = action(t("restore"), "secondary", () =>
       previewChange(data, null),
     );
-    restore.disabled = data.conflict;
     native.append(restore);
   }
   area.append(native);
-  if (data.conflict)
-    area.append(el("p", "problem", t("conflict") + " " + data.storage));
+  if (data.conflict) area.append(recoveryNotice(data));
   const options = presets();
   if (!data.profiles.length) {
     area.append(el("h3", "preset-heading", t("pickPreset")));
@@ -237,11 +307,13 @@ function showProfiles(data) {
       if (!active)
         ops.append(
           toolButton("remove", "removeProfile", () =>
-            previewChange(data, p, true),
+            previewChange(data, p, "delete"),
           ),
         );
       const status = el("div", "provider-status");
-      if (active && !modified && !data.conflict) {
+      if (active && data.conflict) {
+        status.append(el("span", "last-applied", t("lastApplied")));
+      } else if (active && !modified) {
         const tag = el("span", "applied", t("active"));
         tag.prepend(icon("check"));
         status.append(tag);
@@ -473,6 +545,7 @@ function editor(data, p = null, copy = false, initial = null) {
     const valid = () =>
       dialog.open && serial === revision && dialog.editorSession === session;
     try {
+      const started = performance.now();
       const ids = await invoke("fetch_models", { app: apiApp, draft: draft() });
       if (!valid()) return;
       models = ids;
@@ -480,6 +553,8 @@ function editor(data, p = null, copy = false, initial = null) {
       $("fetch-state").textContent = zh
         ? "已获取 " + models.length + " 个模型"
         : models.length + " models returned";
+      $("fetch-state").textContent +=
+        " · " + Math.round(performance.now() - started) + " ms · HTTP 2xx";
       input("model").focus();
       input("model").select();
     } catch (e) {
@@ -523,4 +598,52 @@ function editor(data, p = null, copy = false, initial = null) {
   };
   dialog.showModal();
   input(initial && !initial.local ? "secret" : "name").focus();
+}
+
+// Reuse the same estimate for profile changes and full snapshot restores.
+function historyImpact(info) {
+  if (!info) return null;
+  const endpoint = info.mode === "endpoint_changed";
+  const unknown = info.mode === "unknown";
+  const counts = ({ leaving, returning, rerouted }) =>
+    [
+      leaving && txt(`${leaving} 条可能隐藏`, `${leaving} may be hidden`),
+      returning && txt(`${returning} 条可能重新显示`, `${returning} may reappear`),
+      rerouted && txt(`${rerouted} 条相关会话`, `${rerouted} affected chats`),
+    ].filter(Boolean).join(" · ");
+  const total = counts(info);
+  if (!unknown && !endpoint && !total && !info.unchecked) return null;
+  const box = el("section", "history-impact");
+  box.dataset.mode = info.mode;
+  const title = unknown
+    ? txt("无法预估 Codex 会话列表变化", "Codex history impact unknown")
+    : endpoint
+      ? txt("API 地址将变更", "API endpoint change")
+      : txt("Codex 会话列表", "Codex history");
+  box.append(el("strong", "", title));
+  if (total) box.append(el("span", "impact-total", total));
+  const description = unknown
+    ? txt("请先核对 Codex 启动配置中的供应商和 API 地址。", "Check the provider and endpoint in your Codex startup profile.")
+    : endpoint
+      ? txt("供应商标识不变。继续对话时，历史内容可能发送到新地址。", "The provider ID stays the same. Resuming may send earlier messages to the new endpoint.")
+      : txt("Codex 按供应商筛选会话。文件仍在本机，切回原供应商可再查看。", "Codex filters by provider. Files stay on this device. Switch back to see hidden chats.");
+  box.append(el("p", "", description));
+  if (info.unchecked)
+    box.append(el("p", "impact-unknown", txt(`另有 ${info.unchecked} 项无法核实`, `${info.unchecked} additional entries could not be verified`)));
+  if (info.projects?.length) {
+    const details = el("details");
+    const n = info.projects.length;
+    details.append(el("summary", "", txt(`查看 ${n} 个项目`, `View ${n} project${n === 1 ? "" : "s"}`)));
+    const list = el("ul");
+    for (const project of info.projects) {
+      const item = el("li");
+      const path = el("bdi", "", project.path);
+      path.dir = "ltr";
+      item.append(path, el("span", "", counts(project)));
+      list.append(item);
+    }
+    details.append(list);
+    box.append(details);
+  }
+  return box;
 }

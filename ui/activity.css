@@ -1,0 +1,258 @@
+#tool-side .usage-tabs {
+  width: 100%;
+  flex: none;
+  margin-bottom: 8px;
+}
+.usage-tabs .choice {
+  padding-inline: 4px;
+}
+#tool-side:has(.heat-names) .search {
+  margin: 4px 2px 10px;
+}
+#tool-side #usage-search {
+  min-width: 0;
+}
+.heat-names .choice {
+  width: 100%;
+  justify-content: space-between;
+  font-size: 13px;
+  padding-inline: 10px;
+}
+.heat-names small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.heat-names span,
+.heat-metrics strong,
+.heat-chat strong,
+.heat-chat small,
+.heat-hit span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.desk-group .heat-help {
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  border: 1px solid var(--field);
+  color: var(--muted);
+  border-radius: 50%;
+  font-size: 13px;
+}
+.heat-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.3fr);
+  gap: 8px;
+}
+.heat-metrics,
+.heat-sessions,
+.heat-legend,
+.heat-chat summary,
+.heat-hit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.heat-metrics {
+  margin: 26px 0 14px;
+  gap: 15px;
+}
+.heat-metrics strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.heat-metrics b {
+  margin-left: auto;
+  color: var(--green);
+  font-size: 16px;
+  font-weight: 610;
+  white-space: nowrap;
+}
+.heat-metrics span,
+.heat-sessions small {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.heat-chart {
+  --tile: clamp(12px, 1.55vw, 19px);
+  --gap: clamp(3px, 0.32vw, 5px);
+}
+.heat-scroll {
+  overflow: auto;
+  position: relative;
+  padding: 3px;
+  margin: -3px;
+}
+.heat-grid {
+  display: flex;
+  gap: var(--gap);
+  min-width: 100%;
+  width: max-content;
+  padding-right: 2px;
+}
+.heat-week {
+  display: grid;
+  flex: 1;
+  grid-template-rows: 18px repeat(7, var(--tile));
+  min-width: 11px;
+  gap: var(--gap);
+}
+.heat-week small {
+  color: var(--muted);
+  font-size: 11px;
+  width: 0;
+  white-space: nowrap;
+  align-self: center;
+}
+.heat-week:first-child {
+  flex: none;
+  min-width: 26px;
+  position: sticky;
+  left: 0;
+  background: var(--paper);
+  box-shadow: -4px 0 var(--paper);
+  z-index: 1;
+}
+.heat-week:nth-last-child(-n + 2) small {
+  visibility: hidden;
+}
+.heat-box {
+  display: block;
+  border-radius: 3px;
+  background: var(--wash);
+}
+.heat-box[data-level="1"] {
+  background: color-mix(in srgb, var(--green) 25%, var(--selected));
+}
+.heat-box[data-level="2"] {
+  background: color-mix(in srgb, var(--green) 47%, var(--selected));
+}
+.heat-box[data-level="3"] {
+  background: color-mix(in srgb, var(--green) 72%, var(--selected));
+}
+.heat-box[data-level="4"] {
+  background: var(--green);
+}
+button.heat-box:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.heat-legend {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 5px;
+  margin-top: 12px;
+}
+.heat-legend i {
+  width: 12px;
+  height: 12px;
+}
+.heat-legend span {
+  margin-right: auto;
+}
+.heat-sessions {
+  margin-top: 25px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.heat-sessions strong,
+.heat-chat strong {
+  font-weight: 580;
+}
+.heat-clear {
+  font-size: 12px;
+  color: var(--green);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--selected);
+}
+.heat-chat {
+  border-bottom: 1px solid var(--rule);
+}
+.heat-chat summary {
+  cursor: pointer;
+  padding: 13px 0;
+  list-style: none;
+  gap: 13px;
+}
+.heat-chat summary::-webkit-details-marker {
+  display: none;
+}
+.heat-chat summary > img {
+  width: 21px;
+  height: 21px;
+  object-fit: contain;
+}
+.heat-chat summary div {
+  min-width: 0;
+  flex: 1;
+}
+.heat-chat strong,
+.heat-chat small {
+  display: block;
+  text-align: left;
+}
+.heat-chat summary span {
+  font-size: 13px;
+  color: var(--green);
+}
+.heat-chat small {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.heat-jump {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.heat-jump:hover,
+.heat-help:hover,
+.heat-hit:hover {
+  background: var(--selected);
+  color: var(--green);
+}
+.heat-chat summary:hover strong {
+  color: var(--green);
+}
+.heat-hit {
+  width: 100%;
+  font-size: 13px;
+  padding: 9px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+.heat-hit time {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.heat-hit small {
+  margin: 0 0 0 auto;
+}
+.heat-hit svg {
+  width: 15px;
+  color: var(--muted);
+}
+.heat-chat[open] {
+  padding-bottom: 8px;
+}
+@media (max-width: 940px) {
+  .heat-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .heat-filter {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+  .heat-metrics {
+    gap: 10px;
+  }
+}

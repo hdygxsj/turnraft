@@ -7,7 +7,7 @@ const sessionFilters = (() => {
     return rows.filter(
       (r) =>
         (agent === "all" || r.app === agent) &&
-        (!q || [r.title, r.project, r.key].join(" ").toLowerCase().includes(q)),
+        (!q || [r.title, r.originalTitle, r.project, r.key].join(" ").toLowerCase().includes(q)),
     );
   };
   const matches = (project, folder) =>
@@ -24,6 +24,40 @@ const sessionFilters = (() => {
     }
     return groups;
   }
-  return { scoped, matches, projects };
+  // Preserve catalog order within each pin group. Pinning a session must
+  // never reorder unrelated folders or change its identity in the client.
+  function library(catalog, metadata, archived) {
+    const rows = [];
+    let archiveCount = 0;
+    for (const row of catalog) {
+      const saved = metadata.get(row.key);
+      const hidden = saved?.archived === true;
+      if (hidden) archiveCount++;
+      if (hidden !== archived) continue;
+      rows.push({
+        ...row,
+        originalTitle: row.title,
+        title: saved?.title || row.title,
+        pinned: saved?.pinned === true,
+        projectPinned: metadata.get("folder:" + row.project)?.pinned === true,
+      });
+    }
+    rows.sort((a, b) => Number(b.projectPinned) - Number(a.projectPinned));
+    return { rows, archiveCount };
+  }
+  const pinnedFirst = (a, b) => Number(!!b.pinned) - Number(!!a.pinned);
+
+  function update(metadata, keys, field, value) {
+    const next = new Map(metadata);
+    for (const key of keys) {
+      const entry = { ...next.get(key) };
+      if (value) entry[field] = value;
+      else delete entry[field];
+      if (Object.keys(entry).length) next.set(key, entry);
+      else next.delete(key);
+    }
+    return next;
+  }
+  return { scoped, matches, projects, library, pinnedFirst, update };
 })();
 if (typeof module !== "undefined") module.exports = sessionFilters;

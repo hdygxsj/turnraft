@@ -1,0 +1,199 @@
+use anyhow::{ensure, Result};
+use clap::Subcommand;
+use serde_json::json;
+use std::path::PathBuf;
+use turnraft::teams;
+
+#[derive(Subcommand)]
+pub enum TeamCommand {
+    /// Show teams, runs and available clients
+    List,
+    /// Create a workspace team. All clients are read-only unless listed in --write
+    Create {
+        name: String,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        lead: String,
+        #[arg(long, required = true, value_delimiter = ',')]
+        members: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        write: Vec<String>,
+        /// Optional responsibilities, e.g. --role claude=reviewer
+        #[arg(long)]
+        role: Vec<String>,
+    },
+    /// Start a conversation. Use instance IDs like codex:2 for repeated clients
+    Chat {
+        team: String,
+        message: String,
+        /// Allow up to four delegations for this message without review
+        #[arg(long)]
+        auto: bool,
+    },
+    /// Continue a conversation. A new message replaces any pending delegation
+    Say {
+        run: String,
+        message: String,
+        /// Adopt an edited roster for this new instruction, keeping lead and workspace
+        #[arg(long)]
+        use_current_team: bool,
+        #[arg(long)]
+        version: String,
+        /// Confirm the reviewed destination for this exact native Codex action
+        #[arg(long)]
+        confirm_destination: Option<String>,
+        #[arg(long)]
+        auto: bool,
+    },
+    /// Ask the lead for a plan. --auto also approves it and starts members
+    Plan {
+        team: String,
+        task: String,
+        #[arg(long)]
+        auto: bool,
+    },
+    /// Review assignments, progress or the final answer
+    Show { run: String },
+    /// Read later Codex or Claude Code turns for one delegation locally, without contacting the lead
+    MemberHistory {
+        run: String,
+        #[arg(long)]
+        call: usize,
+        /// Get up to ten earlier turns, excluding this follow-up number
+        #[arg(long)]
+        before: Option<usize>,
+    },
+    /// Publish or retry a completed Codex-led conversation locally
+    Codex { run: String },
+    /// Queue a failed assignment for fresh review. Does not execute any agent
+    Reassign {
+        run: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        version: String,
+    },
+    /// Ask only the read-only lead to summarize saved reports after a failed or interrupted answer
+    Summarize {
+        run: String,
+        #[arg(long)]
+        version: String,
+        /// Confirm the reviewed destination for this summary only
+        #[arg(long)]
+        confirm_destination: Option<String>,
+    },
+    /// Start the exact plan displayed by show
+    Approve {
+        run: String,
+        #[arg(long)]
+        version: String,
+        /// Confirm the reviewed destination for this exact native Codex action
+        #[arg(long)]
+        confirm_destination: Option<String>,
+    },
+    /// Stop a pending or running job. Workspace changes remain
+    Cancel { run: String },
+    /// Remove a group without removing its run history
+    Remove { team: String },
+}
+pub fn run(cmd: TeamCommand) -> Result<()> {
+    use TeamCommand::*;
+    let req = match cmd {
+        List => json!({"action":"list"}),
+        Create {
+            name,
+            workspace,
+            lead,
+            members,
+            write,
+            role,
+        } => {
+            let mut roles = std::collections::BTreeMap::new();
+            for r in &role {
+                let Some((agent, text)) = r.split_once('=') else {
+                    anyhow::bail!("Expected agent=role")
+                };
+                roles.insert(agent, text);
+            }
+            json!({"action":"save","team":{"name":name,"workspace":workspace,"lead":lead,"members":members,"writers":write,"roles":roles}})
+        }
+        Chat {
+            team,
+            message,
+            auto,
+        } => json!({"action":"chat","id":team,"task":message,"auto":auto}),
+        Say {
+            run,
+            message,
+            version,
+            auto,
+            use_current_team,
+            confirm_destination,
+        } => {
+            let mut req =
+                json!({"action":"say","id":run,"task":message,"version":version,"auto":auto});
+            req["confirm_destination"] = json!(confirm_destination);
+            if use_current_team {
+                let job = teams::run(&json!({"action":"show","id":run}))?;
+                let list = teams::run(&json!({"action":"list"}))?;
+                req["team"] = list["teams"]
+                    .as_array()
+                    .and_then(|teams| teams.iter().find(|t| t["id"] == job["team"]["id"]))
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Team no longer exists"))?;
+            }
+            req
+        }
+        Plan { team, task, auto } => json!({"action":"plan","id":team,"task":task,"auto":auto}),
+        Codex { run } => json!({"action":"codex","id":run}),
+        Show { run } => json!({"action":"show","id":run}),
+        MemberHistory { run, call, before } => {
+            json!({"action":"member-history","id":run,"call":call,"before":before})
+        }
+        Reassign { run, to, version } => {
+            json!({"action":"reassign","id":run,"to":to,"version":version})
+        }
+        Summarize {
+            run,
+            version,
+            confirm_destination,
+        } => {
+            json!({"action":"summarize","id":run,"version":version,"confirm_destination":confirm_destination})
+        }
+        Approve {
+            run,
+            version,
+            confirm_destination,
+        } => {
+            json!({"action":"approve","id":run,"version":version,"confirm_destination":confirm_destination})
+        }
+        Cancel { run } => json!({"action":"cancel","id":run}),
+        Remove { team } => json!({"action":"remove","id":team}),
+    };
+    #[cfg(unix)]
+    if matches!(
+        req["action"].as_str(),
+        Some("plan" | "approve" | "summarize" | "chat" | "say")
+    ) {
+        teams::watch_interrupts();
+    }
+    let result = teams::run(&req)?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    if result["destination_review"]["temporary_profiles"].is_array() {
+        anyhow::bail!("The original Codex provider is missing. Review the matching temporary_profiles and repeat the exact command with --confirm-destination TOKEN from the chosen profile. This applies only to this lead action. Members keep their own defaults. No message or delegation was sent.");
+    }
+    if result["state"] == "destination_review" {
+        anyhow::bail!("Codex destination requires review. Continuing may send history to this service. Review the origin and local settings, then repeat the exact command with --confirm-destination TOKEN. No turn or delegation started.");
+    }
+    if matches!(
+        req["action"].as_str(),
+        Some("plan" | "approve" | "summarize" | "chat" | "say")
+    ) {
+        ensure!(
+            result["state"] == "done" || result["state"] == "review",
+            "Team run did not complete"
+        );
+    }
+    Ok(())
+}

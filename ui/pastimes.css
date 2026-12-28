@@ -1,0 +1,163 @@
+.pet-props {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  width: 180px;
+  height: 162px;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+}
+#sail .pet-props {
+  width: 180px;
+  height: 162px;
+}
+.pinned #sail .pet-props {
+  bottom: auto;
+  top: 0;
+  height: 130px;
+}
+.pet-stage .pet-character .pet-props {
+  width: 200px;
+  height: 180px;
+}
+.pet-stage:is([data-place="badge"], [data-place="notch"])
+  .pet-character
+  .pet-props {
+  top: 0;
+  height: 135px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-fun] > :is(.pet-sprite, svg) {
+    transform-origin: 50% 90%;
+  }
+  [data-fun="ball"] > :is(.pet-sprite, svg) {
+    animation: pat-ball 0.77s ease-in-out infinite;
+  }
+  [data-fun="music"] > :is(.pet-sprite, svg) {
+    animation: sway 0.48s ease-in-out infinite alternate;
+  }
+  [data-fun="nap"] > :is(.pet-sprite, svg) {
+    animation: snooze 2s ease-in-out infinite alternate;
+  }
+  [data-fun="butterfly"] > :is(.pet-sprite, svg),
+  [data-fun="plane"] > :is(.pet-sprite, svg) {
+    animation: follow-toy 3.4s ease-in-out infinite;
+  }
+  [data-fun="fireworks"] > :is(.pet-sprite, svg) {
+    animation: hop 0.76s ease-in-out infinite alternate;
+  }
+}
+@keyframes pat-ball {
+  0%,
+  100% {
+    transform: rotate(6deg) translateY(3px);
+  }
+  50% {
+    transform: rotate(-4deg) translateY(-5px);
+  }
+}
+@keyframes sway {
+  from {
+    transform: rotate(-7deg);
+  }
+  to {
+    transform: rotate(7deg) translateY(-4px);
+  }
+}
+@keyframes snooze {
+  from {
+    transform: rotate(-5deg) scaleY(0.92);
+  }
+  to {
+    transform: rotate(-8deg) scaleY(0.86);
+  }
+}
+@keyframes follow-toy {
+  25% {
+    transform: translate(8px, -4px) rotate(6deg);
+  }
+  75% {
+    transform: translate(-8px, -3px) rotate(-6deg);
+  }
+}
+@keyframes hop {
+  to {
+    transform: translateY(-12px);
+  }
+}
+
+/* Match the feet of the normal, hanging and walking sprite frames. */
+#sail .care-props {
+  width: 158px;
+  height: 105px;
+}
+.pinned #sail .care-props {
+  top: auto;
+  bottom: 0;
+  width: 126px;
+  height: 84px;
+}
+.pet-stage .pet-character .care-props {
+  width: 204px;
+  height: 136px;
+}
+.pet-stage[data-place="floor"] .pet-character .care-props {
+  width: 171px;
+  height: 114px;
+}
+.pet-stage:is([data-place="notch"], [data-place="badge"])
+  .pet-character
+  .care-props {
+  top: auto;
+  bottom: 0;
+  width: 156px;
+  height: 104px;
+}
+.pet-stage[data-place="floor"] .pet-character:has(.care-props) {
+  left: 50%;
+}
+.pet-stage[data-place="free"] .pet-character:has(.care-props) {
+  animation: none;
+}
+.pet-stage[data-place="menu"]:has(.care-props) {
+  min-height: 192px;
+}
+.pet-stage[data-place="menu"]:has(.care-props) .pet-menubar {
+  height: 40px;
+}
+.pet-stage[data-place="menu"] .pet-character:has(.care-props) {
+  display: block;
+  top: calc(50% + 20px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-fun="wash"] > :is(.pet-sprite, svg) {
+    animation: scrub 600ms ease-in-out 7;
+  }
+  :is([data-fun="meal"], [data-fun="snack"]) > :is(.pet-sprite, svg) {
+    animation: nibble 950ms ease-in-out 250ms 3;
+  }
+}
+@keyframes scrub {
+  25% {
+    transform: translateY(3px) rotate(-5deg);
+  }
+  75% {
+    transform: translateY(2px) rotate(5deg);
+  }
+}
+@keyframes nibble {
+  52% {
+    transform: translate(4px, 4px) rotate(6deg);
+  }
+  66%,
+  88% {
+    transform: translateY(-2px);
+  }
+  77% {
+    transform: translateY(1px);
+  }
+}
+[data-fun="wash"] > :is(.pet-sprite, svg) {
+  clip-path: inset(0 0 var(--bath-cut, 0%));
+}

@@ -1,0 +1,717 @@
+"""Test native chat using the installed Codex CLI and a loopback-only model.
+
+Run after cargo build. No user config, credentials, or real chats are used.
+"""
+
+import http.server
+import threading
+import json
+import tempfile
+import os
+import subprocess as sp
+import signal
+import time
+import uuid
+import sys
+from pathlib import Path
+
+# --slow-member crosses the 30-second native startup deadline while
+# the lead is idle waiting for an approved member to finish.
+slow_member = "--slow-member" in sys.argv[1:]
+requests = []
+ports = []
+credentials = []
+replies = []
+pending = threading.Event()
+release = threading.Event()
+
+
+class Model(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.headers.get("Content-Encoding") == "zstd":
+            from compression import zstd
+
+            b = zstd.decompress(b)
+        if not self.path.endswith("/responses"):
+            self.send_error(404)
+            return
+        req = json.loads(b)
+        ports.append(self.server.server_port)
+        credentials.append(self.headers.get("Authorization"))
+        requests.append(req)
+        text = replies.pop(0) if replies else "Native reply"
+        if slow_member and text == "member sample":
+            time.sleep(31)
+        if text is None:
+            # Wait for Turnraft to interrupt a real in-flight turn. Never
+            # complete this request or provide an answer on its behalf.
+            pending.set()
+            release.wait(timeout=10)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        iid = "msg_" + uuid.uuid4().hex
+        item = dict(
+            type="message",
+            id=iid,
+            role="assistant",
+            phase="final_answer",
+            content=[dict(type="output_text", text=text)],
+            status="completed",
+        )
+        for event in [
+            dict(type="response.created", response=dict(id=iid, status="in_progress")),
+            dict(
+                type="response.output_item.added",
+                output_index=0,
+                item=dict(item, content=[], status="in_progress"),
+            ),
+            dict(
+                type="response.output_text.delta",
+                item_id=iid,
+                output_index=0,
+                content_index=0,
+                delta=text,
+            ),
+            dict(type="response.output_item.done", output_index=0, item=item),
+            dict(
+                type="response.completed",
+                response=dict(id=iid, status="completed", output=[item]),
+            ),
+        ]:
+            self.wfile.write(
+                (
+                    "event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n"
+                ).encode()
+            )
+            self.wfile.flush()
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+signal.alarm(150 if slow_member else 85)
+tmp = tempfile.TemporaryDirectory()
+home = Path(tmp.name).resolve()
+work = home / "workspace"
+work.mkdir()
+codex = home / ".codex"
+codex.mkdir()
+env = dict(
+    HOME=str(home),
+    CODEX_HOME=str(codex),
+    PATH=os.environ["PATH"],
+    LANG="en_US.UTF-8",
+    HTTP_PROXY="http://127.0.0.1:1",
+    HTTPS_PROXY="http://127.0.0.1:1",
+    NO_PROXY="127.0.0.1,localhost",
+)
+(codex / "config.toml").write_text(f"""model="gpt-5.4"
+model_provider="loopback"
+[model_providers.loopback]
+name="Local"
+wire_api="responses"
+base_url="http://127.0.0.1:{srv.server_port}/v1"
+""")
+
+
+def launch():
+    global p
+    p = sp.Popen(
+        ["codex", "app-server"],
+        cwd=work,
+        env=env,
+        stdin=sp.PIPE,
+        stdout=sp.PIPE,
+        stderr=sp.DEVNULL,
+        text=True,
+    )
+    rpc(
+        "initialize",
+        clientInfo=dict(name="turnraft", version="1.0"),
+        capabilities=dict(experimentalApi=True),
+    )
+
+
+i = 0
+
+
+def rpc(method, **kw):
+    global i
+    i += 1
+    print(json.dumps(dict(id=i, method=method, params=kw)), file=p.stdin, flush=True)
+    for line in p.stdout:
+        m = json.loads(line)
+        if m.get("id") == i:
+            assert "result" in m, str(m)[:350]
+            return m["result"]
+    raise Exception("eof")
+
+
+def send(text, thread=None):
+    arg = dict(threadId=thread or tid, input=[dict(type="text", text=text)])
+    rpc("turn/start", **arg)
+    for line in p.stdout:
+        m = json.loads(line)
+        if m.get("method") == "turn/completed":
+            break
+
+
+cli = Path(next((arg for arg in sys.argv[1:] if arg != "--slow-member"), "target/debug/turnraft")).resolve()
+
+
+def command(*args, legacy=False):
+    options = dict(env, TURNRAFT_CODEX_CHAT="exec") if legacy else env
+    return sp.run(
+        [cli, "teams", *args],
+        cwd=work,
+        env=options,
+        capture_output=True,
+        text=True,
+        timeout=60 if slow_member else 20,
+    )
+
+
+def run(*args, legacy=False):
+    result = command(*args, legacy=legacy)
+    assert result.returncode == 0, result.stderr + result.stdout[-800:]
+    return json.loads(result.stdout)
+
+
+team = run(
+    "create",
+    "pair",
+    "--workspace",
+    str(work),
+    "--lead",
+    "codex",
+    "--members",
+    "codex:2",
+)
+replies.append("First reply")
+job = run("chat", team["id"], "from Turnraft")
+tid = job["codex"]["id"]
+assert job["codex_origin"] == "native"
+run_id = job["id"]
+assert job["summary"] == "First reply"
+assert job["desktop"]["messages"] == []
+assert "turnraft_team" in str(requests[-1]["input"])
+launch()
+try:
+    listing = rpc("thread/list", cwd=str(work), currentAccountOnly=True,
+                  includedThreadIds=[tid], useStateDbOnly=True)
+    assert [row["id"] for row in listing["data"]] == [tid]
+    before = len(requests)
+    status = sp.check_output([cli, "codex-check", "codex:" + tid, "--refresh", "--json"],
+                             env=env, cwd=work, text=True, timeout=15)
+    assert json.loads(status) == dict(status="listed", refresh_attempted=False, custom_home=False)
+    assert len(requests) == before
+    print("Native team thread listed by project and account without a new turn")
+    rpc(
+        "thread/resume",
+        threadId=tid,
+        excludeTurns=True,
+        cwd=str(work),
+        sandbox="read-only",
+        approvalPolicy="never",
+    )
+    # A structured message in external history must never dispatch a member.
+    delegation = json.dumps(
+        dict(protocol="turnraft/v1", type="delegate", to="codex:2", task="sample check")
+    )
+    replies.append(delegation)
+    send("second from Codex")
+    assert "First reply" in str(requests[-1]["input"])
+    view = run("show", run_id)
+    assert [m["text"] for m in view["desktop"]["messages"]] == [
+        "second from Codex",
+        delegation,
+    ]
+    assert view["state"] == "done" and len(requests) == 2
+    assert view["version"] != job["version"] and view["desktop"]["recent_turns"] == 1
+    stale = command("say", run_id, "old draft", "--version", job["version"])
+    assert stale.returncode and "Codex conversation changed" in stale.stderr
+    lock = command("say", run_id, "blocked", "--version", view["version"])
+    assert lock.returncode and "active writer" in lock.stderr
+    assert run("show", run_id)["version"] == view["version"] and len(requests) == 2
+finally:
+    p.terminate()
+    p.wait()
+replies.append("Third reply")
+job = run("say", run_id, "third from Turnraft", "--version", view["version"])
+assert job["desktop"]["recent_turns"] == 0
+history = str(requests[-1]["input"])
+for marker in (
+    "from Turnraft",
+    "First reply",
+    "second from Codex",
+    "third from Turnraft",
+):
+    assert marker in history
+assert len(job["desktop"]["messages"]) == 2 and job["codex"]["id"] == tid
+replies.append(delegation)
+job = run("say", run_id, "please delegate", "--version", job["version"])
+assert job["state"] == "review" and len(requests) == 4
+assert "codex_threads" not in job["chat"]
+replies.extend(["member sample", "reported back"])
+job = run("approve", run_id, "--version", job["version"])
+if slow_member:
+    print("Lead resumed after a 31-second member turn with no duplicate request")
+    assert len(requests) == 6
+assert "second from Codex" not in str(requests[-2]["input"])
+assert "member sample" in str(requests[-1]["input"])
+assert job["summary"] == "reported back" and job["codex"]["id"] == tid
+launch()
+try:
+    turns = rpc("thread/read", threadId=tid, includeTurns=True)["thread"]["turns"]
+    assert len(turns) == 5
+    texts = [
+        item["content"][0]["text"]
+        for t in turns
+        for item in t["items"]
+        if item["type"] == "userMessage"
+    ]
+    assert texts[:4] == [
+        "from Turnraft",
+        "second from Codex",
+        "third from Turnraft",
+        "please delegate",
+    ]
+    assert "codex:2" in texts[4]
+finally:
+    p.terminate()
+    p.wait()
+print(
+    "One Codex thread across clients, writer contention, review gate and isolated member passed"
+)
+
+member_id = job["chat"]["codex_threads"]["1"]
+assert member_id != tid
+assert run("show", run_id)["chat"]["codex_threads"] == {"1": member_id}
+assert "turnraft_assignment" in str(requests[-2]["input"])
+assert member_id not in str(requests[-1]["input"])
+before = len(requests)
+launch()
+try:
+    listing = rpc("thread/list", cwd=str(work), currentAccountOnly=True,
+                  includedThreadIds=[tid, member_id], useStateDbOnly=True)
+    assert {row["id"] for row in listing["data"]} == {tid, member_id}
+    thread = rpc("thread/read", threadId=member_id, includeTurns=True)["thread"]
+    messages = [item["content"][0]["text"] for t in thread["turns"]
+                for item in t["items"] if item["type"] == "userMessage"]
+    assert messages == ["sample check"], messages
+    assert thread["cwd"] == str(work)
+    status = sp.check_output([cli, "codex-check", "codex:" + member_id, "--json"],
+                             env=env, cwd=work, text=True, timeout=15)
+    assert json.loads(status)["status"] == "listed" and len(requests) == before
+    resumed_member = rpc("thread/resume", threadId=member_id, excludeTurns=True,
+                         cwd=str(work), sandbox="read-only", approvalPolicy="never")
+    assert resumed_member["thread"]["id"] == member_id
+    initial = run("member-history", run_id, "--call", "1")
+    assert initial["thread_id"] == member_id and initial["turns"] == []
+    assert initial["total"] == 0 and initial["busy"] is False
+    replies.append("private follow-up")
+    send("continue member only", member_id)
+    history = str(requests[-1]["input"])
+    assert "sample check" in history and "member sample" in history
+    assert "First reply" not in history and "second from Codex" not in history
+finally:
+    p.terminate()
+    p.wait()
+view = run("show", run_id)
+assert view["version"] == job["version"] and "private follow-up" not in str(view)
+member_view = run("member-history", run_id, "--call", "1")
+assert member_view["member"] == "codex:2" and member_view["thread_id"] == member_id
+assert member_view["turns"] == [dict(
+    number=1, aborted=False, omitted=0, messages=[
+        dict(type="user", text="continue member only"),
+        dict(type="reply", text="private follow-up"),
+    ],
+)], member_view
+assert "member_turns" not in view["chat"]
+assert run("show", run_id) == view
+assert command("member-history", run_id, "--call", "2").returncode != 0
+print("Member follow-up read on demand by approved call, no extra model request or task mutation")
+assert len(requests) == before + 1
+print("Both Codex threads listed, assignment resumed by native ID, no member follow-up leaked to the lead")
+
+replies.append(
+    json.dumps(dict(protocol="turnraft/v1", type="reply", text="old answer"))
+)
+old = run("chat", team["id"], "old question", legacy=True)
+assert "native" not in old["codex"]
+assert old["codex_origin"] == "copy"
+replies.append("resumed")
+legacy_args = ["say", old["id"], "continue here", "--version", old["version"]]
+review = command(*legacy_args)
+assert review.returncode and "--confirm-destination" in review.stderr
+destination = json.loads(review.stdout)["destination_review"]
+assert destination["unknown_previous"] and replies == ["resumed"]
+resumed = run(*legacy_args, "--confirm-destination", destination["token"])
+assert resumed["codex"]["id"] == old["codex"]["id"]
+assert resumed["summary"] == "resumed"
+assert resumed["codex_origin"] == "resumed_copy"
+assert "old answer" in str(requests[-1]["input"])
+print("Legacy Turnraft conversation resumed with the same native ID")
+
+# Only the failed member is a stub. The lead and replacement run the installed
+# Codex binary using the isolated loopback model. No user settings are required.
+bin_dir = home / "bin"
+bin_dir.mkdir()
+failure = bin_dir / "claude"
+failure.write_text(
+    "#!/bin/sh\ncat >/dev/null\necho 'local failure marker' >&2\nexit 1\n"
+)
+failure.chmod(0o700)
+env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+recovery = run(
+    "create",
+    "recover",
+    "--workspace",
+    str(work),
+    "--lead",
+    "codex",
+    "--members",
+    "claude,codex:2",
+    "--write",
+    "codex:2",
+)
+replies.append(
+    json.dumps(
+        dict(protocol="turnraft/v1", type="delegate", to="claude", task="check retry")
+    )
+)
+start = len(requests)
+attempt = command("chat", recovery["id"], "delegate review", "--auto")
+assert attempt.returncode != 0
+failed = json.loads(attempt.stdout)
+assert failed["state"] == "failed" and failed["reassignable_call"] == 1
+assert "local failure marker" in failed["error"]
+retry = run("reassign", failed["id"], "--to", "codex:2", "--version", failed["version"])
+assert retry["state"] == "review" and not retry["chat"]["auto"]
+assert len(requests) == start + 1
+replies.extend(["replacement report", "review complete"])
+result = run("approve", failed["id"], "--version", retry["version"])
+assert len(requests) == start + 3
+assert result["summary"] == "review complete"
+assert result["codex"]["id"] == failed["codex"]["id"]
+assert "turnraft_reassignment" in str(requests[-1]["input"])
+assert "replacement report" in str(requests[-1]["input"])
+assert "local failure marker" not in str(requests[start:])
+assert "codex_threads" not in retry["chat"]
+assert list(result["chat"]["codex_threads"]) == ["2"]
+assert result["chat"]["codex_threads"]["2"] not in [tid, member_id, result["codex"]["id"]]
+assert "delegate review" not in str(requests[-2]["input"])
+print("Reassigned a failed member, verified approval, isolation and same native thread")
+
+# A cancelled request must leave a resumable thread and no replayed turn.
+before = len(requests)
+replies.append(None)
+with sp.Popen(
+    [cli, "teams", "say", run_id, "cancel this", "--version", job["version"]],
+    cwd=work,
+    env=env,
+    stdout=sp.PIPE,
+    stderr=sp.PIPE,
+    text=True,
+) as child:
+    try:
+        assert pending.wait(8), "Codex did not reach the local model"
+        run("cancel", run_id)
+        out, err = child.communicate(timeout=7)
+    finally:
+        release.set()
+        if child.poll() is None:
+            child.kill()
+cancelled = json.loads(out)
+assert cancelled["state"] == "cancelled", err
+assert cancelled["desktop"]["busy"] is False, "Codex still busy after cancel"
+assert len(requests) == before + 1
+replies.append("resumed after cancel")
+again = run("say", run_id, "new request", "--version", cancelled["version"])
+assert again["summary"] == "resumed after cancel" and again["codex"]["id"] == tid
+assert len(requests) == before + 2
+print("Cancelled an in-flight request and resumed the same thread without replay")
+
+# Change only the URL while preserving the provider ID. No settings, reviews
+# or approval tokens from the real user are involved.
+settings = codex / "config.toml"
+original = settings.read_text()
+second = http.server.HTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=second.serve_forever, daemon=True).start()
+changed = original.replace(str(srv.server_port), str(second.server_port))
+settings.write_text(changed.replace("/v1", "/private-route/v1"))
+before = len(requests)
+args = ["say", run_id, "changed gateway", "--version", again["version"]]
+
+
+def blocked(*cmd):
+    count = len(requests)
+    response = command(*cmd)
+    assert response.returncode and "--confirm-destination" in response.stderr, response.stderr
+    assert "private-route" not in response.stdout + response.stderr
+    data = json.loads(response.stdout)
+    assert data["state"] == "destination_review" and len(requests) == count
+    assert run("show", cmd[1])["version"] == cmd[cmd.index("--version") + 1]
+    return data["destination_review"]
+
+
+review = blocked(*args)
+assert review["previous"] == f"http://127.0.0.1:{srv.server_port}"
+assert review["current"] == f"http://127.0.0.1:{second.server_port}"
+assert not review["expired"] and not review["unknown_previous"]
+confirm = ["--confirm-destination", review["token"]]
+assert blocked(*args, "--auto", *confirm)["expired"]
+assert blocked(*args[:2], "edited draft", *args[3:], *confirm)["expired"]
+settings.write_text(changed)
+review = blocked(*args, *confirm)
+assert review["expired"] and len(requests) == before
+replies.append(delegation)
+authorized = run(*args, "--confirm-destination", review["token"])
+assert ports[-1] == second.server_port
+assert authorized["state"] == "review" and authorized["codex"]["id"] == tid
+assert "First reply" in str(requests[-1]["input"]) and len(requests) == before + 1
+settings.write_text(original)
+approve = ["approve", run_id, "--version", authorized["version"]]
+confirm_approval = blocked(*approve)
+assert run("show", run_id)["state"] == "review"
+replies.extend(["member after confirmation", "reviewed destination"])
+final = run(*approve, "--confirm-destination", confirm_approval["token"])
+assert final["summary"] == "reviewed destination" and final["codex"]["id"] == tid
+assert len(requests) == before + 3 and ports[-2:] == [srv.server_port] * 2
+assert command(*approve, "--confirm-destination", confirm_approval["token"]).returncode
+assert len(requests) == before + 3
+unchanged = run("say", run_id, "continue normally", "--version", final["version"])
+assert unchanged["codex"]["id"] == tid and len(requests) == before + 4
+print("Changed endpoints pause drafts and approvals, stale tokens rejected, same native ID retained")
+
+# Native Codex sessions are pinned to the provider that created them.
+alternate = changed.replace("loopback", "alternate")
+settings.write_text(alternate)
+say = ["say", run_id, "continue after provider rename", "--version", unchanged["version"]]
+before = len(requests)
+missing = command(*say)
+assert missing.returncode and "thread provider unavailable" in missing.stderr
+assert len(requests) == before and run("show", run_id)["version"] == unchanged["version"]
+settings.write_text(alternate + "\n[model_providers.loopback]" + original.split("[model_providers.loopback]")[1])
+review = blocked(*say)
+assert review["pinned"] and review["current"] == review["previous"]
+assert review["default_origin"] == f"http://127.0.0.1:{second.server_port}"
+replies.append(delegation)
+renamed = run(*say, "--confirm-destination", review["token"])
+assert renamed["codex"]["id"] == tid and "First reply" in str(requests[-1]["input"])
+assert ports[-1] == srv.server_port
+print("Missing provider paused. Restored pinned provider retained the ID despite a different default.")
+
+assert renamed["state"] == "review"
+replies.extend(["member through default", "pinned lead finished"])
+delegated = run("approve", run_id, "--version", renamed["version"])
+assert ports[-2:] == [second.server_port, srv.server_port]
+assert "First reply" not in str(requests[-2]["input"])
+assert "member through default" in str(requests[-1]["input"])
+assert delegated["codex"]["id"] == tid and delegated["summary"] == "pinned lead finished"
+links = delegated["chat"]["codex_threads"]
+assert links["1"] == member_id and len(set(links.values())) == len(links) >= 2
+assert "private follow-up" not in str(requests[-2:])
+print("Separate Codex member used the new default, only the pinned lead received earlier chat history")
+
+# A Turnraft-authored provider disappears on a normal API restore. Reattach
+# a matching saved profile only to the resumed lead for one explicit action.
+def api(*args):
+    result = sp.check_output([cli, "api", *args, "--json"], env=env, cwd=work, text=True, timeout=10)
+    assert "dummy-key-" not in result
+    return json.loads(result)
+
+
+settings.write_text(original)
+profiles = home / ".turnraft/codex.json"
+endpoint = f"http://127.0.0.1:{second.server_port}/private-route/v1"
+options = [dict(profile=dict(id=name, name=name, model=model, protocol="openai-responses",
+                            endpoint=url), secret="dummy-key-" + name)
+           for name, url, model in [("studio", endpoint, "gpt-5.4"),
+                                    ("research", endpoint, "gpt-5.4-mini"),
+                                    ("same-host", endpoint.replace("private-route", "other"), "gpt-5.4")]]
+
+
+def save_profiles(items):
+    profiles.write_text(json.dumps(dict(profiles=items, backup=None, pending=None)))
+
+
+save_profiles(options)
+switch = ["switch", "codex", "studio"]
+api(*switch, "--version", api(*switch)["version"])
+active = run("chat", team["id"], "original profile question")
+sid = active["codex"]["id"]
+assert credentials[-1] == "Bearer dummy-key-studio"
+reset = ["restore", "codex"]
+api(*reset, "--version", api(*reset)["version"])
+assert settings.read_text() == original
+before = len(requests)
+say = ["say", active["id"], "ask the second agent", "--version", active["version"]]
+review = blocked(*say)
+assert review["current"] == f"http://127.0.0.1:{second.server_port}"
+assert [p["name"] for p in review["temporary_profiles"]] == ["studio", "research"]
+assert "dummy-key-" not in str(review) and "private-route" not in str(review)
+token = review["temporary_profiles"][1]["token"]
+options[1]["secret"] = "dummy-key-rotated"
+save_profiles(options)
+stale = blocked(*say, "--confirm-destination", token)
+assert stale["expired"] and len(requests) == before
+save_profiles(options[2:])
+missing = command(*say, "--confirm-destination", token)
+assert missing.returncode and "thread provider unavailable" in missing.stderr
+assert len(requests) == before and settings.read_text() == original
+save_profiles(options)
+saved_bytes = profiles.read_bytes()
+replies.append(delegation)
+waiting = run(*say, "--confirm-destination", stale["temporary_profiles"][1]["token"])
+assert waiting["state"] == "review" and waiting["codex"]["id"] == sid
+assert credentials[-1] == "Bearer dummy-key-rotated" and ports[-1] == second.server_port
+assert "original profile question" in str(requests[-1]["input"])
+assert requests[-1]["model"] == "gpt-5.4-mini"
+approve = ["approve", active["id"], "--version", waiting["version"]]
+review = blocked(*approve)
+assert len(requests) == before + 1
+replies.extend(["default member", "temporary lead"])
+finished = run(*approve, "--confirm-destination", review["temporary_profiles"][0]["token"])
+assert finished["summary"] == "temporary lead" and finished["codex"]["id"] == sid
+assert ports[-2:] == [srv.server_port, second.server_port]
+assert credentials[-2:] == [None, "Bearer dummy-key-studio"]
+assert "original profile question" not in str(requests[-2]["input"])
+assert "default member" in str(requests[-1]["input"])
+assert len(requests) == before + 3
+assert profiles.read_bytes() == saved_bytes and settings.read_text() == original
+for item in [*codex.rglob("*"), *(home / ".turnraft/teams").glob("*.run")]:
+    if item.is_file() and not item.is_symlink() and item.stat().st_size < 64 * 1024 * 1024:
+        assert b"dummy-key-rotated" not in item.read_bytes(), item.name
+assert "dummy-key-" not in str(finished)
+print("One-action profile: same native thread, exact URL, key rotation, distinct member, no global edits")
+# Cancellation after turn/start must keep the member link even if no report arrives.
+settings.write_text(original)
+pending.clear()
+release.clear()
+before = len(requests)
+replies.extend([delegation, None])
+with sp.Popen(
+    [cli, "teams", "chat", team["id"], "cancel the worker", "--auto"],
+    cwd=work, env=env, stdout=sp.PIPE, stderr=sp.PIPE, text=True,
+) as child:
+    try:
+        assert pending.wait(10)
+        current = next(row for row in run("list")["jobs"] if row["task"]=="cancel the worker")
+        assert current["state"]=="working"
+        running = run("show", current["id"])
+        worker = running["chat"]["codex_threads"]["1"]
+        run("cancel", current["id"])
+        out, err = child.communicate(timeout=8)
+    finally:
+        release.set()
+        if child.poll() is None:
+            child.kill()
+aborted = json.loads(out)
+assert aborted["state"] == "cancelled" and aborted["chat"]["codex_threads"] == {"1":worker}
+assert aborted["codex"]["id"] != worker and len(requests)==before+2
+assert not any(e["type"]=="report" for e in aborted["chat"]["events"])
+launch()
+try:
+    turns = rpc("thread/read", threadId=worker, includeTurns=True)["thread"]["turns"]
+    assert turns[-1]["status"] == "interrupted", turns[-1]["status"]
+finally:
+    p.terminate()
+    p.wait()
+print("In-flight Codex member cancellation retained the interrupted thread without replay")
+assert "summary_reports" not in aborted
+# A malformed final answer must leave saved reports available, even after
+# restarting. The recovery itself cannot grant permission for another call.
+summary_team = run("create", "summaries", "--workspace", str(work), "--lead",
+                   "codex", "--members", "codex:2", "--write", "codex")
+invalid = json.dumps(dict(protocol="turnraft/v1", type="delegate", to="outside", task="ignored"))
+before = len(requests)
+replies.extend([delegation, "report alpha", delegation, "report beta", invalid])
+bad = command("chat", summary_team["id"], "review two items", "--auto")
+assert bad.returncode and len(requests) == before + 5, bad.stderr
+record = json.loads(bad.stdout)
+assert record["summary_reports"] == 2 and record["state"] == "failed"
+assert "reassignable_call" not in record
+job_id = record["id"]
+lead_id = record["codex"]["id"]
+links = record["chat"]["codex_threads"]
+summary_args = ["summarize", job_id, "--version", record["version"]]
+settings.write_text(changed)
+review = blocked(*summary_args)
+other = blocked("say", job_id, "new instruction", "--version", record["version"])
+stale = blocked(*summary_args, "--confirm-destination", other["token"])
+assert stale["expired"] and stale["token"] == review["token"]
+replies.append(delegation)
+attempt = command(*summary_args, "--confirm-destination", review["token"])
+assert attempt.returncode and len(requests) == before + 6, attempt.stderr
+refused = json.loads(attempt.stdout)
+assert "Summary cannot delegate" in refused["error"], refused["error"]
+assert refused["summary_reports"] == 2 and not refused["chat"]["auto"]
+assert "turnraft_reports" in str(requests[-1]["input"])
+assert command(*summary_args).returncode and len(requests) == before + 6
+replies.append("Combined result")
+summary_args = ["summarize", job_id, "--version", refused["version"]]
+recovered = run(*summary_args)
+assert recovered["summary"] == "Combined result" and recovered["state"] == "done"
+assert recovered["chat"]["codex_threads"] == links and recovered["codex"]["id"] == lead_id
+assert recovered["chat"]["events"][:-1] == refused["chat"]["events"]
+assert "summary_reports" not in recovered and not recovered["error"]
+assert len(requests) == before + 7 and ports[-2:] == [second.server_port]*2
+assert command("summarize", job_id, "--version", recovered["version"]).returncode
+assert len(requests) == before + 7
+launch()
+try:
+    for worker in links.values():
+        turns = rpc("thread/read", threadId=worker, includeTurns=True)["thread"]["turns"]
+        assert len(turns) == 1
+finally:
+    p.terminate()
+    p.wait()
+print("Two reports recovered on the same Codex lead, scoped destination review, no repeat member turns")
+# A desktop message arriving after the review must invalidate every bridge
+# action. Reopening the job must not silently execute the saved delegation.
+def external_change(old, action, *extra):
+    before = len(requests)
+    thread = old["codex"]["id"]
+    launch()
+    try:
+        rpc("thread/resume", threadId=thread, excludeTurns=True,
+            cwd=str(work), sandbox="read-only", approvalPolicy="never")
+        replies.append("Changed scope")
+        send("Keep the work on hold", thread)
+    finally:
+        p.terminate()
+        p.wait()
+    stale = command(action, old["id"], *extra, "--version", old["version"])
+    assert stale.returncode and "Codex conversation changed" in stale.stderr, stale.stderr
+    updated = run("show", old["id"])
+    assert updated["version"] != old["version"] and updated["chat"] == old["chat"]
+    assert updated["state"] == old["state"] and updated["desktop"]["recent_turns"] >= 1
+    assert len(requests) == before + 1 and not replies
+    return updated
+
+
+replies.append(json.dumps(dict(protocol="turnraft/v1", type="delegate", to="claude", task="test")))
+failed = command("chat", recovery["id"], "test external turns", "--auto")
+assert failed.returncode
+current = external_change(json.loads(failed.stdout), "reassign", "--to", "codex:2")
+pending = run("reassign", current["id"], "--to", "codex:2", "--version", current["version"])
+pending = external_change(pending, "approve")
+assert "codex_threads" not in pending["chat"]
+replies.extend(["one worker report", invalid])
+failed = command("approve", pending["id"], "--version", pending["version"])
+assert failed.returncode
+current = external_change(json.loads(failed.stdout), "summarize")
+assert current["summary_reports"] == 1
+replies.append("Reviewed once")
+done = run("summarize", current["id"], "--version", current["version"])
+assert done["summary"] == "Reviewed once" and done["desktop"]["recent_turns"] == 0
+assert done["chat"]["codex_threads"] == current["chat"]["codex_threads"]
+print("External Codex turns invalidated stale sends, reassignment, approval and summary before dispatch")
+second.shutdown()
+second.server_close()

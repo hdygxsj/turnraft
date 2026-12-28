@@ -3,6 +3,12 @@ use super::*;
 
 pub(super) struct QoderCli;
 impl Adapter for QoderCli {
+    fn format(&self) -> Format {
+        Format {
+            tools: Tools::Blocks,
+            images: false,
+        }
+    }
     fn name(&self) -> &'static str {
         "qoder-cli"
     }

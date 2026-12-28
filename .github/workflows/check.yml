@@ -5,11 +5,61 @@ permissions:
 jobs:
   test:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 scripts/check_source.py
+      - run: python3 scripts/package_source.py
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: rustup component add rustfmt clippy
-      - run: node --test tests/filters.test.cjs
+      - run: node --test tests/*.test.cjs
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --locked --workspace --features turnraft-desktop/custom-protocol
+  linux-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy
+      - run: cargo test --locked -p turnraft
+      - run: cargo clippy --locked -p turnraft --all-targets -- -D warnings
+      - run: cargo build --locked --release -p turnraft
+      - run: python3 scripts/bench_library.py target/release/turnraft --count 50 --cursor 10 --messages 300 --runs 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+      - name: Check conversation browsing, team recovery and API profiles
+        run: |
+          if command -v google-chrome >/dev/null; then
+            CHROME_BIN=$(command -v google-chrome)
+          else
+            scripts/node_modules/.bin/playwright-core install chromium
+            CHROME_BIN=$(node -p 'require("./scripts/node_modules/playwright-core").chromium.executablePath()')
+          fi
+          export CHROME_BIN
+          node scripts/check_reader.cjs target/release/turnraft
+          node scripts/check_images.cjs target/release/turnraft
+          node scripts/check_teams.cjs target/release/turnraft
+          node scripts/check_team_destination.cjs target/release/turnraft
+          node scripts/check_claude_member.cjs target/release/turnraft
+          node scripts/check_single.cjs target/release/turnraft
+          node scripts/check_privacy.cjs target/release/turnraft
+          node scripts/check_export.cjs target/release/turnraft
+          node scripts/check_codex_list.cjs target/release/turnraft
+          node scripts/check_codex_batch.cjs target/release/turnraft
+          node scripts/check_batch.cjs target/release/turnraft
+          node scripts/check_profiles.cjs target/release/turnraft
+          node scripts/check_provider_impact.cjs target/release/turnraft

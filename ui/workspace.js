@@ -41,14 +41,11 @@ const toolLabels = {
   keepKey: ["留空沿用原密钥", "Leave blank to keep the existing key"],
   confirmSwitch: ["确认切换", "Confirm switch"],
   remove: ["删除", "Delete"],
-  storage: ["本机备份", "Local backup"],
-  conflict: [
-    "配置文件已在外部修改。为保留这些改动，切换和恢复已暂停。备份位于",
-    "External changes detected. Switching and restore are paused to protect your edits. Backup at",
-  ],
+  unknownProvider: ["未记录供应商","Unknown provider"],
+  localBackup: ["本机备份", "Local backup"],
   switchWarning: [
-    "密钥会写入此文件。新会话可能向该地址发送对话内容，重启客户端后请核对模型。",
-    "Your key will be written to this file. New chats may send content to this endpoint. Restart the client and verify the model.",
+    "密钥会写入此文件。新建或继续对话时，内容可能发送至此地址。重启客户端后请核对模型。",
+    "Your key will be written to this file. New or resumed chats may send content to this endpoint. Restart the client and verify the model.",
   ],
   restoreWarning: [
     "将恢复首次切换前的文件内容。请重启客户端。",
@@ -112,7 +109,7 @@ function choice(text, on, fn) {
   return b;
 }
 function initWorkspace() {
-  for (const name of ["usage", "api"])
+  for (const name of ["usage", "api", "skills",...deskViews.map(v=>v[0])])
     $("view-" + name).onclick = () => {
       if (!state.busy && toolPage !== name) {
         setTool(name);
@@ -130,12 +127,14 @@ function initWorkspace() {
   $("editor").onclose = () => $("profile-form").reset();
 }
 function setTool(name) {
+  dismissItemMenu();
   closeMenu();
   toolPage = name;
   ++toolRequest;
   document.querySelector("aside").hidden = !!name;
   document.querySelector("main").hidden = !!name;
-  $("workspace").hidden = $("tool-side").hidden = !name;
+  $("workspace").hidden = !name;
+  $("tool-side").hidden = !name || name === "find";
   renderViews();
   $("reload").title = t(name ? "refresh" : "reload");
   $("reload").setAttribute("aria-label", $("reload").title);
@@ -151,12 +150,31 @@ async function refreshPage() {
   $("tool-side").replaceChildren();
   if (toolPage === "api") apiMenu();
   try {
+    if(deskViews.some(v=>v[0]===toolPage))return await renderDesk(request);
+    if (toolPage === "skills") {
+      const catalog = await invoke("skill_list",{project:skillScope});
+      if (request !== toolRequest) return;
+      if (pluginView.open) {
+        const plugins = await desk({op:"plugins", action:"list"});
+        if (request === toolRequest) showPlugins(catalog,plugins);
+      } else showSkills(catalog);
+      return;
+    }
+    if (toolPage === "usage") {
+      $("tool-side").append(usageTabs());
+      if (usageMode !== "tokens") {
+        const activity = await desk({ op: "activity" });
+        if (request === toolRequest) showActivity(activity);
+        return;
+      }
+    }
     const data = await invoke(toolPage === "usage" ? "usage" : "profiles", {
       app: apiApp,
     });
     if (request !== toolRequest) return;
     if (toolPage === "usage") {
       usageData = data;
+      checkBudget(data);
       usageMenu();
       showUsage();
     } else showProfiles(data);
@@ -203,18 +221,22 @@ async function submitDialog(dialog, fn) {
   }
   refreshPage();
 }
-async function previewChange(data, p, deleting = false) {
+async function previewChange(data, p, operation = "change") {
+  const deleting = operation === "delete";
+  const recover = operation === "recover";
   const dialog = $("switcher"),
     apply = $("apply-change"),
     fields = $("change-fields"),
     warning = $("change-warning");
   dialog.querySelector(".problem").textContent = "";
-  const label = t(deleting ? "removeProfile" : p ? "confirmSwitch" : "restore");
+  const label = t(recover ? "recoverApi" : deleting ? "removeProfile" : p ? "confirmSwitch" : "restore");
   $("switch-title").textContent = label + " · " + names[apiApp];
   apply.textContent = deleting ? t("remove") : label;
   apply.disabled = true;
   apply.onclick = null;
   fields.replaceChildren();
+  $("history-impact").replaceChildren();
+  $("switch-body").scrollTop = 0;
   warning.hidden = true;
   function detail(k, v) {
     fields.append(el("dt", "", k), el("dd", "", v));
@@ -232,20 +254,35 @@ async function previewChange(data, p, deleting = false) {
   if (p) describe(p);
   dialog.showModal();
   const args = { app: apiApp, id: p?.id || null };
+  const change = async (version) => {
+    try {
+      return await (recover
+        ? invoke("restore_api", { app: args.app, version })
+        : invoke("change_profile", { ...args, version }));
+    } catch (error) {
+      if (/Settings changed|Settings path changed|Settings file is missing|No external changes|API settings were edited|Unable to verify API fields/.test(String(error)))
+        throw t("staleSettings");
+      throw error;
+    }
+  };
   const request = Symbol();
   dialog.request = request;
   try {
-    const plan = deleting
-      ? null
-      : await invoke("change_profile", { ...args, version: null });
+    const plan = deleting ? null : await change(null);
     if (!dialog.open || request !== dialog.request) return;
     if (plan) {
+      const impact = historyImpact(plan.codex_history);
+      if (impact) $("history-impact").append(impact);
       if (plan.profile) describe(plan.profile);
       detail(t("nativePath"), plan.path);
-      if (p) detail(t("storage"), data.storage);
+      if (recover) {
+        detail(t("recoveryFields"), plan.fields.join("\n"));
+        fields.lastElementChild.className = "api-fields";
+      }
+      if (p) detail(t("localBackup"), data.storage);
       warning.hidden = false;
       warning.textContent = t(
-        p ? "switchWarning" : plan.removes ? "removeWarning" : "restoreWarning",
+        recover ? "recoveryWarning" : p ? "switchWarning" : plan.removes ? "removeWarning" : "restoreWarning",
       );
     }
     apply.disabled = false;
@@ -253,7 +290,7 @@ async function previewChange(data, p, deleting = false) {
       submitDialog(dialog, () =>
         deleting
           ? invoke("remove_profile", args)
-          : invoke("change_profile", { ...args, version: plan.version }),
+          : change(plan.version),
       );
   } catch (e) {
     if (dialog.request === request)
@@ -275,7 +312,7 @@ function number(n) {
 function usageMenu() {
   const side = $("tool-side"),
     f = usageFilter;
-  side.replaceChildren();
+  side.replaceChildren(usageTabs());
   const apps = [...new Set(usageData.rows.map((r) => r.app))].sort();
   if (!apps.includes(f.app)) f.app = "";
   for (const app of ["", ...apps]) {
@@ -284,7 +321,7 @@ function usageMenu() {
         f.app = app;
         f.project = null;
         f.search = "";
-        usageMenu();
+      usageMenu();
         showUsage();
       }),
     );
@@ -458,7 +495,7 @@ function showUsage() {
   if (f.range !== 1) area.append(trend(rows, keys, start, now));
   const tabs = segments(
     [
-      ["model", "model"],
+      ["model", "model"],["provider","vendor"],
       ["app", "origin"],
       ["project", "project"],
       ["day", "daily"],
@@ -475,7 +512,7 @@ function showUsage() {
       "th",
       "",
       t(
-        { app: "origin", project: "project", model: "model", day: "daily" }[by],
+        { app: "origin", project: "project",provider:"vendor", model: "model", day: "daily" }[by],
       ),
     ),
     ...cols.map((k) => el("th", "", t(measureLabels[k]))),
@@ -491,7 +528,7 @@ function showUsage() {
     if (by === "app") cell.append(badge(name));
     else
       cell.textContent =
-        by === "project" ? basename(name) : name || t("unknownModel");
+        by === "project" ? basename(name) : name || t(by==="provider"?"unknownProvider":"unknownModel");
     for (const k of cols) tr.insertCell().textContent = number(data[k]);
     const price = tr.insertCell();
     price.textContent = money(data);

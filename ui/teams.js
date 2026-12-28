@@ -1,0 +1,1534 @@
+"use strict";
+const teamPage = { id: null, run: null, drafts: new Map() };
+const teamRequest = (action, options = {}) =>
+  desk({ op: "teams", action, ...options });
+const teamBusy = (s) => ["planning", "working", "summarizing"].includes(s);
+const teamClient = (id) => id.split(":")[0];
+const instanceName = (id) => {
+  const [client, n] = id.split(":");
+  return names[client] + (n ? " " + n : "");
+};
+function instanceBadge(id) {
+  const b = badge(teamClient(id));
+  if (id.includes(":")) b.lastChild.textContent = instanceName(id);
+  return b;
+}
+function teamStatus(s, chat = false) {
+  if (chat && (s === "planning" || s === "summarizing"))
+    return txt("主 Agent 思考中", "Thinking");
+  if (chat && s === "review") return txt("待确认指派", "Review delegation");
+  if (chat && s === "done") return txt("已回复", "Replied");
+  const labels = {
+    planning: ["制定分工", "Planning"],
+    review: ["待确认", "Review plan"],
+    working: ["执行中", "Running"],
+    summarizing: ["主 Agent 汇总", "Integrating"],
+    done: ["已完成", "Complete"],
+    cancelled: ["已取消", "Cancelled"],
+    failed: ["执行失败", "Failed"],
+    interrupted: ["已中断", "Interrupted"],
+  };
+  return txt(...labels[s]);
+}
+function selectTeam(id, run = null) {
+  teamPage.id = id;
+  teamPage.run = run;
+  if (toolPage !== "teams") setTool("teams");
+  return refreshPage();
+}
+async function teamForProject(path) {
+  try {
+    editTeam((await teamRequest("list")).clients, null, path);
+  } catch (e) {
+    feedback(String(e));
+  }
+}
+function editTeam(clients, team = null, folder = "") {
+  const d = sheet(team ? txt("编辑协作组", "Edit team") : t("newTeam"));
+  const name = input(txt("协作组名称", "Team name"), team?.name || "");
+  const path = input(
+    txt("工作区路径", "Workspace path"),
+    team?.workspace || folder || activeProject || "",
+  );
+  const browse = button(txt("选择目录", "Browse"), async () => {
+    const picked = await invoke("pick_skill");
+    if (picked) path.value = picked;
+  });
+  const field = (text, node) => {
+    const label = el("label", "team-field", text);
+    label.append(node);
+    return label;
+  };
+  const ready = clients.filter((c) => c.path);
+  let lead = team?.lead || ready[0]?.agent;
+  const members = new Set(
+    team?.members || ready.slice(1, 2).map((c) => c.agent),
+  );
+  if (!team && ready.length === 1) members.add(lead + ":2");
+  const writers = new Set(team?.writers || []);
+  const roles = { ...team?.roles };
+  const rows = el("div", "team-options");
+  function controls() {
+    rows.replaceChildren();
+    const selected = [lead, ...members].filter(Boolean);
+    for (const c of clients) {
+      const instances = [
+        c.agent,
+        ...selected.filter((a) => a.startsWith(c.agent + ":")).sort(),
+      ];
+      for (const a of instances) {
+        const role = picker(
+          [
+            ["off", txt("未加入", "Not included")],
+            ["lead", txt("主 Agent", "Lead")],
+            ["member", txt("成员", "Member")],
+          ],
+          a === lead ? "lead" : members.has(a) ? "member" : "off",
+          (v) => {
+            if (v !== "off" && !selected.includes(a) && selected.length >= 4) {
+              d.error.textContent = txt(
+                "最多四个实例，请先移除一位成员",
+                "Remove a member first. Maximum four instances.",
+              );
+              return controls();
+            }
+            d.error.textContent = "";
+            if (v === "lead") {
+              if (lead) members.add(lead);
+              lead = a;
+              members.delete(a);
+            } else {
+              if (lead === a) lead = null;
+              if (v === "off") {
+                members.delete(a);
+                writers.delete(a);
+              } else members.add(a);
+            }
+            controls();
+          },
+        );
+        const write = tick(txt("可写", "Write"), writers.has(a), (enabled) =>
+          enabled ? writers.add(a) : writers.delete(a),
+        );
+        role.id = "team-role-" + a;
+        role.setAttribute(
+          "aria-label",
+          instanceName(a) + txt(" 角色", " role"),
+        );
+        const duty = input(
+          txt("职责（可选）", "Responsibility"),
+          roles[a] || "",
+        );
+        duty.setAttribute(
+          "aria-label",
+          instanceName(a) + txt(" 职责", " responsibility"),
+        );
+        duty.maxLength = 120;
+        duty.disabled = !c.path || role.value === "off";
+        duty.oninput = () => {
+          roles[a] = duty.value;
+        };
+        const line = group(instanceBadge(a), role, duty, write);
+        const duplicate = button("", () => {
+          const next = [2, 3, 4]
+            .map((n) => c.agent + ":" + n)
+            .find((id) => !selected.includes(id));
+          if (next && selected.length < 4) {
+            members.add(next);
+            controls();
+          }
+        });
+        duplicate.append(icon("add"));
+        duplicate.title =
+          txt("添加另一个 ", "Add another ") + instanceName(c.agent);
+        duplicate.setAttribute("aria-label", duplicate.title);
+        duplicate.disabled =
+          !c.path || selected.length >= 4 || !selected.includes(a);
+        line.append(duplicate);
+        line.title = c.path || txt("未找到命令行工具", "CLI missing");
+        write.querySelector("input").disabled = !c.path || role.value === "off";
+        if (!c.path) {
+          role.setOptions([["off", txt("未安装", "Missing CLI")]]);
+          role.disabled = true;
+        }
+        rows.append(line);
+      }
+    }
+  }
+  controls();
+  d.body.append(
+    field(txt("组名", "Team name"), name),
+    field(txt("共享工作区", "Shared workspace"), group(path, browse)),
+    rows,
+    el(
+      "p",
+      "team-note",
+      txt(
+        "点 ＋ 添加同款 Agent。各实例在同一目录依次执行，可写实例能直接修改文件。请只选择信任的目录。",
+        "Use + for another instance. Agents run in order in the same directory. Writers can edit files. Use trusted workspaces only.",
+      ),
+    ),
+  );
+  d.actions(t("save"), async () => {
+    if (!name.value.trim() || !path.value.trim())
+      throw Error(txt("请填写组名并选择工作区", "Enter a name and workspace"));
+    if (!lead || !members.size)
+      throw Error(
+        txt(
+          "请选择一位主 Agent 和至少一位成员",
+          "Choose a lead and at least one member",
+        ),
+      );
+    const data = {
+      name: name.value.trim(),
+      workspace: path.value.trim(),
+      lead,
+      members: [...members],
+      roles: Object.fromEntries(
+        Object.entries(roles).filter(
+          ([a, v]) => (a === lead || members.has(a)) && v.trim(),
+        ),
+      ),
+      writers: [...writers].filter((a) => a === lead || members.has(a)),
+    };
+    if (team) data.id = team.id;
+    const saved = await teamRequest("save", { team: data });
+    d.close();
+    await selectTeam(saved.id);
+  });
+  name.focus();
+}
+function removeTeam(team) {
+  const d = sheet(txt("删除协作组", "Delete team"));
+  d.body.append(
+    el("strong", "", team.name),
+    el(
+      "p",
+      "",
+      txt(
+        "保留任务记录及工作区文件。",
+        "Keep task history and workspace files.",
+      ),
+    ),
+  );
+  d.actions(t("remove"), async () => {
+    await teamRequest("remove", { id: team.id });
+    d.close();
+    teamPage.drafts.delete(team.id);
+    await selectTeam(null);
+  });
+}
+
+function appendThreadLinks(meta, id, label, codex = true) {
+  const thread = action(label, "team-path team-thread", () => copyValue(id));
+  thread.append(el("code", "", id.slice(0, 8)), icon("duplicate"));
+  thread.title = txt("复制会话 ID", "Copy thread ID") + " · " + id;
+  thread.setAttribute("aria-label", label + " · " + thread.title);
+  meta.append(thread);
+  if (!codex) return;
+  const check = action(t("checkCodex"), "team-path check-codex", () =>
+    checkCodexList("codex:" + id),
+  );
+  check.prepend(icon("refresh"));
+  meta.append(check);
+}
+
+function viewMemberHistory(job, call, id, member) {
+  const app = names[teamClient(member)];
+  const x = sheet(txt("成员后续对话", "Member follow-ups"));
+  x.d.classList.add("member-history");
+  const meta = group(instanceBadge(member),
+    el("span", "desk-meta", txt("指派 #", "Assignment #") + call),
+    el("code", "", id.slice(0, 8)));
+  const status = el("div", "member-status");
+  status.setAttribute("aria-live", "polite");
+  const list = el("div", "member-turns");
+  list.tabIndex = 0;
+  list.setAttribute("role", "region");
+  list.setAttribute("aria-label", txt("后续消息", "Follow-up messages"));
+  const newer = button(txt("刷新", "Refresh"), () => load());
+  const earlier = button(txt("更早的对话", "Earlier turns"), () => load(cursor));
+  earlier.hidden = true;
+  const nav = group(status, earlier, newer);
+  nav.classList.add("member-nav");
+  const note = el("p", "team-note", txt(
+    "仅在本机查看。引用会追加到主对话草稿，不会自动发送。",
+    "Viewed locally. Quotes go to the lead draft and stay unsent.",
+  ));
+  x.body.append(meta, nav, list, note);
+  let cursor, task;
+  function composerForRun() {
+    const root = area().querySelector(".team-chat");
+    const box = root?.querySelector(".team-input");
+    if (toolPage !== "teams" || teamPage.run !== job.id ||
+        root?.dataset.version !== job.version || !box || box.readOnly) return null;
+    return box;
+  }
+  function quote(message, number) {
+    const box = composerForRun();
+    if (!box) {
+      x.error.textContent = txt("主对话已更新，请重新打开。", "The lead chat changed. Reopen this view.");
+      return;
+    }
+    const label = instanceName(member) + txt(" · 指派 #", " · Assignment #") + call +
+      txt(" · 后续回复 #", " · Follow-up #") + number;
+    const block = message.split(/\r\n?|\n/).map((line) => "> " + line).join("\n");
+    const next = box.value + (box.value ? "\n\n" : "") + label + "\n" + block;
+    if (new TextEncoder().encode(next).length > 32768) {
+      x.error.textContent = txt(
+        "加入后草稿超过 32 KiB，请手动复制需要的部分。",
+        "The draft would exceed 32 KiB. Select and copy a shorter excerpt.",
+      );
+      return;
+    }
+    box.value = next;
+    box.closest(".team-compose").querySelector("input[type=checkbox]").checked = false;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    x.close();
+    box.focus();
+    box.setSelectionRange(next.length, next.length);
+    box.scrollTop = box.scrollHeight;
+  }
+  function render(turn) {
+    const item = el("article", "member-turn");
+    item.dataset.number = turn.number;
+    if (turn.aborted) item.append(el("small", "desk-meta", txt("此轮已中止", "Turn interrupted")));
+    for (const m of turn.messages) {
+      if (m.type === "user") {
+        item.append(el("p", "team-text team-user", m.text));
+      } else if (m.type === "reply") {
+        item.append(instanceBadge(member), el("p", "team-text team-answer", m.text));
+        if (!turn.aborted && composerForRun()) {
+          const add = action(txt("引用到草稿", "Quote in draft"), "team-path member-quote",
+            () => quote(m.text, turn.number));
+          add.setAttribute("aria-label", add.textContent + " · #" + turn.number);
+          item.append(add);
+        }
+      }
+    }
+    if (!(turn.aborted && teamClient(member) === "claude") &&
+        (turn.omitted || !turn.messages.length)) item.append(el("small", "desk-meta",
+      txt("有内容未显示，请在 " + app + " 中查看。", "Some content is omitted. Check " + app + " for details.")));
+    return item;
+  }
+  async function load(before) {
+    const request = task = Symbol();
+    x.error.textContent = "";
+    list.inert = newer.disabled = earlier.disabled = true;
+    status.textContent = txt("正在读取…", "Reading…");
+    try {
+      const data = await teamRequest("member-history", { id: job.id, call, before });
+      if (!x.d.open || request !== task) return;
+      if (data?.thread_id !== id || data.call !== call || data.member !== member)
+        throw new Error("Member changed");
+      const rows = data.turns.map(render);
+      const height = list.scrollHeight;
+      const top = list.scrollTop;
+      if (!before) list.replaceChildren();
+      list.prepend(...rows);
+      list.hidden = !list.childElementCount;
+      cursor = data.before;
+      earlier.hidden = !cursor;
+      status.textContent = (data.total
+        ? txt(data.total + " 轮后续对话", data.total + (data.total === 1 ? " follow-up" : " follow-ups"))
+        : txt("暂无后续对话", "No follow-ups yet")) +
+        (data.busy ? txt(" · 正在回复", " · In progress") : "");
+      list.scrollTop = before ? top + list.scrollHeight - height : list.scrollHeight;
+    } catch (error) {
+      if (!x.d.open || request !== task) return;
+      list.replaceChildren();
+      list.hidden = earlier.hidden = true;
+      status.textContent = txt("无法读取后续对话", "Follow-ups unavailable");
+      x.error.textContent = String(error).includes("archived")
+        ? txt("本机未找到成员会话，请检查是否已归档。", "The member thread may be archived or unavailable locally.")
+        : txt("无法核对本地记录，请在 " + app + " 中查看。", "Could not verify the local thread. Check " + app + ".");
+    } finally {
+      if (request === task) list.inert = newer.disabled = earlier.disabled = false;
+    }
+  }
+  load();
+}
+
+function resumeClaudeMember(job, call, member) {
+  const { id, write } = job.chat.claude_threads[call];
+  const workspace = job.team.workspace;
+  const x = sheet(txt("在终端继续对话", "Continue in Terminal"));
+  x.body.append(
+    row(instanceName(member) + txt(" · 指派 #", " · Assignment #") + call, workspace),
+    el("p", "", write
+      ? txt("允许读取和编辑文件，编辑会自动获批。", "File reads and edits are enabled. Edits are approved automatically.")
+      : txt("只启用文件读取和搜索。", "Only file reads and searches are enabled.")),
+    el("p", "team-note", txt(
+      "将在 macOS 终端打开原会话，不会自动发消息。请确认项目可信，并在发送前核对终端中的服务配置。",
+      "Opens the original session in macOS Terminal without sending a message. Trust the project and check the provider in Terminal before sending.",
+    )),
+  );
+  x.actions(txt("打开终端", "Open Terminal"), async () => {
+    try {
+      await invoke("resume_claude_member", { run: job.id, call, session: id, workspace, write });
+      x.close();
+    } catch (error) {
+      x.error.textContent = /active|running/.test(String(error))
+        ? txt("会话或工作区正在使用，请稍后重试。", "The session or workspace is busy. Try again later.")
+        : txt("无法打开会话，请检查本地记录、成员权限和终端授权。", "Check local history, member permissions and Terminal access.");
+    }
+  });
+}
+
+function memberThreadLinks(job, call, id, member, canOpen) {
+  const meta = el("div", "team-meta team-member-links");
+  const codex = teamClient(member) === "codex";
+  appendThreadLinks(meta, id, txt("成员会话", "Member thread"), codex);
+  if (canOpen) meta.append(action(
+    txt("查看后续对话", "View follow-ups"), "team-path member-followups",
+    () => viewMemberHistory(job, call, id, member),
+  ));
+  if (canOpen && /Mac/.test(navigator.platform)) {
+    const open = codex
+      ? button(txt("在 Codex 中打开", "Open in Codex"), () =>
+          teamRequest("open-codex", { id: job.id, call }))
+      : button(txt("在终端继续", "Continue in Terminal"), () =>
+          resumeClaudeMember(job, call, member));
+    open.className = "team-path team-open-member";
+    meta.append(open);
+  }
+  return meta;
+}
+
+function teamOverview(team, actions, job) {
+  const root = el("section", "team-overview");
+  const path = action(team.workspace, "team-path", () =>
+    copyValue(team.workspace),
+  );
+  path.prepend(icon("folder"));
+  path.title = t("copyPath");
+  const lineup = el("div", "team-roster");
+  for (const a of [team.lead, ...team.members]) {
+    const item = group(
+      instanceBadge(a),
+      el(
+        "small",
+        "",
+        [
+          a === team.lead ? txt("主 Agent", "Lead") : "",
+          team.roles?.[a],
+          team.writers.includes(a)
+            ? txt("可写", "Write")
+            : txt("只读", "Read only"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    );
+    lineup.append(item);
+  }
+  const meta = el("div", "team-meta");
+  meta.append(path);
+  if (job?.codex?.id && teamClient(team.lead) === "codex") {
+    const id = job.codex.id;
+    const label =
+      {
+        native: txt("Codex 原生会话", "Native Codex thread"),
+        copy: txt("Codex 副本", "Codex copy"),
+        resumed_copy: txt("Codex 副本已接续", "Resumed Codex copy"),
+      }[job.codex_origin] || txt("Codex 会话", "Codex thread");
+    appendThreadLinks(meta, id, label);
+  }
+  root.append(heading(team.name, actions), meta, lineup);
+  return root;
+}
+
+function reviewDestination(review, action) {
+  const approving = action === "approve";
+  const summarizing = action === "summarize";
+  const profiles = review.temporary_profiles;
+  const sameOrigin =
+    !review.unknown_previous && review.previous === review.current;
+  const title = profiles
+    ? txt("仅本次使用已保存的方案", "Use a saved profile once")
+    : review.pinned
+      ? txt("Codex 会话沿用原供应商", "Codex keeps the original provider")
+      : review.unknown_previous
+        ? txt("确认 Codex 续聊地址", "Check the Codex destination")
+        : sameOrigin
+          ? txt("Codex 服务配置已变更", "Codex service settings changed")
+          : txt("Codex API 地址已变更", "Codex destination changed");
+  const x = sheet(title);
+  x.d.classList.add("team-destination");
+  x.d.setAttribute("aria-label", title);
+  const routes = el("dl");
+  const fallback = txt("客户端默认地址", "Client default");
+  if (!profiles && !sameOrigin)
+    routes.append(
+      el("dt", "", txt("上次", "Previous")),
+      el(
+        "dd",
+        "",
+        review.unknown_previous
+          ? txt("旧会话未记录", "Not recorded")
+          : review.previous || fallback,
+      ),
+    );
+  routes.append(
+    el(
+      "dt",
+      "",
+      review.pinned
+        ? txt("主 Agent", "Lead")
+        : sameOrigin
+          ? txt("主机", "Host")
+          : txt("本次", "Current"),
+    ),
+    el("dd", "", review.current || fallback),
+  );
+  if (review.pinned)
+    routes.append(
+      el("dt", "", txt("当前默认", "Default")),
+      el("dd", "", review.default_origin || fallback),
+    );
+  if (review.expired)
+    x.body.append(
+      el(
+        "p",
+        "problem",
+        txt(
+          "上次确认已失效，本次操作尚未执行。请重新核对。",
+          "The previous confirmation expired. Nothing ran. Review the updated details.",
+        ),
+      ),
+    );
+  let token = review.token;
+  if (profiles) {
+    const label = txt("主 Agent 的 API 方案", "Lead API profile");
+    const name = (p) => p.name + " · " + p.model;
+    const choose = el("div", "team-profile");
+    choose.append(el("span", "", label));
+    if (profiles.length === 1) {
+      choose.append(el("strong", "", name(profiles[0])));
+      token = profiles[0].token;
+    } else {
+      const options = [
+        ["", txt("选择方案", "Select a profile")],
+        ...profiles.map((p, i) => [String(i), name(p)]),
+      ];
+      choose.append(
+        picker(
+          options,
+          "",
+          (index) => {
+            token = profiles[index]?.token;
+            x.d.querySelector("button.primary").disabled = !token;
+          },
+          { id: "team-profile-choice", label },
+        ),
+      );
+    }
+    x.body.append(choose);
+  }
+  x.body.append(routes);
+  if (profiles)
+    x.body.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "已按原会话的完整 API 地址匹配。所选方案只用于主 Agent 本次操作，不改全局配置。独立 Codex 成员仍使用默认服务。",
+          "The full API URL matches this thread. Only the lead uses this profile for this action. Global settings and separate Codex members keep the default.",
+        ),
+      ),
+    );
+  else if (review.pinned)
+    x.body.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "主 Agent 继续使用这条会话绑定的供应商。单独启动的 Codex 成员可能将任务发送给当前默认服务。",
+          "The lead keeps this thread’s provider. Separate Codex members may send assignments to the current default service.",
+        ),
+      ),
+    );
+  else if (sameOrigin)
+    x.body.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "主机相同，但供应商或网址的其他部分发生了变化。请核对 Codex 配置。",
+          "The host looks the same, but the provider or another part of the URL changed. Check your Codex settings.",
+        ),
+      ),
+    );
+  x.body.append(
+    el(
+      "p",
+      "caution",
+      summarizing
+        ? txt(
+            "确认后会将已保存的报告和会话历史发送至主 Agent 的服务。不会重新执行成员任务。",
+            "This sends saved reports and conversation history to the lead’s service. Members will not run again.",
+          )
+        : approving
+        ? txt(
+            "确认后会执行指派。成员报告和会话历史可能发送至主 Agent 的服务。",
+            "Approval runs the delegation. Reports and earlier messages may be sent to the lead’s service.",
+          )
+        : txt(
+            "继续对话可能将历史消息、工具调用和结果发送至主 Agent 的服务。取消会保留草稿。",
+            "Continuing may send earlier messages, tool calls and results to the lead’s service. Cancel to keep your draft.",
+          ),
+    ),
+  );
+  return new Promise((resolve) => {
+    let confirmed = false;
+    x.d.addEventListener("close", () => resolve(confirmed), { once: true });
+    x.actions(
+      summarizing
+        ? txt("确认并汇总", "Confirm summary")
+        : approving
+        ? txt("确认并指派", "Approve delegation")
+        : txt("确认并发送", "Confirm and send"),
+      () => {
+        if (!token) return;
+        confirmed = token;
+        x.close();
+      },
+    );
+    x.d.querySelector("button.primary").disabled = !token;
+    x.d.querySelector("button.secondary").focus();
+  });
+}
+
+async function refreshChangedThread(id) {
+  if (toolPage !== "teams" || teamPage.run !== id) return;
+  await refreshPage();
+  if (toolPage === "teams" && teamPage.run === id)
+    feedback(txt(
+      "Codex 对话已更新，操作未执行。请核对最新消息。",
+      "Codex has new activity. Nothing ran. Review the latest messages.",
+    ));
+}
+
+async function launchTeam(action, options, team) {
+  const token = toolRequest;
+  const waiting = el("p", "team-note", txt("正在启动…", "Starting…"));
+  area().append(waiting);
+  // Read progress from the same run record that is available in the CLI.
+  const watch = setTimeout(async () => {
+    try {
+      const data = await teamRequest("list");
+      if (toolRequest !== token) return;
+      const running = data.jobs.find(
+        (j) => j.team === team.id && teamBusy(j.state),
+      );
+      if (running && (!teamPage.run || running.id === teamPage.run))
+        await selectTeam(team.id, running.id);
+    } catch (e) {
+      if (token === toolRequest) feedback(String(e));
+    }
+  }, 450);
+  try {
+    const job = await teamRequest(action, options);
+    if (job.state === "destination_review") {
+      clearTimeout(watch);
+      waiting.remove();
+      if (token !== toolRequest || teamPage.run !== options.id) return;
+      const approved = await reviewDestination(job.destination_review, action);
+      if (approved && token === toolRequest && teamPage.run === options.id)
+        return await launchTeam(
+          action,
+          { ...options, confirm_destination: approved },
+          team,
+        );
+      return;
+    }
+    if (
+      options.task &&
+      teamPage.drafts.get(action === "say" ? options.id : team.id)?.trim() ===
+        options.task
+    )
+      teamPage.drafts.delete(action === "say" ? options.id : team.id);
+    logNotice(
+      team.name + " · " + teamStatus(job.state, job.chat),
+      job.state === "failed" ? "warn" : "ok",
+    );
+    if (
+      toolPage === "teams" &&
+      teamPage.id === team.id &&
+      (token === toolRequest || teamPage.run === job.id)
+    )
+      await selectTeam(team.id, job.id);
+  } catch (err) {
+    if (String(err).includes("Codex conversation changed")) {
+      await refreshChangedThread(options.id);
+    } else if (
+      /active writer|Codex session is busy|active Codex thread/.test(
+        String(err),
+      )
+    ) {
+      feedback(
+        txt(
+          "Codex 正占用这条会话。请先在 Codex 关闭该会话，再重试。当前操作未执行。",
+          "Codex is using this thread. Close it in Codex, then retry. No action was taken.",
+        ),
+      );
+    } else if (
+      /Codex rejected the temporary profile|different model for this temporary profile/.test(
+        String(err),
+      )
+    ) {
+      feedback(
+        txt(
+          "Codex 无法使用该临时方案。请核对模型和客户端版本，或恢复原配置后重试。",
+          "Codex could not use this temporary profile. Check the model and client version or restore your original settings.",
+        ),
+      );
+    } else if (String(err).includes("Codex thread provider unavailable")) {
+      if (token !== toolRequest) return;
+      const x = sheet(
+        txt("原 Codex 供应商不可用", "Original Codex provider unavailable"),
+      );
+      x.d.classList.add("team-provider-missing");
+      x.body.append(
+        el(
+          "p",
+          "",
+          txt(
+            "这条会话绑定的供应商已从 Codex 配置中移除。请恢复原供应商再重试，或新建对话使用当前配置。草稿和待确认的指派会保留。",
+            "This thread’s provider is missing from Codex settings. Restore it and retry, or start a new chat with the current provider. Drafts and pending delegations are preserved.",
+          ),
+        ),
+      );
+      x.actions(txt("查看 API 配置", "View API settings"), async () => {
+        x.close();
+        apiApp = "codex";
+        setTool("api");
+        await refreshPage();
+      });
+    } else if (
+      /Cannot verify the Codex destination|Codex destination (review expired|changed during startup)/.test(
+        String(err),
+      )
+    ) {
+      feedback(
+        txt(
+          "无法确认 Codex 当前地址，操作未执行。请核对配置后重试。",
+          "Couldn't verify the Codex destination. No action was taken. Check the settings and retry.",
+        ),
+      );
+    } else throw err;
+  } finally {
+    clearTimeout(watch);
+    waiting.remove();
+  }
+}
+
+function composer(team, job = null) {
+  const panel = el("div", "team-compose");
+  const box = el("textarea", "desk-editor team-input");
+  const key = job?.id || team.id;
+  const lead = instanceName(team.lead);
+  const pending = job?.state === "review";
+  box.placeholder = pending
+    ? txt(
+        "发送新指令会替换待确认的指派…",
+        "New instructions replace the pending delegation…",
+      )
+    : txt(
+        "告诉 " + lead + " 你的需求，或让它指派成员…",
+        "Message " + lead + " or ask it to delegate…",
+      );
+  box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
+  box.value = teamPage.drafts.get(key) || "";
+  const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
+  auto.title = txt(
+    "每条消息最多指派 4 次，逐个执行",
+    "Up to four sequential delegations per message",
+  );
+  const send = async (action) => {
+    const task = box.value.trim();
+    if (!task || box.readOnly) return;
+    box.readOnly = true;
+    try {
+      await launchTeam(
+        action,
+        {
+          ...(job
+            ? { id: job.id, version: job.version, team }
+            : { id: team.id, team }),
+          task,
+          auto: auto.querySelector("input").checked,
+        },
+        team,
+      );
+    } finally {
+      box.readOnly = false;
+    }
+  };
+  const submit = button(
+    txt("发给 ", "Send to ") + lead,
+    () => send(job ? "say" : "chat"),
+    true,
+  );
+  submit.title = txt("发送", "Send") + " · ⌘ / Ctrl + Enter";
+  const plan = button(txt("生成分工", "Plan task"), () => send("plan"));
+  plan.title = txt(
+    "一次分配给全体成员，再由主 Agent 汇总",
+    "One assignment per member, followed by a lead summary",
+  );
+  const actions = group(...(job ? [] : [plan]), submit);
+  const bar = group(auto, actions);
+  bar.classList.add("team-buttons");
+  box.oninput = () => {
+    teamPage.drafts.set(key, box.value);
+    submit.disabled = plan.disabled = !box.value.trim();
+  };
+  box.onkeydown = (e) => {
+    if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      submit.click();
+    }
+  };
+  submit.disabled = plan.disabled = !box.value.trim();
+  panel.append(box, bar);
+  return panel;
+}
+function composeTeam(team, clients) {
+  const edits = group(
+    button(txt("编辑组", "Edit team"), () => editTeam(clients, team)),
+    button(t("remove"), () => removeTeam(team)),
+  );
+  area().replaceChildren(
+    teamOverview(team, edits),
+    composer(team),
+    el(
+      "p",
+      "team-note",
+      txt(
+        "发送后将调用所选 CLI，任务、文件内容和成员结果可能发送至模型服务商并产生费用。",
+        "The selected CLIs may send tasks, files and reports to their model providers and incur charges.",
+      ),
+    ),
+  );
+}
+function codexControls(job, controls, main) {
+  if (teamClient(job.team.lead) !== "codex") return;
+  if (
+    !job.codex &&
+    job.state !== "done" &&
+    !(job.chat && ["failed", "cancelled"].includes(job.state))
+  )
+    return;
+  const changed =
+    job.codex_error === "Codex session has changed" ||
+    job.codex_error === "Codex session diverged";
+  if (job.codex_error === "Codex session is busy") {
+    main.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "Codex 仍在回复，结束后可点「同步到 Codex」补上本轮。",
+          "Codex is still replying. Sync again after it finishes.",
+        ),
+      ),
+    );
+  } else if (changed) {
+    main.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "已同步的历史有改动，已停止追加。两边记录均保留。",
+          "The Codex thread changed. Sync stopped to keep both histories intact.",
+        ),
+      ),
+    );
+  } else if (job.codex_error) {
+    main.append(
+      el(
+        "p",
+        "problem",
+        txt("Codex 同步失败。", "Codex sync failed. ") + job.codex_error,
+      ),
+    );
+  }
+  if (!changed && (!job.codex || job.codex_error)) {
+    controls.append(
+      button(txt("同步到 Codex", "Sync to Codex"), async () => {
+        await teamRequest("codex", { id: job.id });
+        if (teamPage.run === job.id && toolPage === "teams")
+          await refreshPage();
+        feedback(txt("已同步到 Codex", "Synced to Codex"));
+      }),
+    );
+  }
+  if (job.codex && /Mac/.test(navigator.platform)) {
+    controls.append(
+      button(txt("在 Codex 中打开", "Open in Codex"), () =>
+        teamRequest("open-codex", { id: job.id }),
+      ),
+    );
+  }
+}
+function memberRecovery(job, team) {
+  const bar = el("div", "team-reassign");
+  const members = team.members.map((id) => [
+    id,
+    instanceName(id) +
+      " · " +
+      (team.writers.includes(id)
+        ? txt("可写", "Write")
+        : txt("只读", "Read only")),
+  ]);
+  const member = picker(members, job.current, null, {
+    label: txt("重新指派给", "Reassign to"),
+  });
+  const prepare = button(txt("重新指派", "Reassign"), async () => {
+    member.disabled = true;
+    try {
+      await teamRequest("reassign", {
+        id: job.id,
+        version: job.version,
+        to: member.value,
+      });
+      if (toolPage === "teams" && teamPage.run === job.id) await refreshPage();
+    } catch (err) {
+      if (!String(err).includes("Codex conversation changed")) throw err;
+      await refreshChangedThread(job.id);
+    } finally {
+      member.disabled = false;
+    }
+  });
+  bar.append(member, prepare);
+  return bar;
+}
+
+// The latest native user message can change the scope of an older assignment.
+// Only show messages since the lead's last Turnraft turn. Never route them.
+function recentCodexActivity(job) {
+  const count = job.desktop.recent_turns;
+  const label = zh
+    ? "Codex 中新增 " + count + " 轮对话"
+    : count + (count === 1 ? " new turn in Codex" : " new turns in Codex");
+  const section = el("section", "team-recent-codex");
+  const latest = job.desktop.messages.slice(job.desktop.recent_from)
+    .findLast((m) => m.type === "user");
+  section.append(el("strong", "", label));
+  if (latest) {
+    section.append(
+      el("small", "", txt("最近一条用户消息", "Latest user message")),
+      el("p", "team-text", latest.text),
+    );
+  } else {
+    section.append(el("p", "team-text", txt(
+      "请先在 Codex 中核对最新记录。",
+      "Check the latest activity in Codex before continuing.",
+    )));
+  }
+  return section;
+}
+
+function approveTeamCall(job, event, permission) {
+  const approve = () => launchTeam("approve", {
+    id: job.id, version: job.version,
+  }, job.team);
+  if (!job.desktop?.recent_turns) return approve();
+  const x = sheet(txt("核对指派", "Review delegation"));
+  x.d.classList.add("team-delegation-review");
+  const assignment = el("section", "team-original-task");
+  assignment.append(
+    group(instanceBadge(event.to), el("small", "", permission)),
+    el("p", "team-text", event.task),
+  );
+  x.body.append(
+    recentCodexActivity(job),
+    assignment,
+    el("p", "team-note", txt(
+      "成员将执行上方原任务。要修改任务，请取消并给主 Agent 发送新指令。",
+      "The member will run the original task above. To change it, cancel and message the lead.",
+    )),
+  );
+  x.actions(txt("确认指派", "Approve delegation"), async () => {
+    x.close();
+    if (toolPage === "teams" && teamPage.run === job.id) await approve();
+  });
+  x.d.querySelector("button.secondary").focus();
+}
+
+function savedReports(job) {
+  if (!job.chat)
+    return job.assignments.map((a, i) => ({ ...a, text: job.results[i] }));
+  const reports = [];
+  const events = job.chat.events;
+  for (let i = events.length - 1; i > 0 && events[i].type !== "user"; i--) {
+    const event = events[i];
+    if (event.type === "report")
+      reports.unshift({ agent: event.from, task: events[i - 1].task, text: event.text });
+  }
+  return reports;
+}
+
+function summaryRecovery(job, team) {
+  if (
+    !job.summary_reports || job.desktop?.busy || job.desktop_error ||
+    !team || JSON.stringify(team) !== JSON.stringify(job.team)
+  ) return null;
+  const reports = savedReports(job);
+  if (reports.length !== job.summary_reports) return null;
+  const bar = el("div", "team-summary-recovery");
+  const count = reports.length;
+  const status = zh
+    ? "已保存 " + count + " 份成员报告"
+    : count + (count === 1 ? " member report saved" : " member reports saved");
+  const label = txt("仅重新汇总", "Retry summary only");
+  const retry = button(label, () => {
+    const x = sheet(label);
+    x.d.classList.add("team-summary-review");
+    x.d.setAttribute("aria-label", label);
+    const lead = instanceName(job.team.lead);
+    if (job.desktop?.recent_turns) x.body.append(recentCodexActivity(job));
+    x.body.append(el("p", "", zh
+      ? "仅以只读权限调用 " + lead + "。成员任务不会重跑。"
+      : "Only " + lead + " will run, with read-only permissions. Members will not run again."));
+    const request = job.chat
+      ? job.chat.events.findLast((e) => e.type === "user")?.text
+      : job.task;
+    const original = el("div", "team-summary-request");
+    original.append(el("strong", "", txt("本轮请求", "Request")), el("p", "", request));
+    x.body.append(original);
+    for (const {agent, task, text} of reports) {
+      const detail = el("details");
+      const summary = el("summary");
+      summary.append(instanceBadge(agent), el("span", "", task));
+      detail.append(summary, el("p", "team-text", text));
+      x.body.append(detail);
+    }
+    const warning = job.chat && teamClient(job.team.lead) === "codex"
+      ? txt(
+          "请求和报告会交给主 Agent，可能产生费用。原生 Codex 会沿用原会话历史。",
+          "The lead will receive your request and the reports. Model charges may apply. Native Codex keeps the original thread history.",
+        )
+      : txt(
+          "请求和报告会交给主 Agent，可能产生费用。",
+          "The lead will receive your request and the reports. Model charges may apply.",
+        );
+    x.body.append(el("p", "caution", warning));
+    x.actions(txt("确认汇总", "Summarize"), async () => {
+      x.close();
+      if (toolPage !== "teams" || teamPage.run !== job.id) return;
+      try {
+        await launchTeam("summarize", {id:job.id, version:job.version}, team);
+      } catch (err) {
+        feedback(String(err));
+      }
+    });
+    x.d.querySelector("button.secondary").focus();
+  });
+  bar.append(el("span", "", status), retry);
+  return bar;
+}
+
+function teamFailure(job) {
+  const modelIssue =
+    /issue with the selected model|model[_ ]not[_ ]found|model .* does not exist/i.test(
+      job.error,
+    );
+  const note = el("div", "team-failure");
+  note.setAttribute("role", "alert");
+  if (modelIssue) {
+    note.append(
+      el(
+        "p",
+        "problem",
+        instanceName(job.current) +
+          " · " +
+          txt(
+            "当前模型不可用，请检查模型名称和访问权限。",
+            "Model unavailable. Check the model name and access.",
+          ),
+      ),
+    );
+    const detail = el("details");
+    detail.append(
+      el("summary", "", txt("查看原始错误", "Show original error")),
+      el("p", "team-text", job.error),
+    );
+    note.append(detail);
+  } else {
+    note.append(
+      el("p", "problem", instanceName(job.current) + " · " + job.error),
+    );
+  }
+  return note;
+}
+
+// Native messages are positioned between Turnraft events. A report belongs
+// inside its assignment, even when that pair straddles the page boundary.
+function renderTeamHistory(host, main, job, previous, follow, renderEntry) {
+  const events = job.chat.events;
+  const desktop = new Map();
+  for (const msg of job.desktop?.messages || []) {
+    if (msg.type !== "user" && msg.type !== "reply") continue;
+    const pos = Math.min(msg.after, events.length);
+    if (!desktop.has(pos)) desktop.set(pos, []);
+    desktop.get(pos).push(msg);
+  }
+  const entries = [];
+  for (let i = 0; i <= events.length; i++) {
+    for (const msg of desktop.get(i) || [])
+      entries.push({ event: msg, index: i, external: true });
+    const event = events[i];
+    if (
+      !event ||
+      event.type === "report" ||
+      (event.type === "stopped" &&
+        event.reason === "failed" &&
+        events[i - 1]?.type === "delegate")
+    )
+      continue;
+    entries.push({ event, index: i });
+  }
+  const size = 80;
+  const earlier = el(
+    "button",
+    "more-messages previous",
+    txt("加载更早消息", "Earlier messages"),
+  );
+  earlier.append(icon("chevron"));
+  // Preserve the reader's position on a native update. Follow the latest
+  // window only while already at the bottom and no older pages were requested.
+  const preserve = previous && (!follow || previous.dataset.paged);
+  let start = preserve
+    ? Math.min(Number(previous.dataset.start), entries.length)
+    : Math.max(0, entries.length - size);
+  if (previous?.dataset.paged) main.dataset.paged = "1";
+  main.dataset.start = start;
+  const page = (from, to) => {
+    const batch = document.createDocumentFragment();
+    for (let i = from; i < to; i++) {
+      if (entries[i].external && (i === from || !entries[i - 1].external))
+        batch.append(el("div", "team-external-label", txt("来自 Codex", "From Codex")));
+      renderEntry(batch, entries[i]);
+    }
+    return batch;
+  };
+  if (start) main.append(earlier);
+  main.append(page(start, entries.length));
+  earlier.onclick = () => {
+    const height = host.scrollHeight;
+    const top = host.scrollTop;
+    const from = Math.max(0, start - size);
+    earlier.after(page(from, start));
+    start = from;
+    main.dataset.start = start;
+    main.dataset.paged = "1";
+    if (!start) earlier.remove();
+    host.scrollTop = top + (host.scrollHeight - height);
+  };
+}
+
+function renderConversation(job, team) {
+  const live = teamBusy(job.state);
+  const controls = group();
+  if (live || job.state === "review")
+    controls.append(
+      button(txt("取消任务", "Cancel task"), async () => {
+        await teamRequest("cancel", { id: job.id });
+        await refreshPage();
+      }),
+    );
+  if (team && !live)
+    controls.append(
+      button(txt("新对话", "New chat"), () => selectTeam(team.id)),
+    );
+  const main = el("section", "team-run team-chat");
+  main.dataset.version = job.version;
+  const events = job.chat.events;
+  const sameTeam = team && JSON.stringify(team) === JSON.stringify(job.team);
+  const canContinue =
+    team &&
+    team.id === job.team.id &&
+    team.workspace === job.team.workspace &&
+    team.lead === job.team.lead;
+  const host = area();
+  const previous = host.querySelector(".team-chat");
+  const follow =
+    !previous || host.scrollHeight - host.clientHeight - host.scrollTop < 70;
+  const expanded = new Map(
+    Array.from(previous?.querySelectorAll(".team-call") ?? [], (node) => [
+      node.dataset.call,
+      node.open,
+    ]),
+  );
+  function renderEntry(batch, { event: e, index: i, external }) {
+    if (e.type === "user") {
+      const line = el("p", "team-text team-user", e.text);
+      if (external) line.title = txt("来自 Codex", "From Codex");
+      batch.append(line);
+    }
+    if (e.type === "reply")
+      batch.append(
+        instanceBadge(job.team.lead),
+        el("p", "team-text team-answer", e.text),
+      );
+    if (e.type === "stopped")
+      batch.append(
+        el(
+          "small",
+          "team-note",
+          e.reason === "failed"
+            ? events[i - 1]?.type === "report"
+              ? txt("主 Agent 汇总失败", "Lead summary failed")
+              : teamStatus("failed")
+            : txt("已停止本轮", "Turn stopped"),
+        ),
+      );
+    if (e.type !== "delegate") return;
+    const next = events[i + 1];
+    const report =
+      next?.type === "report" && next.call === e.call ? next.text : null;
+    const pending = !next && job.state === "review";
+    const detail = el("details", "team-call");
+    const summary = el("summary");
+    const failed = next?.type === "stopped" && next.reason === "failed";
+    const client = teamClient(e.to);
+    const threadId = client === "claude" ? job.chat.claude_threads?.[e.call]?.id
+      : client === "codex" ? job.chat.codex_threads?.[e.call] : null;
+    const stoppedWithSession = client === "claude" && threadId && next?.type === "stopped";
+    const label = failed
+      ? teamStatus("failed")
+      : report
+        ? txt("已返回", "Reported")
+        : pending
+          ? teamStatus("review", true)
+          : !next && live
+            ? teamStatus("working")
+            : txt("已停止", "Stopped");
+    summary.append(
+      instanceBadge(job.team.lead),
+      el("span", "", "→"),
+      instanceBadge(e.to),
+      el("small", "", label),
+    );
+    detail.dataset.call = e.call;
+    detail.open =
+      expanded.get(String(e.call)) ??
+      (!next || job.reassignable_call === e.call ||
+        (stoppedWithSession && i + 2 === events.length));
+    if (e.retry_of)
+      summary.append(
+        el("small", "", txt("重新指派", "Reassigned") + " · #" + e.retry_of),
+      );
+    detail.append(summary, el("p", "team-text", e.task));
+    if (report) detail.append(el("p", "team-text team-report", report));
+    if (stoppedWithSession) {
+      detail.append(el("p", "team-resume-note", txt(
+        "原会话已保留。继续前请检查文件改动，避免重复执行。",
+        "The original session is available. Check file changes before continuing to avoid repeating work.",
+      )));
+    }
+    if (threadId) {
+      detail.append(memberThreadLinks(job, e.call, threadId, e.to, !!next || !live));
+    }
+    if (pending && e.retry_of) {
+      detail.append(
+        el(
+          "p",
+          "team-note",
+          txt(
+            "上次执行可能已改动文件。确认前请检查工作区，避免重复操作。",
+            "The earlier attempt may have changed files. Check the workspace before approving.",
+          ),
+        ),
+      );
+    }
+    if (pending && sameTeam && !job.desktop?.busy && !job.desktop_error) {
+      const permission = job.team.writers.includes(e.to)
+        ? txt("可写", "Write")
+        : txt("只读", "Read only");
+      detail.append(
+        group(
+          button(
+            job.desktop?.recent_turns
+              ? txt("核对指派", "Review delegation")
+              : txt("确认指派", "Approve delegation"),
+            () => approveTeamCall(job, e, permission),
+            true,
+          ),
+          el("small", "", instanceName(e.to) + " · " + permission),
+        ),
+      );
+    }
+    batch.append(detail);
+  }
+  renderTeamHistory(host, main, job, previous, follow, renderEntry);
+  if (!live && job.desktop_error)
+    main.append(el("p", "problem", job.desktop_error));
+  if (!live && job.desktop?.busy)
+    main.append(
+      el("p", "team-note", txt("Codex 正在回复…", "Codex is replying…")),
+    );
+  if (live && job.state !== "working")
+    main.append(
+      el(
+        "p",
+        "team-note",
+        instanceName(job.current) + txt(" 正在思考…", " is thinking…"),
+      ),
+    );
+  if (job.error) main.append(teamFailure(job));
+  const recovery = summaryRecovery(job, team);
+  if (recovery) main.append(recovery);
+  if (
+    sameTeam &&
+    job.reassignable_call &&
+    !job.desktop?.busy &&
+    !job.desktop_error
+  )
+    main.append(memberRecovery(job, team));
+  codexControls(job, controls, main);
+  if (!canContinue)
+    main.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "协作组已删除，或主 Agent、工作区已变更。请新建对话。",
+          "Team changed or removed. Start a new chat.",
+        ),
+      ),
+    );
+  else if (!live) {
+    if (!sameTeam)
+      main.append(
+        el(
+          "p",
+          "team-note",
+          txt(
+            "成员或权限已更新。下一条消息将使用上方配置。",
+            "Team settings changed. Your next message will use the configuration above.",
+          ),
+        ),
+      );
+    const input = composer(team, job);
+    if (job.desktop?.busy || job.desktop_error) {
+      input.querySelector(".team-input").readOnly = true;
+      input.querySelector("button.primary").disabled = true;
+    }
+    main.append(input);
+  }
+  const top = host.scrollTop;
+  const oldBox = host.querySelector(".team-input");
+  const focused = oldBox && document.activeElement === oldBox;
+  const selection = focused && [oldBox.selectionStart, oldBox.selectionEnd];
+  const keepAuto =
+    previous?.dataset.version === job.version &&
+    oldBox && host.querySelector(".team-compose input[type=checkbox]")?.checked;
+  host.replaceChildren(
+    teamOverview(canContinue && !live ? team : job.team, controls, job),
+    main,
+  );
+  const newBox = main.querySelector(".team-input");
+  if (oldBox && newBox && focused) {
+    newBox.focus({ preventScroll: true });
+    newBox.setSelectionRange(...selection);
+  }
+  if (keepAuto && newBox && oldBox.value === newBox.value && newBox.value)
+    main.querySelector(".team-compose input[type=checkbox]").checked = true;
+  host.scrollTop = follow ? host.scrollHeight : top;
+}
+function renderTeamJob(job, team) {
+  if (job.chat) return renderConversation(job, team);
+  const controls = group(),
+    live = teamBusy(job.state);
+  if (live || job.state === "review") {
+    controls.append(
+      button(txt("取消任务", "Cancel task"), async () => {
+        await teamRequest("cancel", { id: job.id });
+        await refreshPage();
+      }),
+    );
+  }
+  if (job.state === "review" && team) {
+    controls.append(
+      button(
+        txt("确认并执行", "Approve & run"),
+        () =>
+          launchTeam("approve", { id: job.id, version: job.version }, job.team),
+        true,
+      ),
+    );
+  } else if (!live && team) {
+    controls.append(
+      button(txt("新任务", "New task"), () => selectTeam(team.id), true),
+    );
+  }
+  const main = el("div", "team-run");
+  const meta = group(
+    el("strong", "", teamStatus(job.state, job.chat)),
+    el(
+      "time",
+      "",
+      new Date(job.created).toLocaleString(zh ? "zh-CN" : "en-US"),
+    ),
+  );
+  main.append(meta, el("p", "team-text", job.task));
+  if (job.error)
+    main.append(
+      el("p", "problem", instanceName(job.current) + " · " + job.error),
+    );
+  const step = (agent, label, text, report, active) => {
+    const block = el("section", "team-step");
+    if (active) block.classList.add("is-current");
+    block.append(group(instanceBadge(agent), el("small", "", label)));
+    if (text) block.append(el("p", "team-text", text));
+    if (report) {
+      const more = el("details");
+      more.open = job.state !== "done";
+      more.append(
+        el("summary", "", txt("查看结果", "View report")),
+        el("p", "team-text", report),
+      );
+      block.append(more);
+    }
+    main.append(block);
+  };
+  if (!job.assignments.length)
+    step(job.team.lead, txt("主 Agent", "Lead"), "", null, live);
+  for (const [i, a] of job.assignments.entries()) {
+    const active = live && job.current === a.agent;
+    const label = job.results[i]
+      ? txt("已完成", "Complete")
+      : active
+        ? txt("执行中", "Running")
+        : txt("分工", "Assignment");
+    step(a.agent, i + 1 + " · " + label, a.task, job.results[i], active);
+  }
+  if (job.summary || job.state === "summarizing")
+    step(
+      job.team.lead,
+      txt("主 Agent 汇总", "Lead response"),
+      job.summary,
+      null,
+      live,
+    );
+  if (job.state === "review")
+    main.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "确认后按以上顺序执行，并将成员结果交给主 Agent 汇总。",
+          "Approval runs the assignments in order, then passes the reports back to the lead.",
+        ),
+      ),
+    );
+  const recovery = summaryRecovery(job, team);
+  if (recovery) main.append(recovery);
+  else if (
+    job.state === "interrupted" ||
+    job.state === "cancelled" ||
+    job.state === "failed"
+  )
+    main.append(
+      el(
+        "p",
+        "team-note",
+        txt(
+          "已写入的文件会保留。重试前请检查工作区。",
+          "Changes remain in the workspace. Check it before retrying.",
+        ),
+      ),
+    );
+  codexControls(job, controls, main);
+  const previous = area().scrollTop;
+  area().replaceChildren(teamOverview(job.team, controls, job), main);
+  area().scrollTop = previous;
+}
+async function showTeams(token) {
+  const data = await teamRequest("list");
+  if (token !== toolRequest) return;
+  const { teams, jobs, clients } = data;
+  const create = () => editTeam(clients);
+  const add = button(t("newTeam"), create);
+  add.prepend(icon("add"));
+  add.classList.add("team-new");
+  side().replaceChildren(add);
+  if (!teamPage.run && !teams.some((t) => t.id === teamPage.id))
+    teamPage.id = teams[0]?.id || null;
+  const team = teams.find((t) => t.id === teamPage.id);
+  for (const g of teams) {
+    const b = choice("", team?.id === g.id && !teamPage.run, () =>
+      selectTeam(g.id),
+    );
+    b.classList.add("team-side");
+    b.append(icon(teamClient(g.lead)), el("span", "", g.name));
+    b.title = g.workspace;
+    side().append(b);
+  }
+  if (jobs.length)
+    side().append(el("h3", "team-history", txt("协作记录", "History")));
+  for (const job of jobs) {
+    const b = choice("", job.id === teamPage.run, () =>
+      selectTeam(job.team, job.id),
+    );
+    b.classList.add("team-task");
+    b.append(
+      el("span", "", job.task),
+      el("small", "", job.name + " · " + teamStatus(job.state, job.chat)),
+    );
+    b.title = job.task;
+    side().append(b);
+  }
+  if (!teamPage.run) {
+    if (team) return composeTeam(team, clients);
+    const empty = el("div", "team-empty");
+    const logos = group(
+      ...clients.filter((c) => c.path).map((c) => icon(c.agent)),
+    );
+    empty.append(
+      logos,
+      el(
+        "h2",
+        "",
+        txt("选择一个主 Agent 和协作成员", "Choose a lead and teammates"),
+      ),
+      button(t("newTeam"), create, true),
+    );
+    area().replaceChildren(empty);
+    return;
+  }
+  const poll = async (last = "", stamp = null) => {
+    if (token !== toolRequest) return;
+    try {
+      const job = await teamRequest("show", {
+        id: teamPage.run,
+        version: last,
+        desktop_stamp: stamp,
+      });
+      if (!job) {
+        if (token === toolRequest)
+          setTimeout(() => poll(last, stamp), stamp ? 2000 : 900);
+        return;
+      }
+      if (token !== toolRequest) return;
+      if (last !== job.version || !teamBusy(job.state)) {
+        renderTeamJob(job, team);
+        const state = side().querySelector(
+          ".team-task[aria-pressed=true] small",
+        );
+        if (state)
+          state.textContent =
+            job.team.name + " · " + teamStatus(job.state, job.chat);
+      }
+      if (teamBusy(job.state)) setTimeout(() => poll(job.version), 900);
+      else if (job.chat && job.codex && job.desktop_stamp)
+        setTimeout(() => poll(job.version, job.desktop_stamp), 2000);
+    } catch (e) {
+      if (token === toolRequest)
+        area().replaceChildren(el("p", "problem", String(e)));
+    }
+  };
+  await poll();
+}

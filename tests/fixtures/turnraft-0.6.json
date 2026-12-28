@@ -1,0 +1,156 @@
+{
+  "profiles": {
+    "codex": {
+      "state": {
+        "profiles": [
+          {
+            "profile": {
+              "id": "57bd5317-f038-4a15-9248-a277fcb1df43",
+              "name": "Upgrade demo",
+              "endpoint": "https://provider.example/v1",
+              "model": "model-demo",
+              "protocol": "openai-responses",
+              "notes": "",
+              "effort": "",
+              "aliases": {},
+              "models": []
+            },
+            "secret": "turnraft-synthetic-only"
+          }
+        ],
+        "backup": {
+          "path": ".codex/config.toml",
+          "original": "# before switch\nmodel='original'\n[tools]\nkeep=true\n",
+          "active": "57bd5317-f038-4a15-9248-a277fcb1df43",
+          "hash": "99b576106908aae17014ab556998fc4b57ca0ff2e8dd1e68c970bbf45f09cdf9"
+        },
+        "pending": null
+      },
+      "native": "# before switch\nmodel= \"model-demo\"\nmodel_provider = \"turnraft\"\n[tools]\nkeep=true\n\n[model_providers]\n\n[model_providers.turnraft]\nname = \"Upgrade demo\"\nbase_url = \"https://provider.example/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"turnraft-synthetic-only\"\n"
+    },
+    "claude": {
+      "state": {
+        "profiles": [
+          {
+            "profile": {
+              "id": "d11f7cc4-8519-4e74-ac17-e5351be25bcf",
+              "name": "Upgrade demo",
+              "endpoint": "https://provider.example/v1",
+              "model": "model-demo",
+              "protocol": "anthropic",
+              "notes": "",
+              "effort": "",
+              "aliases": {},
+              "models": []
+            },
+            "secret": "turnraft-synthetic-only"
+          }
+        ],
+        "backup": {
+          "path": ".claude/settings.json",
+          "original": "{ \"keep\":true, \"theme\":\"light\" }\n",
+          "active": "d11f7cc4-8519-4e74-ac17-e5351be25bcf",
+          "hash": "b3484d0054f5fefb1aed40182dafa8023e63ded51e86287de84750c2d39a99e6"
+        },
+        "pending": null
+      },
+      "native": "{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"turnraft-synthetic-only\",\n    \"ANTHROPIC_BASE_URL\": \"https://provider.example/v1\",\n    \"ANTHROPIC_MODEL\": \"model-demo\"\n  },\n  \"keep\": true,\n  \"model\": \"model-demo\",\n  \"theme\": \"light\"\n}\n"
+    },
+    "qoder-cli": {
+      "state": {
+        "profiles": [
+          {
+            "profile": {
+              "id": "5d6a1994-5648-4a4e-b1a9-63ab94ed50cf",
+              "name": "Upgrade demo",
+              "endpoint": "https://provider.example/v1",
+              "model": "model-demo",
+              "protocol": "openai-responses",
+              "notes": "",
+              "effort": "",
+              "aliases": {},
+              "models": []
+            },
+            "secret": "turnraft-synthetic-only"
+          }
+        ],
+        "backup": {
+          "path": ".qoder/settings.json",
+          "original": "{ \"keep\":true, \"theme\":\"light\" }\n",
+          "active": "5d6a1994-5648-4a4e-b1a9-63ab94ed50cf",
+          "hash": "cbebfd8f9052c30bbf98e505a48ba7c8c6ae771974fdf547db887da10db83f9b"
+        },
+        "pending": null
+      },
+      "native": "{\n  \"keep\": true,\n  \"model\": {\n    \"name\": \"turnraft/model-demo\"\n  },\n  \"providers\": {\n    \"turnraft\": {\n      \"apiKey\": \"turnraft-synthetic-only\",\n      \"baseUrl\": \"https://provider.example/v1\",\n      \"displayName\": \"Upgrade demo\",\n      \"models\": [\n        {\n          \"model\": \"model-demo\"\n        }\n      ],\n      \"protocol\": \"openai-responses\"\n    }\n  },\n  \"theme\": \"light\"\n}\n"
+    },
+    "opencode": {
+      "state": {
+        "profiles": [
+          {
+            "profile": {
+              "id": "47eab854-6747-4ee0-af5d-4261d60d15fa",
+              "name": "Upgrade demo",
+              "endpoint": "https://provider.example/v1",
+              "model": "model-demo",
+              "protocol": "openai",
+              "notes": "",
+              "effort": "",
+              "aliases": {},
+              "models": []
+            },
+            "secret": "turnraft-synthetic-only"
+          }
+        ],
+        "backup": {
+          "path": ".config/opencode/opencode.json",
+          "original": "{ \"keep\":true, \"theme\":\"light\" }\n",
+          "active": "47eab854-6747-4ee0-af5d-4261d60d15fa",
+          "hash": "72e6cb0464986a543d18b6ea15d7b1f13fed4405b863bd6d950ea2fa0d5c727d"
+        },
+        "pending": null
+      },
+      "native": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"keep\": true,\n  \"model\": \"turnraft/model-demo\",\n  \"provider\": {\n    \"turnraft\": {\n      \"models\": {\n        \"model-demo\": {\n          \"name\": \"model-demo\"\n        }\n      },\n      \"name\": \"Upgrade demo\",\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"apiKey\": \"turnraft-synthetic-only\",\n        \"baseURL\": \"https://provider.example/v1\"\n      }\n    }\n  },\n  \"theme\": \"light\"\n}\n"
+    }
+  },
+  "conversation": [
+    {
+      "cwd": "{PROJECT}",
+      "isSidechain": false,
+      "message": {
+        "content": "Check the total",
+        "role": "user"
+      },
+      "parentUuid": null,
+      "sessionId": "2e32604f-8eaa-4172-8c1e-62a7d7c8e30f",
+      "timestamp": "2026-12-28T04:39:05.578Z",
+      "type": "user",
+      "userType": "external",
+      "uuid": "03a05a8e-0b47-45df-b803-fedc6b9607cc"
+    },
+    {
+      "cwd": "{PROJECT}",
+      "isSidechain": false,
+      "message": {
+        "content": [
+          {
+            "text": "The total is 42",
+            "type": "text"
+          }
+        ],
+        "id": "msg_8922ba1b0345476396fafb736d9ef6bf",
+        "model": "<synthetic>",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message"
+      },
+      "parentUuid": "03a05a8e-0b47-45df-b803-fedc6b9607cc",
+      "sessionId": "2e32604f-8eaa-4172-8c1e-62a7d7c8e30f",
+      "timestamp": "2026-12-28T04:39:05.579Z",
+      "type": "assistant",
+      "userType": "external",
+      "uuid": "8922ba1b-0345-4763-96fa-fb736d9ef6bf"
+    }
+  ]
+}

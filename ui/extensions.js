@@ -1,0 +1,793 @@
+"use strict";
+let skillScope = null,
+  extensionScope = null,
+  extensionApp = "codex",
+  extensionKind = "api",
+  ruleFile = null;
+function scopeMenu(value, change) {
+  const options = [
+    ["", txt("用户目录", "User scope")],
+    ...[...new Set(state.catalog.map((r) => r.project).filter(Boolean))]
+      .sort()
+      .map((p) => [p, p]),
+  ];
+  const x = picker(options, value || "", (v) => {
+    ruleFile = null;
+    change(v || null);
+  });
+  x.setAttribute("aria-label", t("project"));
+  x.classList.add("scope-menu");
+  return x;
+}
+function skillExtras(tools, catalog) {
+  tools.append(
+    button(t("heatmap"), () => openActivity("skill")),
+    button(txt("安装技能", "Install"), () => installDialog(catalog), true),
+  );
+}
+function installDialog(catalog, skill, update) {
+  const x = sheet(
+    update
+      ? t("upstream")
+      : skill
+        ? t("syncSkill")
+        : txt("安装技能", "Install skill"),
+  );
+  const location = input(
+      txt(
+        "本机目录或公开的 HTTPS Git 地址",
+        "Local folder or public HTTPS Git URL",
+      ),
+    ),
+    subdir = input(txt("仓库内子目录，可选", "Optional subdirectory"));
+  if (update) {
+    const origin = JSON.parse(
+      localStorage.getItem("skill-source:" + update.path),
+    );
+    location.value = origin.location;
+    subdir.value = origin.subdir;
+  }
+  const pick = button(txt("选目录", "Browse"), async () => {
+    const path = await invoke("pick_skill");
+    if (path) location.value = path;
+  });
+  const targets = new Set(),
+    options = group();
+  options.classList.add("desk-options");
+  for (const root of catalog.roots.filter(
+    (r) => !r.builtin && r.app !== skill?.key.app,
+  )) {
+    if (update?.key.app === root.app) targets.add(root.app);
+    options.append(
+      tick(skillName(root.app), targets.has(root.app), (v) =>
+        v ? targets.add(root.app) : targets.delete(root.app),
+      ),
+    );
+  }
+  if (skill) x.body.append(row(skill.name, skill.path));
+  else x.body.append(group(location, pick), subdir);
+  x.body.append(
+    options,
+    el(
+      "p",
+      "desk-meta",
+      txt(
+        "只安装信任的脚本。更新会替换整个目录，并保留原目录备份。",
+        "Trust the scripts before installing. Updates keep a backup and replace the folder.",
+      ),
+    ),
+  );
+  x.actions(txt("检查版本与差异", "Compare versions"), async () => {
+    if (!targets.size) throw txt("请选择目标", "Choose a destination");
+    const plans = [],
+      results = el("div");
+    for (const to of targets) {
+      const req = {
+        op: "install",
+        project: skillScope,
+        key: skill?.key,
+        location: location.value.trim(),
+        subdir: subdir.value.trim(),
+        to,
+      };
+      try {
+        const p = await desk(req);
+        const title = p.same
+          ? txt("相同", "Identical")
+          : p.update
+            ? txt("将替换", "Replace")
+            : txt("新安装", "New install");
+        const desc = [
+          p.path,
+          p.target_hash?.slice(0, 10),
+          "→",
+          p.source_hash.slice(0, 10),
+        ]
+          .filter(Boolean)
+          .join(" ");
+        results.append(
+          row(skillName(to) + " · " + title, desc),
+          fileList(p.files),
+        );
+        if (p.changes?.length)
+          results.append(el("pre", "desk-code", p.changes.join("\n")));
+        if (!p.same) plans.push({ ...req, version: p.version });
+      } catch (e) {
+        results.append(row(skillName(to), String(e)));
+      }
+    }
+    x.body.replaceChildren(results);
+    x.actions(
+      plans.length ? txt("确认写入", "Confirm") + " · " + plans.length : null,
+      async () => {
+        const lines = [];
+        await oneReport(t("skills"), async () => {
+          for (const req of plans) {
+            try {
+              const p = await desk(req);
+              if (req.location)
+                localStorage.setItem(
+                  "skill-source:" + p.path,
+                  JSON.stringify({
+                    location: req.location,
+                    subdir: req.subdir,
+                  }),
+                );
+              else localStorage.removeItem("skill-source:" + p.path);
+              lines.push(
+                row(
+                  skillName(req.to) + " ✓",
+                  p.backup ? txt("备份 ", "Backup ") + p.backup : p.path,
+                ),
+              );
+            } catch (e) {
+              lines.push(row(skillName(req.to), String(e)));
+            }
+          }
+        });
+        x.body.replaceChildren(...lines);
+        x.actions();
+        await refreshPage();
+      },
+    );
+  });
+}
+function fileList(files) {
+  const f = el("details", "skill-files");
+  f.append(
+    el("summary", "", t("skillFiles") + " · " + files.length),
+    el("pre", "", files.join("\n")),
+  );
+  return f;
+}
+const filesFor = (kind, scope) =>
+  kind === "notes"
+    ? Object.keys(names)
+    : kind === "api"
+      ? Object.keys(protocols)
+      : kind === "mcp" || scope
+        ? ["codex", "claude", "cursor"]
+        : ["codex", "claude", "opencode"];
+const kindTitle = (k) =>
+  k === "notes" ? txt("项目记忆", "Project notes") : t(k);
+function formatRule(text, from, to) {
+  if (from === "cursor")
+    text = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  return to === "cursor"
+    ? "---\ndescription: Turnraft\nalwaysApply: false\n---\n" + text
+    : text;
+}
+function changeDetails(plan) {
+  const block = el("div");
+  block.append(
+    row(plan.path, (plan.before || 0) + " B → " + (plan.after || 0) + " B"),
+  );
+  const impact = historyImpact(plan.codex_history);
+  if (impact) block.append(impact);
+  if (plan.details?.server) {
+    block.append(
+      el("pre", "desk-code", JSON.stringify(plan.details.server, null, 2)),
+    );
+    if (plan.details.omitted_env.length)
+      block.append(
+        row(
+          txt("未复制的环境变量", "Omitted variables"),
+          plan.details.omitted_env.join(", "),
+        ),
+      );
+  }
+  if (plan.diff) block.append(el("pre", "desk-code", plan.diff));
+  if (plan.removes)
+    block.append(
+      el(
+        "p",
+        "problem",
+        txt(
+          "此版本没有该文件。恢复将移除当前文件。",
+          "This version removes the current file.",
+        ),
+      ),
+    );
+  return block;
+}
+async function confirmChange(req, parent) {
+  const plan = await desk(req);
+  const x = sheet(
+    plan.changed
+      ? txt("核对变更", "Review changes")
+      : txt("没有变化", "No change"),
+  );
+  x.body.append(changeDetails(plan));
+  if (!plan.changed) return;
+  x.body.append(
+    el(
+      "p",
+      "desk-meta",
+      txt(
+        "写入前自动备份。配置值已隐藏，变更可能影响工具权限或连接地址。",
+        "A snapshot is saved first. Hidden settings may change access or endpoints.",
+      ),
+    ),
+  );
+  x.actions(txt("确认写入", "Apply"), async () => {
+    await desk({ ...req, version: plan.version });
+    x.close();
+    parent?.close();
+    feedback(txt("已保存", "Saved"));
+    refreshPage();
+  });
+}
+function configureServer(base, server) {
+  const env = !!server,
+    x = sheet(
+      env
+        ? txt("环境变量", "Environment")
+        : txt("添加 MCP 服务", "Add MCP server"),
+    );
+  const name = input(env ? "KEY" : txt("服务名", "Server name"));
+  const cmd = input(
+    env ? txt("新值", "New value") : "https://…",
+    "",
+    env ? "password" : "text",
+  );
+  const args = input(txt("参数 JSON 数组", "Arguments as JSON array"), "[]");
+  const type = picker(
+    [
+      ["http", "HTTP"],
+      ["stdio", "stdio"],
+    ],
+    "http",
+    (v) => {
+      args.hidden = v === "http";
+      cmd.placeholder = args.hidden ? "https://…" : "command";
+    },
+  );
+  type.setAttribute("aria-label", txt("传输方式", "Transport"));
+  args.hidden = true;
+  if (env) {
+    for (const variable of server.env)
+      x.body.append(
+        row(
+          variable,
+          "••••••",
+          button(txt("移除", "Remove"), () =>
+            confirmChange(
+              { ...base, op: "env", name: server.name, variable },
+              x,
+            ),
+          ),
+        ),
+      );
+    x.body.append(
+      el(
+        "p",
+        "desk-meta",
+        txt(
+          "同名变量会被替换。变量值会写入该配置文件。",
+          "Matching variables are replaced in this file.",
+        ),
+      ),
+    );
+  } else x.body.append(type);
+  x.body.append(name, cmd, args);
+  x.actions(txt("预览", "Preview"), () => {
+    if (!name.value.trim() || !cmd.value)
+      throw txt("请填写必填项", "Complete both fields");
+    return confirmChange(
+      env
+        ? {
+            ...base,
+            op: "env",
+            name: server.name,
+            variable: name.value.trim(),
+            value: cmd.value,
+          }
+        : {
+            ...base,
+            op: "add",
+            name: name.value.trim(),
+            server: args.hidden
+              ? { url: cmd.value }
+              : { command: cmd.value, args: JSON.parse(args.value) },
+          },
+      x,
+    );
+  });
+}
+async function extensions(request) {
+  const history = toolPage === "history",
+    kind = history
+      ? extensionKind
+      : toolPage === "rules" && extensionKind === "notes" && extensionScope
+        ? "notes"
+        : toolPage;
+  const project = kind === "api" ? null : extensionScope;
+  const a = area();
+  if (kind !== "api")
+    side().append(
+      scopeMenu(project, (v) => {
+        extensionScope = v;
+        if (!v && extensionKind === "notes") extensionKind = "rules";
+        refreshPage();
+      }),
+    );
+  const apps = filesFor(kind, project);
+  if (!apps.includes(extensionApp)) extensionApp = apps[0];
+  const app = extensionApp;
+  for (const id of apps)
+    side().append(
+      agentChoice(id, app === id, () => {
+        extensionApp = id;
+        ruleFile = null;
+        refreshPage();
+      }),
+    );
+  const controls = group(),
+    base = {
+      kind,
+      app,
+      project,
+      file: app === "cursor" && kind === "rules" ? ruleFile : null,
+    };
+  if (history || (toolPage === "rules" && project)) {
+    const kinds = history ? ["api", "mcp", "rules"] : ["rules"];
+    if (extensionScope) kinds.push("notes");
+    controls.append(
+      picker(
+        kinds.map((k) => [k, kindTitle(k)]),
+        kind,
+        (v) => {
+          extensionKind = v;
+          refreshPage();
+        },
+        {
+          id: "config-kind",
+          label: history ? txt("备份类型", "Backup type") : txt("文件类型", "File type"),
+          symbol: kind === "notes" ? "document" : kind,
+        },
+      ),
+    );
+  }
+  if (toolPage === "mcp") controls.append(button(t("heatmap"), () => openActivity("mcp")));
+  a.replaceChildren(heading(t(toolPage), controls));
+  const doc = await desk({ ...base, op: "get" });
+  if (request !== toolRequest) return;
+  if (doc.files.length)
+    controls.append(
+      picker(
+        [...new Set(["turnraft.mdc", ...doc.files])].map((x) => [x, x]),
+        ruleFile || "turnraft.mdc",
+        (v) => {
+          ruleFile = v;
+          refreshPage();
+        },
+        { label: txt("规则文件", "Rule file"), symbol: "document" },
+      ),
+    );
+  a.append(el("p", "desk-path", doc.path));
+  if (history) {
+    const catalog = await desk({ ...base, op: "backups" });
+    if (request === toolRequest) showBackups(base, controls, catalog);
+    return;
+  }
+  if (kind !== "mcp") {
+    const text = el("textarea", "desk-editor");
+    text.spellcheck = false;
+    text.value = doc.body || "";
+    text.placeholder =
+      kind === "notes"
+        ? txt(
+            "保存在 Turnraft 本机目录，记录项目决策和待办",
+            "Private Turnraft project notes",
+          )
+        : "Markdown";
+    a.append(text);
+    controls.append(
+      button(t("copyTo"), () => {
+        const x = sheet(t("copyTo")),
+          dest = picker(
+            apps.filter((k) => k !== app).map((k) => [k, names[k]]),
+          );
+        dest.setAttribute("aria-label", txt("目标 Agent", "Target agent"));
+        x.body.append(
+          dest,
+          el(
+            "p",
+            "desk-meta",
+            txt(
+              "复制当前文本。Cursor 规则会转换文件头，原适用范围需重新核对。",
+              "Copies current text. Review the scope after Cursor header conversion.",
+            ),
+          ),
+        );
+        x.actions(txt("预览", "Preview"), async () => {
+          const target = { kind, app: dest.value, project };
+          const other = await desk({ ...target, op: "get" });
+          await confirmChange(
+            {
+              ...target,
+              op: "edit",
+              text: formatRule(text.value, app, dest.value),
+              hash: other.hash,
+            },
+            x,
+          );
+        });
+      }),
+      button(
+        txt("保存", "Save"),
+        () =>
+          confirmChange({
+            ...base,
+            op: "edit",
+            hash: doc.hash,
+            text: text.value,
+          }),
+        true,
+      ),
+    );
+    return;
+  }
+  controls.append(
+    button(txt("添加服务", "Add server"), () => configureServer(base), true),
+  );
+  if (!doc.items.length)
+    a.append(el("p", "blank", txt("还没有 MCP 服务", "No MCP servers here")));
+  for (const s of doc.items) {
+    const req = { ...base, name: s.name };
+    const actions = group(button(t("heatmap"), () => openActivity("mcp", s.name)));
+    if (s.enabled) {
+      if (s.command)
+        actions.append(
+          button(txt("变量", "Env"), () => configureServer(base, s)),
+        );
+      if (s.command)
+        actions.append(
+          button(txt("运行测试", "Run test"), async () => {
+            const result = await invoke("test_stdio", {
+              app,
+              project,
+              name: s.name,
+            });
+            feedback(result.protocol + " · " + result.ms + " ms");
+          }),
+        );
+      actions.append(
+        button(
+          s.command ? txt("检查命令", "Check binary") : txt("测试连接", "Test"),
+          async () => {
+            const result = await desk({ ...req, op: "probe" });
+            feedback(
+              result.local
+                ? txt("已找到命令，未运行", "Binary found, not run")
+                : result.protocol + " · " + result.ms + " ms",
+            );
+          },
+        ),
+        button(t("copyTo"), () => {
+          const x = sheet(t("copyTo"));
+          for (const id of apps.filter((v) => v !== app))
+            x.body.append(
+              button(names[id], () =>
+                confirmChange({ ...req, op: "copy", from: app, app: id }, x),
+              ),
+            );
+        }),
+      );
+    }
+    actions.append(
+      button(t(s.enabled ? "skillDisable" : "skillEnable"), () =>
+        confirmChange({ ...req, op: "toggle", enable: !s.enabled, id: s.id }),
+      ),
+    );
+    a.append(
+      row(
+        s.name,
+        [s.command || s.host, s.env.join(", ")].filter(Boolean).join(" · "),
+        actions,
+      ),
+    );
+  }
+}
+
+function environment(project) {
+  const x = sheet(t("environment"));
+  const sessions = state.rows.filter((r) => r.project === project);
+  const from = picker(
+    [...new Set(sessions.map((r) => r.app))].map((a) => [a, names[a]]),
+    null,
+    destinations,
+    { label: txt("来源 Agent", "Source agent") },
+  );
+  const to = picker([]);
+  to.setAttribute("aria-label", txt("目标 Agent", "Target agent"));
+  function destinations() {
+    to.setOptions(
+      Object.keys(names)
+        .filter((id) => id !== from.value)
+        .map((id) => [id, names[id]]),
+    );
+  }
+  destinations();
+  const selected = new Set(["sessions", "rules", "skills"]);
+  const sections = [
+    ["sessions", txt("历史会话", "Conversations")],
+    ["rules", t("rules")],
+    ["skills", txt("项目技能", "Project skills")],
+    ["mcp", "MCP"],
+    ["notes", kindTitle("notes")],
+    ["api", txt("当前 API 方案 · 不含密钥", "Active API profile · no key")],
+  ];
+  x.body.append(el("p", "desk-path", project), group(from, "→", to));
+  for (const [key, label] of sections)
+    x.body.append(
+      tick(label, selected.has(key), (v) =>
+        v ? selected.add(key) : selected.delete(key),
+      ),
+    );
+  x.actions(txt("预览复制", "Preview copy"), async () => {
+    const src = from.value,
+      target = to.value,
+      tasks = [],
+      notes = [];
+    const queue = (title, run, detail, sensitive = false) =>
+      tasks.push({ title, run, detail, sensitive });
+    const attempt = async (label, fn) => {
+      try {
+        await fn();
+      } catch (e) {
+        notes.push(label + " · " + String(e));
+      }
+    };
+    const prepare = async (label, req) => {
+      const plan = await desk(req);
+      if (plan.changed) {
+        queue(
+          label,
+          () => desk({ ...req, version: plan.version }),
+          changeDetails(plan),
+        );
+        if (req.kind === "mcp")
+          tasks.at(-1).server = {
+            name: req.name,
+            details: plan.details,
+            hash: plan.hash,
+          };
+      } else notes.push(label + " · " + txt("内容相同", "Identical"));
+    };
+    if (!selected.size) throw txt("请选择要复制的内容", "Select items");
+    for (const [kind, label] of sections.filter(([k]) => selected.has(k)))
+      await attempt(label, async () => {
+        const n = tasks.length;
+        if (kind === "sessions") {
+          const keys = sessions.filter((r) => r.app === src).map((r) => r.key);
+          const plans = await invoke("preview_project", { keys, project });
+          for (const p of plans) {
+            const row = sessions.find((r) => r.key === p.key);
+            const title = row ? copyItemTitle(row, p) : p.key;
+            if (p.duplicates[target] || Object.hasOwn(p.originals,target)) {
+              notes.push(title + " · " + (p.duplicates[target] ? txt("同一来源版本","Same source version") : txt("从目标复制而来","Originally from destination")));
+              continue;
+            }
+            if (p.copies?.[target]) {
+              notes.push(title + " · " + txt("已有复制记录","Previous copy"));
+              continue;
+            }
+            if (!p.targets.includes(target)) {
+              notes.push(
+                title + " · " + (p.issue || txt("目标不可用", "Unavailable")),
+              );
+              continue;
+            }
+            queue(
+              label + " · " + title,
+              async () => {
+                const [result] = await invoke("migrate_project", {
+                  project, to: target,
+                  items: [{ key:p.key, version:p.version }],
+                });
+                if (result.error) throw result.error;
+                if (result.previous) throw txt("已有复制记录，已跳过","Previous copy, skipped");
+              },
+              el(
+                "p",
+                "desk-meta",
+                [
+                  messageCount(p.count),
+                  transferSummary([p], target),
+                  p.privacy?.records
+                    ? credentialCount(p.privacy.records) +
+                      txt("，勾选后保留原文", " · included unchanged if selected")
+                    : "",
+                ].filter(Boolean).join(" · "),
+              ),
+              Boolean(p.privacy?.records),
+            );
+          }
+        } else if (kind === "skills") {
+          const id = (a) => "project-" + (a === "new-qoder" ? "qoder-cli" : a);
+          const data = await invoke("skill_list", { project });
+          for (const s of data.items.filter(
+            (s) => s.key.app === id(src) && !s.key.disabled,
+          ))
+            await attempt(s.name, async () => {
+              const p = await invoke("skill_preview", { project, key: s.key });
+              if (!p.targets.includes(id(target)))
+                throw txt("同名或目标不可用", "Duplicate or unavailable");
+              queue(
+                label + " · " + s.name,
+                () =>
+                  invoke("skill_apply", {
+                    project,
+                    key: s.key,
+                    operation: { action: "copy", to: id(target) },
+                    version: p.version,
+                  }),
+                fileList(p.files),
+              );
+            });
+        } else if (kind === "api") {
+          if (!protocols[src] || !protocols[target])
+            throw txt("该 Agent 不支持 API 方案", "Profiles unavailable");
+          const status = await invoke("profiles", { app: src });
+          const p = status.profiles.find((p) => p.id === status.active);
+          if (!p || status.conflict)
+            throw txt("没有可用的启用方案", "No active profile");
+          if (!protocols[target].includes(p.protocol))
+            throw txt("协议不兼容", "Protocol mismatch");
+          queue(
+            label + " · " + p.name,
+            async () => {
+              apiApp = target;
+              setTool("api");
+              await refreshPage();
+              editor(await invoke("profiles", { app: target }), null, false, {
+                name: p.name,
+                model: p.model,
+                endpoint: p.endpoint,
+                protocol: p.protocol,
+              });
+            },
+            row(
+              p.model,
+              txt(
+                "仅预填，需自行填写密钥并保存",
+                "Draft only. Enter a key to save.",
+              ),
+            ),
+          );
+        } else {
+          const base = { kind, project };
+          const doc = await desk({ ...base, op: "get", app: src });
+          if (kind === "mcp") {
+            for (const srv of doc.items.filter((s) => s.enabled))
+              await attempt(srv.name, () =>
+                prepare("MCP · " + srv.name, {
+                  ...base,
+                  op: "copy",
+                  from: src,
+                  app: target,
+                  name: srv.name,
+                }),
+              );
+          } else {
+            const docs =
+              src === "cursor" && doc.files.length
+                ? await Promise.all(
+                    doc.files.map((file) =>
+                      desk({ ...base, op: "get", app: src, file }),
+                    ),
+                  )
+                : [doc];
+            const text = docs
+              .filter((d) => d.body)
+              .map((d) => formatRule(d.body, src, target))
+              .join("\n\n");
+            if (text) {
+              const other = await desk({ ...base, op: "get", app: target });
+              if (other.exists)
+                throw txt(
+                  "目标已存在，可在规则页对比后复制",
+                  "Destination exists. Review in Rules.",
+                );
+              await prepare(label, {
+                ...base,
+                op: "edit",
+                app: target,
+                hash: other.hash,
+                text,
+              });
+            }
+          }
+        }
+        if (n === tasks.length)
+          notes.push(label + " · " + txt("没有可复制项", "No eligible items"));
+      });
+    x.body.replaceChildren(
+      el("strong", "", names[src] + " → " + names[target]),
+    );
+    for (const task of tasks) {
+      task.checked = !task.sensitive;
+      x.body.append(
+        tick(task.title, task.checked, (v) => (task.checked = v)),
+        task.detail,
+      );
+    }
+    if (notes.length)
+      x.body.append(
+        el(
+          "pre",
+          "desk-code",
+          txt("跳过", "Skipped") + "\n" + notes.join("\n"),
+        ),
+      );
+    x.actions(
+      tasks.length ? txt("复制所选", "Copy selected") : null,
+      async () => {
+        const chosen = tasks.filter((t) => t.checked);
+        if (!chosen.length) throw txt("请选择内容", "Select items");
+        const results = [];
+        await oneReport(t("environment"), async () => {
+          const servers = chosen.filter((t) => t.server).map((t) => t.server);
+          if (servers.length) {
+            try {
+              const req = {
+                kind: "mcp",
+                op: "copy_set",
+                app: target,
+                from: src,
+                project,
+                names: servers.map((s) => s.name),
+              };
+              const batch = await desk(req);
+              if (
+                servers.some(
+                  (s, i) =>
+                    s.hash !== batch.hash ||
+                    JSON.stringify(s.details) !==
+                      JSON.stringify(batch.details[i]),
+                )
+              )
+                throw txt("预览已过期", "Preview expired");
+              await desk({ ...req, version: batch.version });
+              results.push("✓ MCP · " + servers.length);
+            } catch (e) {
+              results.push("MCP · " + String(e));
+            }
+          }
+          for (const task of chosen.filter((t) => !t.server)) {
+            try {
+              await task.run();
+              results.push("✓ " + task.title);
+            } catch (e) {
+              results.push(task.title + " · " + String(e));
+            }
+          }
+        });
+        x.body.replaceChildren(el("pre", "desk-code", results.join("\n")));
+        x.actions();
+        await scan(state.key);
+      },
+    );
+  });
+}
