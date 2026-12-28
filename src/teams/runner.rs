@@ -153,6 +153,7 @@ pub fn shutdown() {
 pub(super) struct Reply {
     pub text: String,
     pub session: Option<String>,
+    pub settings: Option<String>,
 }
 fn answer(agent: &str, raw: String) -> Result<Reply> {
     let (text, session) = if agent == "opencode" {
@@ -165,6 +166,7 @@ fn answer(agent: &str, raw: String) -> Result<Reply> {
     Ok(Reply {
         text: text.trim().to_string(),
         session,
+        settings: None,
     })
 }
 
@@ -196,8 +198,20 @@ pub(super) fn invoke_session(
         ensure!(agent == "claude", "Unexpected member session");
         cmd.arg("--session-id").arg(id.to_string());
     }
+    // Capture the configuration actually present at launch, after the
+    // version probe. Browsing a stored thread never runs the executable.
+    let settings = if agent == "opencode" {
+        let v2 = cmd.get_args().any(|arg| arg == "--standalone");
+        crate::config::opencode_review::Review::capture(workspace, v2)
+            .ok()
+            .map(|r| r.stamp)
+    } else {
+        None
+    };
     let raw = run(cmd, agent, workspace, stop, Some(prompt), session.is_some())?;
-    answer(agent, raw)
+    let mut reply = answer(agent, raw)?;
+    reply.settings = settings;
+    Ok(reply)
 }
 
 // Only a confirmed process group stop can establish a local interruption

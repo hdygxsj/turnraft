@@ -634,6 +634,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 version,
                 task.as_deref(),
                 req["after_stop"] == true,
+                req["confirm_settings"] == true,
             )
         }
         "member-history" => {

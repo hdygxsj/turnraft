@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ def check(home, cli):
     v2 = version == "2.6.7"
     protocol = "turnraft/v1"
     requests = []
+    paths = []
     waiting = threading.Event()
     release = threading.Event()
 
@@ -34,7 +36,7 @@ def check(home, cli):
         if index == 0:
             return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                    task="Write a one-line fixture to member.txt."))
-        if index in (7, 8, 11, 12):
+        if index in (7, 8, 11, 12, 13, 14):
             return f"Private answer {index}"
         if index in (1, 2, 4):
             tool = "read" if index == 4 else "write"
@@ -55,6 +57,7 @@ def check(home, cli):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             tools = {t["function"]["name"]: t["function"] for t in body.get("tools", [])}
             index = len(requests)
+            paths.append(self.path)
             requests.append((set(tools), body["messages"]))
             if index == 10:
                 waiting.set()
@@ -106,6 +109,14 @@ def check(home, cli):
         native = project / "opencode.json"
         config["$schema"] = "https://opencode.ai/config.json"
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"model": config.pop("model")})
+        # An API switch through Turnraft must remain a preview while a
+        # member request is using OpenCode. Use only an isolated home.
+        profile = home / ".turnraft/opencode.json"
+        profile.parent.mkdir()
+        profile.write_text(json.dumps(dict(profiles=[dict(profile=dict(
+            id="test", name="Test", protocol="openai", endpoint=options["baseURL"],
+            model="fixture"), secret="fake-profile-secret")], backup=None, pending=None)))
+        switch = [cli, "api", "switch", "opencode", "test", "--format", "v2" if v2 else "v1", "--json"]
         original = json.dumps(config)
         native.write_text(original)
         try:
@@ -142,6 +153,29 @@ def check(home, cli):
             page = run(*history)
             assert page["thread_id"] == link["id"] and not page["busy"] and not page["turns"]
             first = page["member_version"]
+            destination = page["member_destination"]
+            assert destination == dict(state="same", last_model="local/fixture",
+                                       origin=f"http://127.0.0.1:{server.server_port}"), destination
+            def must_refresh(version):
+                stale = subprocess.run([cli,"teams","member-say",job["id"],"--call","1",
+                                        "Do not send","--version",version,"--confirm-settings"],
+                                       cwd=project,env=env,capture_output=True,text=True,timeout=10)
+                assert stale.returncode and "Refresh first" in stale.stderr and len(requests) == 7
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(dict(model="alternate/new"))
+            must_refresh(first)
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(dict(model="local/fixture"))
+            native.write_text(original.replace("/v1", "/v1/other-path"))
+            must_refresh(first)
+            changed = run(*history)
+            assert changed["member_destination"] == dict(destination, state="changed")
+            blocked = subprocess.run([cli,"teams","member-say",job["id"],"--call","1",
+                                      "Not reviewed","--version",changed["member_version"]],
+                                     cwd=project,env=env,capture_output=True,text=True,timeout=10)
+            assert blocked.returncode and "--confirm-settings" in blocked.stderr and len(requests)==7
+            native.write_text(original)
+            must_refresh(changed["member_version"])
+            assert run(*history)["member_version"] == first
+            print(version, "stale inline settings, same-host route and missing confirmation rejected")
             for index in (7, 8):
                 message = f"Private question {index}"
                 page = run("member-say", job["id"], "--call", "1", message, "--version", page["member_version"])
@@ -172,6 +206,12 @@ def check(home, cli):
                 assert busy["busy"] and "member_version" not in busy
                 overlap = subprocess.run(args, cwd=project, env=env, capture_output=True, text=True, timeout=5)
                 assert overlap.returncode and "Another team" in overlap.stderr and len(requests) == 11
+                plan = json.loads(subprocess.check_output(switch,env=env,cwd=project,timeout=10))
+                apply = subprocess.run([*switch,"--version",plan["version"]],env=env,cwd=project,
+                                       capture_output=True, text=True, timeout=10)
+                assert apply.returncode and "member is using" in apply.stderr, apply.stderr
+                assert not (home/".config/opencode/opencode.json").exists()
+                assert not json.loads(profile.read_text())["pending"]
                 child.send_signal(signal.SIGINT)
                 _, error = child.communicate(timeout=10)
                 assert child.returncode and "Cancelled" in error and len(requests) == 11
@@ -202,6 +242,42 @@ def check(home, cli):
             for record in (home / ".turnraft" / "teams").glob("*.stops"):
                 assert "Private" not in record.read_text()
             print(version, "interrupt, overlap, explicit continuation and next normal turn in same session OK")
+            native.write_text(original.replace("/v1", "/v1/new-route"))
+            changed = run(*history)
+            page = run("member-say",job["id"],"--call","1","Private accepted change",
+                       "--version",changed["member_version"],"--confirm-settings")
+            assert page["member_destination"] == destination
+            assert run(*history)["member_version"] == page["member_version"]
+            assert paths[-1] == "/v1/new-route/chat/completions" and len(requests)==14
+            assert page["thread_id"] == link["id"]
+            assert "new-route" not in str(page) and "new-route" not in str(run("show",job["id"]))
+            if v2:
+                # An override on the native session row can redirect the
+                # next turn without changing the original exchange.
+                alternate = json.loads(original)
+                other = json.loads(json.dumps(provider))
+                other["settings"]["baseURL"] += "/alternate"
+                other["models"] = dict(second=dict(name="Second"))
+                alternate["providers"]["alternate"] = other
+                native.write_text(json.dumps(alternate))
+                before_override = run(*history)
+                with sqlite3.connect(home/".local/share/opencode/opencode.db") as db:
+                    db.execute("UPDATE session_v2 SET model=? WHERE id=?",
+                               [json.dumps(dict(providerID="alternate", id="second")), link["id"]])
+                db.close()
+                selected = run(*history)
+                assert selected["member_version"] != before_override["member_version"]
+                assert selected["member_destination"] == dict(state="changed", session_model="alternate/second",
+                                                               origin=destination["origin"])
+                page = run("member-say",job["id"],"--call","1","Private explicit model",
+                           "--version",selected["member_version"],"--confirm-settings")
+                assert len(requests) == 15 and paths[-1] == "/v1/alternate/chat/completions"
+                assert page["thread_id"] == link["id"] and page["member_destination"]["state"] == "same"
+                print(version, "native session model override reviewed and routed exactly once")
+            native.write_text(original)
+            page = run(*history)
+            assert page["member_destination"]["state"] == "changed"
+            print(version,"native switch blocked during send, confirmed path received one follow-up")
             # The original assignment remains readable even after the current
             # roster no longer permits the write scope that was granted then.
             roster = home / ".turnraft" / "teams" / (team["id"] + ".team")
@@ -213,7 +289,7 @@ def check(home, cli):
             revoked = subprocess.run([cli, "teams", "member-say", job["id"], "--call", "1",
                                       "Do not send", "--version", page["member_version"]],
                                      env=env, cwd=project, text=True, timeout=10, capture_output=True)
-            assert revoked.returncode and len(requests) == 13 and "Refresh first" in revoked.stderr
+            assert revoked.returncode and len(requests) == (15 if v2 else 14) and "Refresh first" in revoked.stderr
             print(version, "revoked member permission blocked follow-up, history preserved")
             print(version, "member resumed twice in original session, stale command blocked, no private text in lead")
             assert native.read_text() == original

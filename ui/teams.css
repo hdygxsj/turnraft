@@ -662,6 +662,18 @@
 .opencode-member .team-buttons {
   margin-top: 4px;
 }
+.member-confirm .member-route {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.member-route dt { color: var(--muted); }
+.member-route dd { margin: 0; overflow-wrap: anywhere; font-weight: 550; }
+.member-confirm .team-note { margin: 2px 0; }
+.member-confirm .member-settings-note,
 .member-confirm .member-stop-note {
   flex: none;
   margin: 8px 4px 0;
@@ -670,6 +682,7 @@
   background: var(--warning);
   color: var(--hint);
 }
+.member-confirm .member-settings-note { margin: 0 4px 8px; }
 .member-confirm .team-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;

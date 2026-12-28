@@ -60,6 +60,9 @@ pub enum TeamCommand {
         /// Acknowledge the interrupted request is still in the model's context
         #[arg(long)]
         after_stop: bool,
+        /// Accept the reviewed OpenCode settings when changed or previously unknown
+        #[arg(long)]
+        confirm_settings: bool,
         run: String,
         #[arg(long)]
         call: usize,
@@ -182,12 +185,13 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         Show { run } => json!({"action":"show","id":run}),
         MemberSay {
             after_stop,
+            confirm_settings,
             run,
             call,
             message,
             version,
         } => {
-            json!({"action":"member-say","after_stop":after_stop,"id":run,"call":call,"task":message,"version":version})
+            json!({"action":"member-say","after_stop":after_stop,"confirm_settings":confirm_settings,"id":run,"call":call,"task":message,"version":version})
         }
         MemberHistory { run, call, before } => {
             json!({"action":"member-history","id":run,"call":call,"before":before})

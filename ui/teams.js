@@ -312,24 +312,43 @@ function openCodeComposer(x, job, call, member, status, reload) {
       x.error.textContent = txt("消息不能超过 32 KiB。", "Keep the message under 32 KiB.");
       return;
     }
+    x.error.textContent = "";
     const reviewedTotal = page.total;
+    const pageSettings = page.settings_revision;
     const afterStop = page.after_stop === true;
+    const destination = page.member_destination;
+    const changed = destination?.state === "changed";
+    const reviewSettings = changed || destination?.state === "unknown";
     const args = { id: job.id, call, version: page.member_version };
     const confirm = sheet(txt("单独发送给 ", "Message ") + target);
     confirm.d.classList.add("member-confirm");
+    const route = el("dl", "member-route");
+    for (const [name, value] of [
+      [destination?.session_model ? txt("会话指定模型", "Session model") : txt("上次使用的模型", "Last model"),
+        destination?.session_model || destination?.last_model || txt("无法确定", "Unknown")],
+      [txt("配置中的地址", "Configured origin"), destination?.origin || txt("无法确定，请在 OpenCode 中核对", "Unknown. Check OpenCode settings.")],
+    ]) route.append(el("dt", "", name), el("dd", "", value));
     confirm.body.append(
       row(permissions.textContent, job.team.workspace),
+      route,
       el("p", "team-text", task),
       el("p", "team-note", txt(
-        "将通过 OpenCode 当前配置发送消息和原会话上下文，可能产生费用。主 Agent 不会收到这条消息，但能看到共享目录里的文件改动。",
-        "OpenCode may send this message and the original history to its configured provider and incur charges. The lead can see shared file changes, but won't receive this message.",
+        "OpenCode 可能把消息和原会话发给当前服务商并产生费用。主 Agent 不会自动收到消息，但能看到共享文件的改动。",
+        "OpenCode may send your message and history to its provider and incur charges. The lead can see shared file changes.",
       )),
     );
+    if (reviewSettings) {
+      confirm.body.before(el("p", "team-note member-settings-note", changed
+        ? txt("OpenCode 配置或模型已变更。即使域名相同，也请核对服务商和 API 路径。",
+          "OpenCode settings or model changed. Check the provider and API path even if the host looks the same.")
+        : txt("没有上次的配置记录。请先核对 OpenCode 使用的服务商和 API 路径。",
+          "No previous settings on record. Check the OpenCode provider and API path before sending.")));
+    }
     if (afterStop) confirm.body.after(el("p", "team-note member-stop-note", txt(
       "上次请求仍在上下文中，成员可能继续执行。请先检查文件改动，并在新消息中说明哪些步骤不要重复。",
       "The interrupted request remains in context. The member may act on it. Check file changes and specify what to skip in your new message.",
     )));
-    const label = afterStop ? txt("已核对，发送新消息", "Reviewed, send new message") : txt("确认发送", "Confirm & send");
+    const label = afterStop || reviewSettings ? txt("已核对，发送新消息", "Reviewed, send new message") : txt("确认发送", "Confirm & send");
     confirm.actions(label, async () => {
       confirm.close();
       x.d.dataset.busy = "1";
@@ -350,7 +369,7 @@ function openCodeComposer(x, job, call, member, status, reload) {
       });
       x.bar.replaceChildren(cancel);
       try {
-        await teamRequest("member-say", { ...args, task, after_stop: afterStop });
+        await teamRequest("member-say", { ...args, task, after_stop: afterStop, confirm_settings: reviewSettings });
         box.value = "";
         teamPage.drafts.delete(key);
         await reload();
@@ -362,6 +381,10 @@ function openCodeComposer(x, job, call, member, status, reload) {
           box.value = "";
           teamPage.drafts.delete(key);
           enable();
+          return;
+        }
+        if (/Refresh first/.test(String(err)) && latest?.settings_revision && pageSettings !== latest.settings_revision) {
+          x.error.textContent = txt("OpenCode 配置已变化，本次未发送。请重新核对。", "OpenCode settings changed. Nothing sent. Review again.");
           return;
         }
         x.error.textContent = /Refresh first|Another team|version and session/.test(String(err))
@@ -454,6 +477,8 @@ function viewMemberHistory(job, call, id, member) {
         update?.(data);
         if (direct && data.busy)
           note.textContent = txt("上轮尚未结束或无法确认已停止。请在 OpenCode 核对后刷新。", "The last turn is unfinished or its stop could not be verified. Check OpenCode, then refresh.");
+        else if (direct && data.member_destination?.state === "unreadable")
+          note.textContent = txt("无法核对 OpenCode 配置。请检查配置文件的路径、权限和 JSON 格式，然后刷新。", "Can't verify OpenCode settings. Check file paths, permissions and JSON syntax, then refresh.");
         else if (direct && !data.member_version)
           note.textContent = txt("仅可查看。请检查当前组成员、写权限和本机 OpenCode 数据目录。", "Viewing only. Check the current roster, write access and local OpenCode data directory.");
         else if (direct && data.after_stop)

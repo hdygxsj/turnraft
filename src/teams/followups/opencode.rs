@@ -2,6 +2,7 @@
 //! corresponding committed SQLite exchange matches both assignment and report.
 //! All later turns stay in OpenCode, outside the job and its lead context.
 use super::{bridge::OpenCodeLink, *};
+use crate::config::opencode_review::{self, Review};
 use rusqlite::{params, OptionalExtension};
 
 const INVALID: &str = "Cannot verify the OpenCode member session";
@@ -23,6 +24,8 @@ fn stops(job: &Job, call: usize) -> Result<(PathBuf, Stops)> {
 }
 
 struct Snapshot {
+    last_model: Option<(String, String)>,
+    model_override: Option<String>,
     prefix: String,
     clock: String,
     pending: Option<Exchange>,
@@ -33,22 +36,60 @@ struct Snapshot {
     v2: bool,
 }
 
+// Keep the comparison separate from the lead version and the native
+// assignment fingerprint. Older jobs have no baseline and require review.
+fn destination_file(job: &Job, call: usize) -> Result<PathBuf> {
+    file(&job.id, &format!("member-{call}.destination"))
+}
+
+impl Snapshot {
+    fn settings_revision(&self, link: &OpenCodeLink, stamp: &str) -> Result<String> {
+        // The override takes precedence. A successful response will update
+        // last_model to match it, without changing the reviewed destination.
+        match &self.model_override {
+            Some(raw) => digest(&(link, stamp, "session", raw)),
+            None => digest(&(link, stamp, "last", &self.last_model)),
+        }
+    }
+
+    fn destination_hint(&self, settings: &Review) -> Value {
+        let Some(raw) = &self.model_override else {
+            return settings.hint(self.last_model.as_ref(), false);
+        };
+        let selected = serde_json::from_str::<Value>(raw).ok().and_then(|v| {
+            Some((
+                v["providerID"].as_str()?.to_owned(),
+                v["id"].as_str()?.to_owned(),
+            ))
+        });
+        settings.hint(selected.as_ref(), true)
+    }
+}
+
 pub(in crate::teams) fn bind_opencode(
-    workspace: &Path,
+    job: &Job,
+    call: usize,
     link: &OpenCodeLink,
-    member: &str,
     prompt: &str,
     report: &str,
+    launch: Option<&str>,
 ) -> Result<String> {
+    let workspace = &job.team.workspace;
     let snapshot = read(
         workspace,
         link,
-        member,
+        &job.current,
         Some((prompt, report)),
         None,
         &Stops::new(),
     )?;
     ensure!(!snapshot.page.busy && snapshot.page.total == 0, INVALID);
+    if let Ok(settings) = Review::capture(workspace, snapshot.v2) {
+        if launch == Some(&settings.stamp) {
+            let revision = snapshot.settings_revision(link, &settings.stamp)?;
+            let _ = save(&destination_file(job, call)?, &revision);
+        }
+    }
     Ok(snapshot.origin)
 }
 
@@ -81,10 +122,10 @@ pub(super) fn history(
         })
         .context(INVALID)?;
     ensure!(
-        digest(&(snapshot.origin, assignment, report))? == expected,
+        digest(&(&snapshot.origin, assignment, report))? == expected,
         INVALID
     );
-    let page = snapshot.page;
+    let page = &snapshot.page;
     let mut result = json!({
         "call":call,"member":member,"thread_id":link.id,"write":link.write,
         "turns":page.turns,"total":page.total,"busy":page.busy,
@@ -99,6 +140,21 @@ pub(super) fn history(
                 && (!link.write || team.writers.iter().any(|m| m == member))
                 && native_location()?
             {
+                let Ok(settings) = Review::capture(&job.team.workspace, snapshot.v2) else {
+                    result["member_destination"] = json!({"state":"unreadable"});
+                    return Ok(result);
+                };
+                let revision = snapshot.settings_revision(link, &settings.stamp)?;
+                let previous = load::<String>(&destination_file(job, call)?).ok();
+                let state = match previous.as_ref() {
+                    Some(old) if old == &revision => "same",
+                    Some(_) => "changed",
+                    None => "unknown",
+                };
+                let mut destination = snapshot.destination_hint(&settings);
+                destination["state"] = json!(state);
+                result["member_destination"] = destination;
+                result["settings_revision"] = json!(revision);
                 result["member_version"] = json!(digest(&(
                     &job.id,
                     call,
@@ -107,7 +163,9 @@ pub(super) fn history(
                     &team,
                     snapshot.revision,
                     snapshot.clock,
-                    snapshot.after_stop
+                    snapshot.after_stop,
+                    revision,
+                    state
                 ))?);
             }
         }
@@ -192,6 +250,16 @@ fn read_db(
         })
         .context(UNAVAILABLE)?;
     ensure!(Path::new(&dir) == workspace, INVALID);
+    // v2 can also carry a model override on the session row. It can
+    // change without appending a message or changing the original exchange.
+    let model_override: Option<String> = if v2 {
+        tx.query_row("SELECT model FROM session_v2 WHERE id=?1", [id], |r| {
+            r.get(0)
+        })?
+    } else {
+        None
+    };
+    let mut last_model = None;
     let mut messages = tx.prepare(if v2 {
         "SELECT id,type,data FROM session_message WHERE session_id=?1 ORDER BY seq"
     } else {
@@ -304,6 +372,16 @@ fn read_db(
                 if data["summary"] == true {
                     continue;
                 }
+                let (source, key) = if v2 {
+                    (&data["model"], "id")
+                } else {
+                    (&data, "modelID")
+                };
+                if let (Some(provider), Some(model)) =
+                    (source["providerID"].as_str(), source[key].as_str())
+                {
+                    last_model = Some((provider.to_owned(), model.to_owned()));
+                }
                 if data["error"].is_object() {
                     turn.aborted = true;
                 } else if data["finish"] == "stop" && data["time"]["completed"].is_number() {
@@ -359,6 +437,8 @@ fn read_db(
     }
     page.busy = !stopped_here && (busy > idle || pending.is_some());
     Ok(Snapshot {
+        last_model,
+        model_override,
         origin: origin.context(INVALID)?,
         revision,
         prefix,
@@ -445,6 +525,7 @@ impl Job {
         version: &str,
         task: Option<&str>,
         after_stop: bool,
+        confirm_settings: bool,
     ) -> Result<Value> {
         ensure!(
             version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -468,6 +549,7 @@ impl Job {
             STALE
         );
         let _guard = lock(workspace)?;
+        let _settings = opencode_review::read_guard()?;
         if stop.exists() {
             fs::remove_file(&stop)?;
         }
@@ -479,6 +561,10 @@ impl Job {
             Ok(page)
         };
         let reviewed = check()?;
+        ensure!(
+            reviewed["member_destination"]["state"] == "same" || confirm_settings,
+            "Review the OpenCode settings and last model in member-history. Use --confirm-settings to acknowledge the current settings."
+        );
         ensure!(
             reviewed["after_stop"] != true || after_stop,
             "Review the interrupted request and workspace changes first. \
@@ -527,6 +613,15 @@ impl Job {
                         && t["messages"][1]["text"] == reply),
             "OpenCode follow-up not verified. Check the session before retrying."
         );
+        // Only a verified reply with unchanged inputs establishes a new
+        // baseline. Return its new token immediately, including to CLI users.
+        if page["member_destination"]["state"] != "same"
+            && reviewed["settings_revision"].is_string()
+            && reviewed["settings_revision"] == page["settings_revision"]
+            && save(&destination_file(self, call)?, &page["settings_revision"]).is_ok()
+        {
+            return read_job(&self.id)?.member_history(call, None);
+        }
         Ok(page)
     }
 }

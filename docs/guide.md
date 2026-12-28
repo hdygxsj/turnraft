@@ -278,6 +278,18 @@ turnraft teams member-say RUN_ID --call 1 "折扣是怎样计算的？" --versio
 
 Turnraft 只读核对 OpenCode 数据库。针对原生记录缺少结束标记的情况，Turnraft 在本地 `~/.turnraft/teams/` 的 `.stops` 文件中保留会话内容和状态的指纹。这里不保存消息正文。OpenCode 2 还需服务端明确记录中止。找不到匹配记录时，Turnraft 不会猜测进程是否已经结束。
 
+#### 续聊时核对服务商
+
+![OpenCode 成员配置变化后的确认框，使用虚构地址和会话](opencode-settings-zh.png)
+
+1. 在确认框核对「上次使用的模型」和「配置中的地址」。如果 OpenCode 2 为这个会话指定了模型，优先显示「会话指定模型」。切换全局默认模型后，旧会话仍可能沿用原服务商。
+2. 配置变化或旧会话缺少核对记录时，先在 OpenCode 核实完整地址与账号，再点「已核对，发送新消息」。域名相同也可能换了路径。显示的地址只含协议、主机和端口。若多个文件给出不同主机，或没有可识别的地址，请直接查看原生配置。
+3. 确认期间再次发生变化，Turnraft 会保留草稿并停止本次发送。配置损坏或无法读取时仍能浏览历史。成员正在回复期间，Turnraft 会暂缓写入 OpenCode 配置，仍可预览 API 切换。
+
+CLI 的 `member-history` 返回 `member_destination`。状态为 `changed` 或 `unknown` 时，用最新的 `member_version` 和 `--confirm-settings` 确认。若同时有 `after_stop: true`，还需 `--after-stop`。状态为 `unreadable` 时先修复配置。只有核对到同一会话中的完整回复并确认配置未变，才会更新本地比较记录。
+
+这项检查仅用于单独追问 OpenCode 成员。Turnraft 在 CLI 版本检查前后比对用户和项目 JSON/JSONC、显式配置、内联设置、部分环境变量及会话模型。注释或密钥的变化也会触发复核。比较文件 `.destination` 只保存指纹。插件、动态加载的文件、代理、重定向或其他进程在最后一次检查后的改动都可能影响实际请求地址。只在可信工作区续聊。
+
 ### 用两个 OpenCode 实例协作
 
 在「协作」里选 OpenCode 做主 Agent，点行尾的 ＋ 加入 OpenCode 2，只给第二个实例勾选「可写」。这里的数字代表组内实例。两者使用同一台机器上的同一个 CLI。

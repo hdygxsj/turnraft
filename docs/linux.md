@@ -96,6 +96,8 @@ To continue with a specific OpenCode member, run `./turnraft teams member-histor
 
 Press Ctrl+C to stop a member request. Run `member-history` again and check the workspace for partial changes. OpenCode may still include the interrupted request in the next prompt. If `after_stop` is true and a new `member_version` is present, pass `--after-stop` with the new message to acknowledge this. Turnraft does not retry or rewrite OpenCode history. If the stop cannot be verified, sending remains disabled.
 
+Check `member_destination` before sending. It shows the session model override or last recorded model and the configured origin when available. If `state` is `changed` or `unknown`, review the full OpenCode settings, then add `--confirm-settings` with the latest `member_version`. Combine this with `--after-stop` if needed. For `unreadable`, correct the settings and refresh. The review covers local JSON/JSONC layers and selected environment variables. Plugins, file substitutions, redirects and external edits after the last check can still change the actual destination.
+
 ## OpenCode sessions
 
 The 2.6.7 CLI uses a separate session table. With both layouts present, Turnraft reads unique sessions from both and writes new copies to v2. An archived v2 ID stays hidden even if it exists in v1. A preview with `opencode_project_required` means the folder has no unique local project match. Run `opencode session list` in the exact folder, verify the project in OpenCode, then exit the client and back up its data. Repeat the preview before copying. Use `opencode session list` and `opencode --session ID` to check the copy. The session list, export, history in follow-up requests and usage after a fork were tested with a loopback provider on Linux arm64.

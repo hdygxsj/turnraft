@@ -13,7 +13,11 @@ const binary = resolve(process.argv[2] || "target/debug/turnraft");
 const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "turnraft-member-")));
 
 function fixture() {
-  if (process.argv[2] === "--version") return console.log("opencode v2.6.7");
+  if (process.argv[2] === "--version") {
+    if (process.env.DURING_PROBE)
+      require("node:fs").writeFileSync("opencode.jsonc", process.env.DURING_PROBE);
+    return console.log("opencode v2.6.7");
+  }
   const fs = require("node:fs");
   const { DatabaseSync } = require("node:sqlite");
   const prompt = fs.readFileSync(0, "utf8");
@@ -29,9 +33,10 @@ function fixture() {
     text = JSON.stringify({ ...decision, protocol: "turnraft/v1" });
   } else {
     const db = new DatabaseSync(process.env.FIXTURE_DB);
+    db.exec("PRAGMA busy_timeout=2000");
     const fresh = prompt.startsWith("TURNRAFT MEMBER");
     if (fresh) {
-      db.prepare("INSERT INTO session_v2 VALUES (?,?,'bookstore',1,1,2,NULL,NULL,NULL,NULL,NULL)").run(sessionID, process.cwd());
+      db.prepare("INSERT INTO session_v2 VALUES (?,?,'bookstore',1,1,2,NULL,NULL,NULL,NULL,NULL,NULL)").run(sessionID, process.cwd());
     } else {
       if (process.argv[process.argv.indexOf("--session") + 1] !== sessionID) throw Error("Wrong ID");
       const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
@@ -54,7 +59,7 @@ function fixture() {
       return;
     }
     db.exec("UPDATE session_v2 SET time_idle=4");
-    add(2, "assistant", { finish: "stop", time: { completed: 1 } });
+    add(2, "assistant", { model: { providerID: "store", id: "review-2" }, finish: "stop", time: { completed: 1 } });
     db.prepare("INSERT INTO session_part VALUES (?,?,1,'text',?)")
       .run("msg_" + (base + 2), sessionID, JSON.stringify({ type: "text", text }));
     add(3, "idle", { outcome: "succeeded" });
@@ -73,9 +78,18 @@ async function check(browser, en) {
   const store = join(home, ".local/share/opencode");
   for (const dir of [project, bin, store]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(join(bin, "opencode"), "#!" + process.execPath + "\n(" + fixture.toString() + ")();\n", { mode: 0o700 });
+  const settings = join(project, "opencode.jsonc");
+  const config = (host, suffix) => "// Project settings\n" + JSON.stringify({
+    providers: { store: { settings: {
+      baseURL: "https://fake-user:fake-pass@" + host + "/" + suffix + "?key=private-key#fragment",
+      apiKey: "fake-secret",
+    } } },
+  });
+  fs.writeFileSync(settings, config("first.example", "route-one"));
   const path = join(store, "opencode.db");
   const db = new DatabaseSync(path);
-  db.exec("CREATE TABLE session_v2(id PRIMARY KEY,directory,project_id,time_created,time_busy,time_idle,parent_id,workspace_id,fork_session_id,time_archived,revert);" +
+  db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL");
+  db.exec("CREATE TABLE session_v2(id PRIMARY KEY,directory,project_id,time_created,time_busy,time_idle,parent_id,workspace_id,fork_session_id,time_archived,revert,model);" +
     "CREATE TABLE session_message(id PRIMARY KEY,session_id,type,seq,data);" +
     "CREATE TABLE session_part(message_id,session_id,ordinal,type,data)");
   const env = { HOME: home, PATH: bin + ":/usr/bin:/bin", LANG: lang, FIXTURE_DB: path };
@@ -84,6 +98,7 @@ async function check(browser, en) {
       cwd: project, encoding: "utf8", timeout: 16000,
       env,
     });
+    assert(!/fake-user|fake-pass|fake-secret|private-key|route-one|route-two/.test(proc.stdout + proc.stderr));
     if (proc.status !== 0) throw Error(proc.stderr);
     return JSON.parse(proc.stdout.replaceAll(project, "/work/bookstore"));
   }
@@ -116,6 +131,7 @@ async function check(browser, en) {
     sends++;
     const params = [action, id, task, "--call", String(call), "--version", version];
     if (args.req.after_stop) params.push("--after-stop");
+    if (args.req.confirm_settings) params.push("--confirm-settings");
     if (task !== "Stop this request") return cli(...params);
     return new Promise((_, reject) => {
       const child = spawn(binary, ["teams", ...params], { cwd: project, env, timeout: 16000 });
@@ -145,6 +161,8 @@ async function check(browser, en) {
   const review = page.locator(".member-confirm");
   await review.waitFor();
   assert((await review.innerText()).includes(question));
+  assert.deepEqual(await review.locator(".member-route dd").allInnerTexts(), ["store/review-2", "https://first.example"]);
+  assert.equal(await review.locator(".member-settings-note").count(), 0);
   await page.keyboard.press("Escape");
   assert.equal(sends, 0);
   assert.equal(await box.inputValue(), question);
@@ -208,14 +226,60 @@ async function check(browser, en) {
   assert.equal(await box.inputValue(), "");
   assert.deepEqual(cli("show", job.id), job);
   assert((await lead.inputValue()).endsWith("> " + answer));
+  // Mutate the endpoint *during* --version, past the first freshness check.
+  const draft = en ? "Check the tax line too." : "再帮我核对一下税额。";
+  await box.fill(draft);
+  await send.click();
+  env.DURING_PROBE = config("first.example", "route-two");
+  await review.locator(".primary").click();
+  const stale = dialog.locator(".desk-error").filter({ hasText: en ? "settings changed" : "配置已变化" });
+  await stale.waitFor();
+  delete env.DURING_PROBE;
+  assert.equal(await box.inputValue(), draft);
+  assert.equal(db.prepare("SELECT count(*) n FROM session_message").get().n, 11);
+  await send.click();
+  const warningSettings = review.locator(".member-settings-note");
+  await warningSettings.waitFor();
+  assert.deepEqual(await review.locator(".member-route dd").allInnerTexts(), ["store/review-2", "https://first.example"]);
+  // Even an affirmative answer to an earlier warning cannot accept a new host.
+  fs.writeFileSync(settings, config("gateway.example", "route-two"));
+  await review.locator(".primary").click();
+  await stale.waitFor();
+  assert.equal(db.prepare("SELECT count(*) n FROM session_message").get().n, 11);
+  assert.equal(await box.inputValue(), draft);
+  await send.click();
+  await warningSettings.waitFor();
+  assert.deepEqual(await review.locator(".member-route dd").allInnerTexts(), ["store/review-2", "https://gateway.example"]);
+  if (process.env.MEMBER_SCREENSHOTS)
+    await page.screenshot({ path: resolve("target/opencode-settings-" + lang + ".png"), animations: "disabled" });
+  await review.locator(".primary").click();
+  await dialog.locator(".member-turn[data-number='4'] .team-answer").waitFor();
+  assert.equal(await box.inputValue(), "");
+  const history = () => cli("member-history",job.id,"--call","1");
+  assert.equal(history().member_destination.state, "same");
+  const version = history().member_version;
+  db.exec("UPDATE session_v2 SET model=json_object('providerID','other','id','changed')");
+  assert.notEqual(history().member_version, version);
+  assert.deepEqual(history().member_destination, { state: "changed", session_model: "other/changed", origin: null });
+  db.exec("UPDATE session_v2 SET model=NULL");
+  fs.unlinkSync(join(home, ".turnraft", "teams", job.id + ".member-1.destination"));
+  assert.equal(history().member_destination.state, "unknown");
+  assert.notEqual(history().member_version, version);
+  fs.writeFileSync(settings, '{"bad":1,"bad":"fake-secret"}');
+  await dialog.locator(".member-nav button").last().click();
+  await box.waitFor({ state: "hidden" });
+  assert.equal(await dialog.locator(".team-answer").count(), 3);
+  assert.equal(history().member_destination.state, "unreadable");
+  assert.equal(history().member_version, undefined);
+  assert.deepEqual(cli("show", job.id), job);
   db.exec("UPDATE session_v2 SET time_archived=1");
   await dialog.locator(".member-nav button").last().click();
   await box.waitFor({ state: "hidden" });
-  assert.equal(await dialog.locator(".team-answer").count(), 0);
+  await dialog.locator(".team-answer").first().waitFor({state:"detached"});
   assert.deepEqual(errors, []);
   db.close();
   await page.close();
-  console.log(lang, "OpenCode member review, private follow-up, draft, quote, stale, stop, continuation and archive passed");
+  console.log(lang, "OpenCode member review, private follow-up, draft, quote, stale, stop, continuation, destination checks and archive passed");
 }
 
 async function main() {

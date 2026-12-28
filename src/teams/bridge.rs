@@ -321,11 +321,12 @@ Return a concise plain text report with the actual result or blockers. Use the t
             if let Some(id) = reply.session {
                 let link = OpenCodeLink { id, write };
                 if let Ok(origin) = followups::bind_opencode(
-                    &team.workspace,
+                    self,
+                    call,
                     &link,
-                    &self.current,
                     &prompt,
                     &reply.text,
+                    reply.settings.as_deref(),
                 ) {
                     let chat = self.chat.as_mut().context("Not a conversation")?;
                     let boundary = digest(&(origin, chat.events.last(), &reply.text))?;

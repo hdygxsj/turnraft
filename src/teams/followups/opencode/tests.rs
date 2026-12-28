@@ -5,11 +5,11 @@ const ID: &str = "ses_2be93f507001VYthvOF2tUqv7F";
 
 fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE session_v2(id PRIMARY KEY,directory,project_id,time_created,time_busy,time_idle,parent_id,workspace_id,fork_session_id,time_archived,revert);
+    db.execute_batch("CREATE TABLE session_v2(id PRIMARY KEY,directory,project_id,time_created,time_busy,time_idle,parent_id,workspace_id,fork_session_id,time_archived,revert,model);
         CREATE TABLE session_message(id PRIMARY KEY,session_id,type,seq,data);
         CREATE TABLE session_part(message_id,session_id,ordinal,type,data);").unwrap();
     db.execute(
-        "INSERT INTO session_v2 VALUES(?1,'/workspace','project',1,1,2,NULL,NULL,NULL,NULL,NULL)",
+        "INSERT INTO session_v2 VALUES(?1,'/workspace','project',1,1,2,NULL,NULL,NULL,NULL,NULL,NULL)",
         [ID],
     )
     .unwrap();

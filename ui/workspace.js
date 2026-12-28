@@ -287,6 +287,8 @@ async function previewChange(data, p, operation = "change") {
         const message = String(error);
         if (/Settings changed|Settings path changed|Settings file is missing|No external changes|API settings were edited|Unable to verify API fields/.test(message))
           throw t("staleSettings");
+        if (message.includes("OpenCode member is using"))
+          throw txt("OpenCode 成员正在回复，完成后再切换配置。", "An OpenCode member is replying. Try switching when it finishes.");
         if (message.includes("Conflicting OpenCode formats"))
           throw txt("不同配置文件的 OpenCode 格式不一致。请核对 provider、providers 和 MCP。", "OpenCode formats conflict. Check provider, providers and MCP across settings files.");
         if (message.includes("A native turnraft provider"))

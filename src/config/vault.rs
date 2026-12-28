@@ -160,6 +160,11 @@ pub(super) fn apply(
     active: Option<Backup>,
     reason: &str,
 ) -> Result<()> {
+    // Keep previews, unrelated agents and profile editing available while a
+    // member is running. Only native OpenCode settings replacements contend.
+    let _settings = (c.app == "opencode" && c.path.extension().is_none_or(|s| s != "md"))
+        .then(|| opencode_review::write_guard(c))
+        .transpose()?;
     let before = digest(old.as_deref());
     capture(c, state, old, reason)?;
     state.pending = Some(Pending {

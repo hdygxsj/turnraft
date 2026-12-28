@@ -2,6 +2,7 @@
 pub(crate) mod codex_resume;
 mod impact;
 mod opencode;
+pub(crate) mod opencode_review;
 pub use opencode::OpenCodeFormat;
 mod recovery;
 pub mod vault;
