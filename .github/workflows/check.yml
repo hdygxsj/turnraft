@@ -72,4 +72,5 @@ jobs:
           node scripts/check_project_stop.cjs target/release/turnraft
           node scripts/check_pending.cjs
           node scripts/check_profiles.cjs target/release/turnraft
+          node scripts/check_mcp.cjs target/release/turnraft
           node scripts/check_provider_impact.cjs target/release/turnraft

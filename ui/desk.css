@@ -973,3 +973,22 @@ body:has(#workspace:not([hidden])) {
 .export-records .desk-body > p {
   margin: 0;
 }
+
+.mcp-notice:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--rail);
+  padding: 9px 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.mcp-server .desk-group { gap: 6px; }
+.mcp-server .desk-group button { padding-inline: 9px; }
+.mcp-server .desk-group .icon { padding: 0; margin: 0; }
+.mcp-server .icon svg { stroke-width: 3; }
+.mcp-server .mcp-status:not(:empty) { color: var(--hint); margin-top: 3px; }
+.mcp-server .mcp-status[data-ok="true"] { color: var(--green); }

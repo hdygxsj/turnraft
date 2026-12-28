@@ -3,6 +3,7 @@ mod activity;
 pub use activity::ActivityHistory;
 mod adapters;
 mod doctor;
+mod executables;
 pub use doctor::Diagnostics;
 mod history;
 mod image_review;

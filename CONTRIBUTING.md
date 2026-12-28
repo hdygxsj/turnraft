@@ -21,6 +21,8 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 用量回归用 `cargo test --locked --test pricing` 和 `node scripts/check_usage.cjs target/debug/turnraft`。浏览器检查通过临时主目录中的合成会话读取真实 CLI 汇总，覆盖价格未知、按日期和模型组合筛选、返回原文、列表分批加载和源文件变化。截图输出到 `target/usage-detail-*.png` 和 `target/usage-source-*.png`。同时检查子 Agent 重放、日志来源筛选和归档条目不能误开旧标题。运行 `cargo test --locked --test stores copy_chain` 验证连续复制到五种目标后，原始用量只计一次，OpenCode 新增请求计到副本。
 
+运行 `cargo test --locked --test mcp --test workbench` 验证 MCP 命令发现、原生确认与配置变化。运行 `node scripts/check_mcp.cjs target/debug/turnraft`，用临时配置和真实 CLI 检查桌面版中英文的批量结果、单项复查、菜单、页面切换和过期提示。系统确认框用模拟的取消响应。示例截图生成在 `target/mcp-check-*.png`。
+
 ## 源码打包
 
 在 Git 仓库根目录用 Python 3.11 或更高版本运行。默认打包当前提交。若要在提交前验证已暂存的文件，先检查 `git diff --cached`，再用 `python3 scripts/package_source.py --index`。两种模式都只读取选定 Git 树的文件内容，输出在 `target/dist/`。同版本的源码包会被替换。

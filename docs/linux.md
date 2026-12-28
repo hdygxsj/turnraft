@@ -81,6 +81,12 @@ If `teams say`, `teams approve` or `teams summarize` exits with `state` set to `
 
 In conversation mode, Codex members use a separate native thread for each approved assignment by default. Run `./turnraft teams show RUN_ID` and look up the delegation number in `chat.codex_threads`. For Claude Code members, look up the same call number in `chat.claude_threads`. Each verified entry contains `id` and the original `write` flag. A failed or cancelled Claude Code member can retain a session if the CLI saved the original assignment. Continuing it in Claude Code leaves the stopped task unchanged. A missing mapping means no verified session for that agent. The lead ID is in `codex.id` when the lead is Codex. Direct member follow-ups stay in the member thread. Use `./turnraft teams member-history RUN_ID --call 1` for up to ten later turns on the first assignment. To page backward, pass the returned `before` value as `--before N` until it is null. This reads local files only. It prints unmasked text. Set `TURNRAFT_CODEX_CHAT=exec` to use the legacy background member runner.
 
+## Check local MCP commands
+
+Run `./turnraft mcp-check codex --json` with `codex`, `claude` or `cursor`. Add `--project "$PWD"` for an existing session project instead of user settings. Only entries in that file are checked. No child process or network request is made. The report includes server names and lookup sources, without arguments, paths, URLs or environment variables. The CLI and the desktop app may inherit different search paths.
+
+Use `--strict` to exit unsuccessfully after printing a report with unresolved commands. Missing, relative, invalid and non-executable commands count as issues. Remote and disabled entries are skipped. A missing configuration produces an empty list. Finding a launcher does not verify its interpreter, dependencies or authentication.
+
 ## Check a Codex thread
 
 If an imported thread is missing from Codex, run `./turnraft codex-check codex:UUID --json`. This starts the installed Codex CLI to query its local index. For `unindexed`, add `--refresh` to request a metadata read and verify the list again. A `listed` result confirms a CLI list match under the project and current account filters. The check does not send a turn, create a copy or verify a desktop sidebar.

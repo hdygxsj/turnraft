@@ -220,6 +220,17 @@ enum Pets {
 enum Command {
     /// Check session storage and collaboration CLI discovery without opening chats
     Doctor,
+    /// Locate local MCP commands without running them or connecting to servers
+    McpCheck {
+        #[arg(value_parser=["codex","claude","cursor"])]
+        agent: String,
+        /// Check the project configuration instead of user settings
+        #[arg(long)]
+        project: Option<std::path::PathBuf>,
+        /// Return a nonzero exit code for unresolved commands
+        #[arg(long)]
+        strict: bool,
+    },
     /// Review, switch or restore saved API profiles
     #[command(subcommand)]
     Api(api_cli::ApiCommand),
@@ -458,6 +469,32 @@ fn main() -> Result<()> {
             } else {
                 print!("{report}");
             }
+        }
+        Command::McpCheck {
+            agent,
+            project,
+            strict,
+        } => {
+            let report = turnraft::config::vault::run_local(&serde_json::json!({
+                "op":"check_commands","kind":"mcp","app":agent,"project":project
+            }))?;
+            if args.json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                for item in report["items"].as_array().into_iter().flatten() {
+                    println!(
+                        "{}  {}  {}",
+                        item["name"],
+                        item["status"].as_str().unwrap_or("invalid"),
+                        item["source"].as_str().unwrap_or("")
+                    );
+                }
+                println!(
+                    "{} issues. Only local commands checked. No servers started or contacted.",
+                    report["issues"]
+                );
+            }
+            ensure!(!strict || report["issues"] == 0, "Unresolved MCP commands");
         }
         Command::Api(op) => api_cli::run(op, args.json)?,
         Command::Backups(op) => backups_cli::run(op, args.json)?,

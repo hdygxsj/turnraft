@@ -5,6 +5,7 @@ const deskLabels = {
   heatmap: ["热力图", "Heatmap"],
   find: ["搜索", "Search"],
   mcp: ["MCP", "MCP"],
+  mcpEnv: ["环境变量", "Environment variables"],
   rules: ["规则", "Rules"],
   history: ["备份", "Backups"],
   storage: ["存储", "Storage"],

@@ -8,6 +8,8 @@ Copy coding conversations between agents, or talk to one lead agent and let it d
 
 ![Project browser with synthetic conversations](docs/project-overview-en.png)
 
+If a local MCP command works in your shell but fails in the app, open **MCP** and choose [Check all binaries](docs/mcp-check-en.png). **Check binary** checks just one row. The report shows where Turnraft found the launcher or how to fix its path or permissions. Use the row menu for environment variables, activity and disabling a server. Only **Run test** requests approval to launch a local program.
+
 ## Start with a read-only check
 
 Install stable Rust and the Xcode command line tools on macOS, or a C build toolchain on Linux. Run these commands at the repository root. No API key is required.

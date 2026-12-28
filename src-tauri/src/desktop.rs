@@ -285,12 +285,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 #[tauri::command]
 pub async fn test_stdio(
+    hash: String,
     app: String,
     name: String,
     project: Option<PathBuf>,
 ) -> Result<Value, String> {
     #[cfg(unix)]
-    return work(move||turnraft::config::vault::test_stdio(&app,&name,project.as_deref(),|prompt|{
+    return work(move||turnraft::config::vault::test_reviewed_stdio(&app,&name,project.as_deref(),&hash,|prompt|{
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning)
         .set_title("运行本地 MCP 服务？ / Run local MCP server?")
         .set_description(format!("将执行以下命令，使用配置中的环境变量。仅运行你信任的程序。\nOnly run a trusted command. It will receive its configured environment.\n\n{prompt}"))

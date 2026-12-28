@@ -3,7 +3,6 @@
 use super::*;
 pub(super) use crate::interrupt::stopped;
 use std::{
-    env,
     ffi::OsString,
     io::{Seek, Write},
     process::{Command, Stdio},
@@ -18,32 +17,6 @@ const CLIENTS: [(&str, &str); 4] = [
     ("qoder-cli", "qodercli"),
     ("opencode", "opencode"),
 ];
-
-fn search_paths() -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect();
-    if let Some(home) = dirs::home_dir() {
-        for sub in [".local/bin", ".opencode/bin", ".bun/bin", ".volta/bin"] {
-            dirs.push(home.join(sub));
-        }
-        // Finder-launched apps usually have only the system PATH.
-        if let Ok(nodes) = fs::read_dir(home.join(".nvm/versions/node")) {
-            let mut nodes = nodes
-                .flatten()
-                .filter_map(|e| {
-                    let v =
-                        semver::Version::parse(e.file_name().to_str()?.strip_prefix('v')?).ok()?;
-                    Some((v, e.path().join("bin")))
-                })
-                .collect::<Vec<_>>();
-            nodes.sort_by(|a, b| b.0.cmp(&a.0));
-            dirs.extend(nodes.into_iter().map(|(_, p)| p));
-        }
-    }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    dirs
-}
 
 // Instance IDs are routing keys, never command names or CLI arguments.
 fn client(id: &str) -> Result<&str> {
@@ -62,32 +35,13 @@ pub(super) fn locate(agent: &str) -> Result<(PathBuf, OsString)> {
         .iter()
         .find(|(key, _)| *key == agent)
         .context("Unknown agent")?;
-    let paths = search_paths();
-    let exe = paths
-        .iter()
-        .map(|base| base.join(name))
-        .find(|p| {
-            if !p.is_file() {
-                return false;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                p.metadata()
-                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                true
-            }
-        })
+    let search = crate::executables::Search::teams();
+    let launcher = search
+        .find(name)
+        .ok()
         .with_context(|| format!("{name} was not found in PATH"))?;
-    let path = env::join_paths(
-        exe.parent()
-            .into_iter()
-            .chain(paths.iter().map(PathBuf::as_path)),
-    )?;
-    Ok((exe, path))
+    let path = search.path(&launcher)?;
+    Ok((launcher.bin, path))
 }
 pub(crate) fn cli_available(agent: &str) -> Option<bool> {
     CLIENTS

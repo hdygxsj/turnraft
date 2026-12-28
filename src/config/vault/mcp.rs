@@ -1,4 +1,5 @@
 use super::*;
+use crate::executables::{Launcher, Problem, Search};
 use std::time::{Duration, Instant};
 
 fn servers(c: &Config, text: Option<&str>) -> Result<Value> {
@@ -25,7 +26,8 @@ fn summary(name: &str, v: &Value) -> Value {
         .as_str()
         .and_then(|s| url::Url::parse(s).ok())
         .map(|u| u.origin().ascii_serialization());
-    json!({"name":name,"command":v["command"],"host":host,"env":env,"enabled":v["enabled"]!=false})
+    json!({"name":name,"command":v["command"].as_str(),"host":host,"env":env,
+        "local":!remote(v),"enabled":v["enabled"]!=false})
 }
 fn disabled(c: &Config, name: &str, id: &str) -> Result<Value> {
     let snap = snapshot(c, id)?;
@@ -222,24 +224,64 @@ pub(super) fn change(
     }
     Ok((render(c, old, name, Some(&value))?, info))
 }
-pub(super) fn probe(c: &Config, name: &str) -> Result<Value> {
-    let value = servers(c, read_native(&c.path)?.as_deref())?;
+fn current(c: &Config, expected: Option<&str>) -> Result<Value> {
+    let text = read_native(&c.path)?;
+    if let Some(hash) = expected {
+        ensure!(digest(text.as_deref()) == hash, "MCP settings changed");
+    }
+    servers(c, text.as_deref())
+}
+
+fn remote(v: &Value) -> bool {
+    v.get("command").is_none() && v["url"].is_string()
+}
+
+fn launcher(search: &Search, v: &Value) -> std::result::Result<Launcher, Problem> {
+    if v.get("url").is_some() || v.get("type").is_some_and(|t| t != "stdio") {
+        return Err(Problem::Invalid);
+    }
+    search.find(v["command"].as_str().ok_or(Problem::Invalid)?)
+}
+
+// This action never falls through to an HTTP handshake, even if a file changed.
+pub(super) fn check(c: &Config, expected: Option<&str>, only: Option<&str>) -> Result<Value> {
+    let servers = current(c, expected)?;
+    let search = Search::mcp();
+    let mut items = Vec::new();
+    let mut issues = 0;
+    for (name, v) in servers.as_object().context("Invalid server table")? {
+        if only.is_some_and(|s| s != name) {
+            continue;
+        }
+        let mut item = json!({"name":name});
+        item["status"] = if v["enabled"] == false {
+            json!("disabled")
+        } else if remote(v) {
+            json!("remote")
+        } else {
+            match launcher(&search, v) {
+                Ok(found) => {
+                    item["source"] = json!(found.source);
+                    json!("found")
+                }
+                Err(problem) => {
+                    issues += 1;
+                    json!(problem.status())
+                }
+            }
+        };
+        items.push(item);
+    }
+    ensure!(only.is_none() || !items.is_empty(), "MCP settings changed");
+    Ok(json!({"items":items,"issues":issues}))
+}
+
+pub(super) fn probe(c: &Config, name: &str, expected: Option<&str>) -> Result<Value> {
+    let value = current(c, expected)?;
     let v = &value[name];
-    if let Some(cmd) = v["command"].as_str() {
-        let mut paths = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .collect::<Vec<_>>();
-        paths.extend([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ]);
-        ensure!(
-            Path::new(cmd).is_absolute() || !cmd.contains('/'),
-            "Relative command"
-        );
-        ensure!(
-            paths.iter().any(|d| d.join(cmd).is_file()),
-            "Command not found"
-        );
+    ensure!(v["enabled"] != false, "Disabled");
+    if v.get("command").is_some() {
+        launcher(&Search::mcp(), v).map_err(|e| anyhow::anyhow!(e.status()))?;
         return Ok(json!({"local":true}));
     }
     let url = endpoint(v["url"].as_str().context("Missing URL")?)?;
@@ -286,37 +328,29 @@ pub(super) fn probe(c: &Config, name: &str) -> Result<Value> {
 // STDIO probes are intentionally separate from the normal dispatcher. Only a
 // native approval dialog can authorize running the exact reviewed command.
 #[cfg(unix)]
-pub(super) fn stdio(c: &Config, name: &str, approve: impl FnOnce(&str) -> bool) -> Result<Value> {
+pub(super) fn stdio(
+    c: &Config,
+    name: &str,
+    expected: Option<&str>,
+    approve: impl FnOnce(&str) -> bool,
+) -> Result<Value> {
     use std::{
         os::unix::process::CommandExt,
         process::{Command, Stdio},
         sync::mpsc,
         thread,
     };
-    let value = servers(c, read_native(&c.path)?.as_deref())?;
+    let value = current(c, expected)?;
     let server = &value[name];
     ensure!(server["enabled"] != false, "Disabled");
-    let cmd = server["command"].as_str().context("Missing command")?;
+    let search = Search::mcp();
+    let found = launcher(&search, server).map_err(|e| anyhow::anyhow!(e.status()))?;
+    let path = search.path(&found)?;
+    let bin = found.bin;
     let args: Vec<String> =
         serde_json::from_value(server.get("args").cloned().unwrap_or(json!([])))?;
     let env: std::collections::BTreeMap<String, String> =
         serde_json::from_value(server.get("env").cloned().unwrap_or(json!({})))?;
-    let mut paths = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect::<Vec<_>>();
-    paths.extend([
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ]);
-    ensure!(
-        Path::new(cmd).is_absolute() || !cmd.contains('/'),
-        "Use an absolute executable or a command on PATH"
-    );
-    let bin = paths
-        .iter()
-        .map(|d| d.join(cmd))
-        .find(|p| p.is_file())
-        .context("Command not found")?;
     let home = dirs::home_dir().context("Missing home")?;
     let prompt = format!(
         "{}\n\n{:?} {:?}\n\nenv: {:?}",
@@ -330,10 +364,14 @@ pub(super) fn stdio(c: &Config, name: &str, approve: impl FnOnce(&str) -> bool) 
         "Command too long to review"
     );
     ensure!(approve(&prompt), "Cancelled");
+    // The native confirmation may stay open while an editor saves the file.
+    if expected.is_some() {
+        current(c, expected)?;
+    }
     let mut child = Command::new(bin)
         .args(args)
         .env_clear()
-        .env("PATH", std::env::join_paths(paths)?)
+        .env("PATH", path)
         .env("HOME", &home)
         .envs(env)
         .current_dir(home)

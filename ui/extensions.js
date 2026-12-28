@@ -448,6 +448,90 @@ async function extensions(request) {
     );
     return;
   }
+  showMcpServers(request, base, controls, doc);
+}
+
+function commandStatus(item) {
+  const source = {
+    path: "PATH", nvm: "nvm",
+    user: txt("用户目录", "User directory"),
+    system: txt("系统目录", "System directory"),
+    absolute: txt("绝对路径", "Absolute path"),
+  };
+  const problem = {
+    relative: txt("请改用绝对路径或命令名", "Use an absolute path or a command name"),
+    not_executable: txt("无法执行，请检查文件类型和权限", "Check file type and execute permissions"),
+    missing: txt("未找到，请检查安装位置或使用绝对路径", "Not found. Check installation or use an absolute path"),
+    invalid: txt("请检查命令和传输类型", "Check the command and transport"),
+  };
+  if (item.status === "found")
+    return txt("已找到", "Found") + " · " + source[item.source];
+  return problem[item.status] || problem.invalid;
+}
+
+function showMcpServers(request, base, controls, doc) {
+  const a = area(), { app, project } = base;
+  const feedbackLine = el("div", "mcp-notice");
+  feedbackLine.setAttribute("role", "status");
+  a.append(feedbackLine);
+  const statuses = new Map(), tests = [];
+  let busy = false, stale = false;
+
+  // Keep a result on its own row. Navigating away discards late responses.
+  async function inspect(action) {
+    if (busy || stale) return;
+    busy = true;
+    for (const b of tests) b.disabled = true;
+    feedbackLine.textContent = t("loading");
+    try {
+      const render = await action();
+      if (request === toolRequest) render();
+    } catch (error) {
+      if (request !== toolRequest) return;
+      const message = String(error);
+      if (message.includes("MCP settings changed")) {
+        stale = true;
+        for (const status of statuses.values()) status.textContent = "";
+        feedbackLine.replaceChildren(
+          txt("配置已更改，请刷新后再检查。", "Settings changed. Refresh before checking again."),
+          button(t("refresh"), refreshPage),
+        );
+      } else {
+        feedbackLine.textContent = message === "Cancelled" ? txt("已取消", "Cancelled")
+          : ["invalid","relative","missing","not_executable"].includes(message)
+            ? commandStatus({ status: message }) : message;
+      }
+    } finally {
+      busy = false;
+      for (const b of tests) b.disabled = stale;
+    }
+  }
+  function testButton(label, run) {
+    const b = action(label, "secondary", () => inspect(run));
+    tests.push(b);
+    return b;
+  }
+  function check(name) {
+    return async () => {
+      const result = await desk({ ...base, op: "check_commands", hash: doc.hash, name });
+      return () => {
+        let checked = 0;
+        for (const item of result.items) {
+          const status = statuses.get(item.name);
+          if (!status || item.status === "remote" || item.status === "disabled") continue;
+          checked++;
+          status.dataset.ok = String(item.status === "found");
+          status.textContent = commandStatus(item);
+        }
+        feedbackLine.textContent = txt(
+          "已检查 " + checked + " 个命令，" + result.issues + " 个需处理。未启动服务。",
+          checked + " checked · " + result.issues + " issues · No servers started.",
+        );
+      };
+    };
+  }
+  if (doc.items.filter((s) => s.enabled && s.local).length > 1)
+    controls.append(testButton(txt("检查全部命令", "Check all binaries"), check()));
   controls.append(
     button(txt("添加服务", "Add server"), () => configureServer(base), true),
   );
@@ -455,38 +539,31 @@ async function extensions(request) {
     a.append(el("p", "blank", txt("还没有 MCP 服务", "No MCP servers here")));
   for (const s of doc.items) {
     const req = { ...base, name: s.name };
-    const actions = group(button(t("heatmap"), () => openActivity("mcp", s.name)));
+    const actions = group();
+    const local = s.local;
+    const status = el("span", "mcp-status");
+    statuses.set(s.name, status);
     if (s.enabled) {
-      if (s.command)
+      if (local) {
         actions.append(
-          button(txt("变量", "Env"), () => configureServer(base, s)),
+          testButton(txt("检查命令", "Check binary"), check(s.name)),
         );
-      if (s.command)
-        actions.append(
-          button(txt("运行测试", "Run test"), async () => {
-            const result = await invoke("test_stdio", {
-              app,
-              project,
-              name: s.name,
-            });
-            feedback(result.protocol + " · " + result.ms + " ms");
-          }),
-        );
+      }
       actions.append(
-        button(
-          s.command ? txt("检查命令", "Check binary") : txt("测试连接", "Test"),
-          async () => {
-            const result = await desk({ ...req, op: "probe" });
-            feedback(
-              result.local
-                ? txt("已找到命令，未运行", "Binary found, not run")
-                : result.protocol + " · " + result.ms + " ms",
-            );
-          },
-        ),
+        testButton(local ? txt("运行测试", "Run test") : txt("测试连接", "Test"), async () => {
+          status.textContent = "";
+          const result = local
+            ? await invoke("test_stdio", { app, project, name: s.name, hash: doc.hash })
+            : await desk({ ...req, op: "probe", hash: doc.hash });
+          return () => {
+            status.dataset.ok = "true";
+            status.textContent = result.protocol + " · " + result.ms + " ms";
+            feedbackLine.textContent = "";
+          };
+        }),
         button(t("copyTo"), () => {
           const x = sheet(t("copyTo"));
-          for (const id of apps.filter((v) => v !== app))
+          for (const id of filesFor("mcp", project).filter((v) => v !== app))
             x.body.append(
               button(names[id], () =>
                 confirmChange({ ...req, op: "copy", from: app, app: id }, x),
@@ -495,18 +572,30 @@ async function extensions(request) {
         }),
       );
     }
-    actions.append(
-      button(t(s.enabled ? "skillDisable" : "skillEnable"), () =>
-        confirmChange({ ...req, op: "toggle", enable: !s.enabled, id: s.id }),
-      ),
+    const toggle = () => confirmChange({ ...req, op: "toggle", enable: !s.enabled, id: s.id });
+    if (!s.enabled) actions.append(button(t("skillEnable"), toggle));
+    const more = toolButton("dots", "moreActions", () => {});
+    more.setAttribute("aria-label", t("moreActions") + " · " + s.name);
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    actions.append(more);
+    const line = row(
+      s.name,
+      [s.command || s.host, s.env.join(", ")].filter(Boolean).join(" · "),
+      actions,
     );
-    a.append(
-      row(
-        s.name,
-        [s.command || s.host, s.env.join(", ")].filter(Boolean).join(" · "),
-        actions,
-      ),
-    );
+    bindItemMenu(line, more, (item, popup) => {
+      item("heatmap", "usage", () => openActivity("mcp", s.name));
+      if (local && s.enabled)
+        item("mcpEnv", "edit", () => configureServer(base, s));
+      if (s.enabled) {
+        popup.append(el("hr"));
+        item("skillDisable", "disable", () => toggle().catch((err) => feedback(String(err))));
+      }
+    });
+    line.classList.add("mcp-server");
+    line.firstChild.append(status);
+    a.append(line);
   }
 }
 

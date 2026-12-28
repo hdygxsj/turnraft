@@ -481,3 +481,82 @@ fn backup_cleanup_keeps_paused_servers_and_manual_snapshots() {
         .unwrap()
         .contains("never-render"));
 }
+
+#[test]
+fn finder_mcp_checks_use_the_same_executable_as_an_approved_run() {
+    if !sandbox("finder_mcp_checks_use_the_same_executable_as_an_approved_run") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let bin = ".nvm/versions/node/v22.1.0/bin";
+    let command = "turnraft-local-check";
+    let script = format!("{bin}/{command}");
+    put(&script, "#!/bin/sh\nread -r request\nprintf '%s' \"$PATH\" > ran\necho '{\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}'\n");
+    put(
+        ".claude.json",
+        &json!({"mcpServers":{"local":{"command":command,"env":{"API_KEY":"private-value"}}}})
+            .to_string(),
+    );
+    let probe = json!({"kind":"mcp","app":"claude","name":"local","op":"probe"});
+    assert!(run(probe.clone()).is_err());
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(run(probe).unwrap()["local"], true);
+    assert!(!Path::new("ran").exists());
+    let result = turnraft::config::vault::test_stdio("claude", "local", None, |prompt| {
+        assert!(prompt.contains(&script));
+        assert!(!prompt.contains("private-value"));
+        true
+    })
+    .unwrap();
+    assert_eq!(result["protocol"], "2025-06-18");
+    assert!(fs::read_to_string("ran")
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .ends_with(bin));
+}
+
+#[test]
+fn mcp_review_rejects_external_edits_before_network_or_launch() {
+    if !sandbox("mcp_review_rejects_external_edits_before_network_or_launch") {
+        return;
+    }
+    let native = ".claude.json";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local = json!({"mcpServers":{"demo":{"command":"/bin/sh","args":["-c","touch ran"]}}});
+    let remote = json!({"mcpServers":{"demo":{"url":format!("http://{}/mcp",listener.local_addr().unwrap())}}});
+    put(native, &local.to_string());
+    let get = json!({"op":"get","kind":"mcp","app":"claude"});
+    let before = run(get.clone()).unwrap();
+    assert_eq!(before["items"][0]["local"], true);
+    let hash = before["hash"].as_str().unwrap();
+    let check = turnraft::config::vault::test_reviewed_stdio;
+    let change = |_: &str| {
+        put(native, &remote.to_string());
+        true
+    };
+    assert_eq!(
+        check("claude", "demo", None, hash, change)
+            .unwrap_err()
+            .to_string(),
+        "MCP settings changed"
+    );
+    assert!(!Path::new("ran").exists());
+    assert_eq!(run(get).unwrap()["items"][0]["local"], false);
+    for op in ["probe", "check_commands"] {
+        assert_eq!(
+            run(json!({"app":"claude","kind":"mcp","op":op,"hash":hash,"name":"demo"}))
+                .unwrap_err()
+                .to_string(),
+            "MCP settings changed"
+        );
+    }
+    let report = run(json!({"kind":"mcp","op":"check_commands","app":"claude"})).unwrap();
+    assert_eq!(report["items"][0]["status"], "remote");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

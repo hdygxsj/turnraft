@@ -32,6 +32,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 在「用量」查看 [Skill 与 MCP 热力图](docs/activity-zh.png)。默认排除经核实的副本历史，续聊新增的调用照常统计。点某天的命中记录可打开原文，逐条查看后点「返回热力图」回到同一筛选。终端用 `turnraft activity --history exclude-copied --json` 查看同一统计范围的全部日期。
 
+终端能用的 MCP 命令，在桌面版里却找不到？到「MCP」点[检查全部命令](docs/mcp-check-zh.png)，逐项查看程序来源、文件权限或路径问题。也可以运行 `turnraft mcp-check codex --json`。[检查范围和处理办法](docs/guide.md#检查-mcp-命令)
+
 ## 从 0.6.0 升级
 
 建议先备份 `~/.turnraft/` 和客户端配置，退出旧版再启动新版。原会话仍在各客户端目录中。打开「API 配置」核对已启用的方案，无需重新输入密钥。旧版 OpenCode 的配置可按原格式校验。若后来改过主题或权限，先查看[如何保留外部改动](docs/guide.md#保留外部改动)。

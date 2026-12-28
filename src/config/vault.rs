@@ -178,7 +178,11 @@ pub fn run(req: &Value) -> Result<Value> {
         let app = req["app"].as_str().context("Missing agent")?;
         let name = req["name"].as_str().context("Missing server")?;
         let project = req["project"].as_str().map(Path::new);
-        return mcp::probe(&setting("mcp", app, project, None)?, name);
+        return mcp::probe(
+            &setting("mcp", app, project, None)?,
+            name,
+            req["hash"].as_str(),
+        );
     }
     run_local(req)
 }
@@ -194,6 +198,9 @@ pub fn run_local(req: &Value) -> Result<Value> {
     let markdown = matches!(kind, "rules" | "notes");
     if matches!(op, "backups" | "clean_backups") {
         return backups::run(&c, req);
+    }
+    if kind == "mcp" && op == "check_commands" {
+        return mcp::check(&c, req["hash"].as_str(), req["name"].as_str());
     }
     if op == "history" {
         return Ok(json!(history(&c)?));
@@ -286,5 +293,21 @@ pub fn test_stdio(
     project: Option<&Path>,
     approve: impl FnOnce(&str) -> bool,
 ) -> Result<Value> {
-    mcp::stdio(&setting("mcp", app, project, None)?, name, approve)
+    mcp::stdio(&setting("mcp", app, project, None)?, name, None, approve)
+}
+
+#[cfg(unix)]
+pub fn test_reviewed_stdio(
+    app: &str,
+    name: &str,
+    project: Option<&Path>,
+    hash: &str,
+    approve: impl FnOnce(&str) -> bool,
+) -> Result<Value> {
+    mcp::stdio(
+        &setting("mcp", app, project, None)?,
+        name,
+        Some(hash),
+        approve,
+    )
 }
