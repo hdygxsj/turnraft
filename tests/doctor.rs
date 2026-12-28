@@ -180,3 +180,153 @@ fn issue_report_is_scoped_and_contains_no_session_identifiers_or_paths() {
         assert!(!run(&[scope, "/unused"]).status.success());
     }
 }
+
+#[test]
+fn relative_overrides_skip_every_store_without_using_the_workspace_or_default_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let work = home.join("project");
+    let relative = "private-profile";
+    let id = "019d23a1-420b-70ea-8105-c4778365fe72";
+    for profile in [work.join(relative), home.join(".codex")] {
+        let logs = profile.join("sessions/2026/06/15");
+        fs::create_dir_all(&logs).unwrap();
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":work}});
+        let message = serde_json::json!({
+            "type":"event_msg","payload":{"type":"user_message","message":"private example"}
+        });
+        fs::write(
+            logs.join(format!("rollout-example-{id}.jsonl")),
+            format!("{meta}\n{message}\n"),
+        )
+        .unwrap();
+        let skill = profile.join("skills/sample");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: sample\ndescription: private example\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(profile.join("pets/sample")).unwrap();
+    }
+    let vars = [
+        ("codex", "CODEX_HOME"),
+        ("claude", "CLAUDE_CONFIG_DIR"),
+        ("qoder-cli", "TURNRAFT_QODER_HOME"),
+        ("trae", "TURNRAFT_TRAE_STORAGE"),
+        ("cursor", "TURNRAFT_CURSOR_HOME"),
+        ("opencode", "TURNRAFT_OPENCODE_DB"),
+        ("new-qoder", "TURNRAFT_NEW_QODER_DB"),
+    ];
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_turnraft"));
+        cmd.current_dir(&work)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .envs(vars.map(|(_, name)| (name, relative)))
+            .env("QODER_CONFIG_DIR", &home)
+            .env("OPENCODE_CONFIG_DIR", relative);
+        cmd
+    };
+    let read = |args: &[&str]| {
+        let out = command().args(args).arg("--json").output().unwrap();
+        assert!(out.status.success(), "{args:?} {:?}", out.stderr);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            !text.contains("private-profile") && !text.contains("private example"),
+            "{args:?}"
+        );
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let report = read(&["doctor"]);
+    let list = read(&["list"]);
+    assert_eq!(list["unreadable"], 7);
+    assert_eq!(list["sessions"], serde_json::json!([]));
+    for (agent, name) in vars {
+        let row = report["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agent"] == agent)
+            .unwrap();
+        assert_eq!(row["storage"], "relative");
+        assert_eq!(row["storage_env"], name);
+        assert_eq!(list["issues"][agent]["relative"], 1);
+    }
+    let scoped = read(&["list", "--agent", "codex", "--issues-only"]);
+    assert_eq!(scoped["unreadable"], 1);
+    assert_eq!(
+        scoped["issues"],
+        serde_json::json!({"codex":{"relative":1}})
+    );
+    let skills = read(&["skills", "list"]);
+    assert_eq!(skills["items"], serde_json::json!([]));
+    assert_eq!(skills["warnings"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        read(&["pets", "list"])["warnings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let key = format!("codex:{id}");
+    for args in [
+        vec!["codex-check", &key, "--refresh"],
+        vec!["preview", &key],
+    ] {
+        let result = command().args(args).output().unwrap();
+        assert!(!result.status.success());
+        let message = String::from_utf8(result.stderr).unwrap();
+        assert!(!message.contains("private") && !message.contains("panicked"));
+    }
+    // The same files are available when the profile is explicitly absolute.
+    let out = command()
+        .env("CODEX_HOME", work.join(relative))
+        .args(["list", "--agent", "codex", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let ok: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ok["sessions"][0]["key"], key);
+    assert_eq!(ok["unreadable"], 0);
+    let out = command()
+        .env("CODEX_HOME", "")
+        .args(["preview", &key, "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let ok: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ok["targets"], serde_json::json!([]));
+    assert!(!work.join(relative).join("projects").exists());
+}
+
+#[test]
+fn storage_overrides_distinguish_empty_relative_and_absolute_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let output = doctor(&home)
+        .env("QODER_CONFIG_DIR", "private-relative")
+        .env("TURNRAFT_QODER_HOME", "")
+        .env("CODEX_HOME", "")
+        .env("XDG_DATA_HOME", &home)
+        .env("XDG_CONFIG_HOME", "private-relative")
+        .arg("--json")
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = |name: &str| {
+        value["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == name)
+            .unwrap()
+    };
+    assert_eq!(row("qoder-cli")["storage_env"], "QODER_CONFIG_DIR");
+    assert_eq!(row("qoder-cli")["storage"], "relative");
+    assert_eq!(row("opencode")["storage_env"], "XDG_DATA_HOME");
+    assert!(row("codex").get("storage_env").is_none());
+    assert!(row("trae").get("storage_env").is_none());
+    assert!(!value.to_string().contains("private"));
+}

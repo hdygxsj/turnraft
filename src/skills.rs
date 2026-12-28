@@ -1,6 +1,6 @@
 //! Local SKILL.md packages. Clients supply identifiers, never filesystem paths.
 pub mod plugins;
-use crate::home;
+use crate::locations::client_home;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,24 +55,27 @@ pub enum Operation {
     Enable,
 }
 
-pub struct Skills(Vec<Root>);
+pub struct Skills {
+    roots: Vec<Root>,
+    warnings: Vec<String>,
+}
 
 impl Skills {
     pub fn local() -> Result<Self> {
         let base = dirs::home_dir().context("Cannot locate home directory")?;
-        let codex = home("CODEX_HOME", base.join(".codex"));
+        let codex = client_home("codex", base.join(".codex"));
         let config = crate::config_root(&base);
-        let qoder = home(
-            "TURNRAFT_QODER_HOME",
-            home("QODER_CONFIG_DIR", base.join(".qoder")),
-        );
-        Ok(Self(vec![
+        let qoder = client_home("qoder-cli", base.join(".qoder"));
+        let mut roots = vec![
             Root::user("codex", &codex),
-            Root::user("claude", &home("CLAUDE_CONFIG_DIR", base.join(".claude"))),
+            Root::user("claude", &client_home("claude", base.join(".claude"))),
             Root::user("qoder-cli", &qoder),
             Root::user(
                 "opencode",
-                &home("OPENCODE_CONFIG_DIR", config.join("opencode")),
+                &std::env::var_os("OPENCODE_CONFIG_DIR")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| config.join("opencode")),
             ),
             Root::user("cursor", &base.join(".cursor")),
             Root::user("trae", &base.join(".trae")),
@@ -87,25 +90,36 @@ impl Skills {
                 path: base.join(".cursor/skills-cursor"),
                 builtin: true,
             },
-        ]))
+        ];
+        let mut warnings = Vec::new();
+        roots.retain(|root| {
+            if root.path.is_absolute() {
+                return true;
+            }
+            if !root.builtin {
+                warnings.push(format!("{}: use an absolute skills directory", root.app));
+            }
+            false
+        });
+        Ok(Self { roots, warnings })
     }
     fn root(&self, app: &str) -> Result<&Root> {
         let app = match app {
             "new-qoder" | "qoder" => "qoder-cli",
             other => other,
         };
-        self.0
+        self.roots
             .iter()
             .find(|r| r.app == app)
             .context("Unknown skill source")
     }
     pub fn list(&self) -> Catalog {
         let mut list = Catalog {
-            roots: self.0.clone(),
+            roots: self.roots.clone(),
             items: vec![],
-            warnings: vec![],
+            warnings: self.warnings.clone(),
         };
-        for root in &self.0 {
+        for root in &self.roots {
             for disabled in [false, true] {
                 if disabled && root.builtin {
                     continue;
@@ -173,7 +187,7 @@ impl Skills {
         );
         let source = self.root(&key.app)?.app;
         let targets = self
-            .0
+            .roots
             .iter()
             .filter(|r| !r.builtin && r.app != source)
             .filter(|r| self.available(r, &skill).is_ok())
@@ -493,7 +507,7 @@ impl Skills {
             ] {
                 let root = p.join(dir);
                 if !root.is_symlink() {
-                    lib.0.push(Root::user(app, &root));
+                    lib.roots.push(Root::user(app, &root));
                 }
             }
         }

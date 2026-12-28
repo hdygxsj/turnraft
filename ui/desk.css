@@ -496,6 +496,9 @@ body:has(#workspace:not([hidden])) {
   }
 }
 
+.desk-sheet.diagnostics {
+  width: min(690px, 92vw);
+}
 .diagnostics .desk-body {
   gap: 10px;
   font-size: 13px;
@@ -519,6 +522,17 @@ body:has(#workspace:not([hidden])) {
   padding: 9px 8px;
   border-bottom: 1px solid var(--rule);
 }
+@media (max-height: 600px) {
+  .desk-sheet.diagnostics {
+    padding: 18px 22px;
+  }
+  .diagnostics h2 {
+    margin-bottom: 10px;
+  }
+  .diagnostic-table th, .diagnostic-table td {
+    padding-block: 5px;
+  }
+}
 .diagnostic-table thead {
   background: var(--rail);
   color: var(--muted);
@@ -536,7 +550,23 @@ body:has(#workspace:not([hidden])) {
 .diagnostic-status.present {
   color: var(--green);
 }
-.diagnostic-status:is(.symlink, .wrong_type, .inaccessible) {
+.diagnostic-env {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.diagnostic-warning {
+  background: var(--wash);
+  border-inline-start: 3px solid var(--claude);
+  padding: 9px 12px;
+  line-height: 1.5;
+}
+.diagnostic-table tr:has(.relative) .diagnostic-env {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.diagnostic-table tr:has(.relative) .diagnostic-env,
+.diagnostic-status:is(.symlink, .wrong_type, .inaccessible, .relative) {
   color: var(--claude);
 }
 .diagnostic-mode code {

@@ -401,7 +401,8 @@ Assignments and results: {}"#,
         // Claim the native writer before persisting the user input or running a
         // member. A busy desktop thread leaves the draft and approval intact.
         let native = if self.use_native_codex() {
-            let home = &crate::Library::local()?.homes["codex"];
+            let library = crate::Library::local()?;
+            let home = library.session_home("codex")?;
             let mut server = runner::CodexServer::launch(home, &self.team.workspace, Some(&stop))?;
             let settings = destination::Destination::settings(&mut server, &self.team.workspace)?;
             let pinned = self.pinned_provider(home)?;

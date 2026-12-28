@@ -594,7 +594,9 @@ impl Library {
             }
         }
         for app in ["new-qoder", "opencode"] {
-            if let Some(p) = self.homes.get(app) {
+            if self.relative_root(app) {
+                unreadable += 1;
+            } else if let Some(p) = self.homes.get(app) {
                 if p.exists() && logs.db(app, p).is_err() {
                     unreadable += 1
                 }

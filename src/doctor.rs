@@ -18,6 +18,9 @@ pub struct Diagnostics {
 struct Agent {
     agent: &'static str,
     storage: &'static str,
+    // Only names selected from the built-in allowlist, never environment values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage_env: Option<&'static str>,
     cli: Option<bool>,
 }
 
@@ -38,16 +41,21 @@ impl Library {
             agents.push(Agent {
                 agent,
                 storage,
+                storage_env: self.overrides.get(agent).copied(),
                 cli: teams::cli_available(agent),
             })
         };
         for adapter in ADAPTERS {
-            if let Some(home) = self.homes.get(adapter.name()) {
+            if self.relative_root(adapter.name()) {
+                record(adapter.name(), "relative");
+            } else if let Some(home) = self.homes.get(adapter.name()) {
                 record(adapter.name(), inspect(&home.join(adapter.root()), true));
             }
         }
         for store in STORES {
-            if let Some(home) = self.homes.get(store.name()) {
+            if self.relative_root(store.name()) {
+                record(store.name(), "relative");
+            } else if let Some(home) = self.homes.get(store.name()) {
                 let dir = store.session_directory(home);
                 record(
                     store.name(),
@@ -64,9 +72,10 @@ impl Library {
             } else {
                 "exec"
             },
-            custom_codex_home: self.homes.get("codex").is_some_and(|path| {
-                dirs::home_dir().is_some_and(|home| *path != home.join(".codex"))
-            }),
+            custom_codex_home: self.relative_root("codex")
+                || self.homes.get("codex").is_some_and(|path| {
+                    dirs::home_dir().is_some_and(|home| *path != home.join(".codex"))
+                }),
             agents,
         }
     }
@@ -74,31 +83,50 @@ impl Library {
 
 impl fmt::Display for Diagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let relative_codex = self
+            .agents
+            .iter()
+            .any(|a| a.agent == "codex" && a.storage == "relative");
         writeln!(f, "Turnraft {}  {} / {}", self.version, self.os, self.arch)?;
         writeln!(
             f,
             "New Codex chats: {}  CODEX_HOME: {}",
             self.codex_chat,
-            if self.custom_codex_home {
+            if relative_codex {
+                "relative (skipped)"
+            } else if self.custom_codex_home {
                 "custom"
             } else {
                 "default"
             }
         )?;
-        writeln!(f, "{:<14} {:<16} Team CLI", "Agent", "Session storage")?;
+        writeln!(
+            f,
+            "{:<14} {:<16} {:<10} Storage override",
+            "Agent", "Session storage", "Team CLI"
+        )?;
         for a in &self.agents {
             let cli = match a.cli {
                 None => "n/a",
                 Some(true) => "found",
                 Some(false) => "missing",
             };
-            writeln!(f, "{:<14} {:<16} {cli}", a.agent, a.storage)?;
+            writeln!(
+                f,
+                "{:<14} {:<16} {cli:<10} {}",
+                a.agent,
+                a.storage,
+                a.storage_env.unwrap_or("-")
+            )?;
         }
         writeln!(
             f,
             "Metadata only. No sessions opened, agents launched or logins tested."
         )?;
-        if self.custom_codex_home {
+        if self.agents.iter().any(|a| a.storage == "relative") {
+            writeln!(f, "Relative storage paths were skipped. Set the indicated variables to absolute paths and restart Turnraft.")?;
+        }
+        if self.custom_codex_home && !relative_codex {
             writeln!(f, "Check that Turnraft and Codex use the same CODEX_HOME.")?;
         }
         if self

@@ -46,6 +46,8 @@ To leave out every embedded image, add `--exclude-all-images` to `copy` or `copy
 ./turnraft copy codex:UUID --to claude --exclude-image 1,3 --review TOKEN
 ```
 
+Compare `./turnraft doctor --json` with desktop diagnostics when a chat is missing. The optional `storage_env` field identifies the selected environment variable without exposing its value. With `storage: "relative"`, Turnraft skips that agent for session reads and writes. Set the named variable to an absolute path or unset it before retrying. Other agents remain available. Empty overrides count as unset. For Qoder CLI, `TURNRAFT_QODER_HOME` takes priority over `QODER_CONFIG_DIR`.
+
 The default homes include `~/.codex` and `~/.claude`. Use `CODEX_HOME` or `CLAUDE_CONFIG_DIR` to override them. OpenCode uses `$XDG_DATA_HOME/opencode/opencode.db` with a fallback under `~/.local/share`. Turnraft ignores relative XDG directories. The Linux CLI is tested on synthetic stores. Actual desktop client paths and schema versions can vary.
 
 For profiles already saved on this machine, inspect the profile IDs and preview a switch or restore. To apply, repeat the exact command with `--version` followed by its preview token. Use `--keep-edits` only when status reports `"recovery": "available"`. This restores API fields while retaining unrelated changes. Both native settings and local snapshots can contain plaintext keys.

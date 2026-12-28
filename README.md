@@ -18,7 +18,7 @@ cargo build --release --locked
 ./target/release/turnraft list
 ```
 
-第一次打开没看到会话？在[首次启动界面](docs/first-launch-zh.png)点「环境诊断」，检查客户端的本地存储。若左下角显示[扫描异常](docs/guide.md#排查会话列表缺失)，点开可按 Agent 查看原因。终端运行 `turnraft list --issues-only` 可只看异常，输出不含会话标题、ID 或路径。
+第一次打开没看到会话？在[首次启动界面](docs/first-launch-zh.png)点「环境诊断」，检查客户端的本地存储。在[位置来源](docs/diagnostics.png)一列对照终端与桌面端使用的环境变量。若左下角显示[扫描异常](docs/guide.md#排查会话列表缺失)，点开可按 Agent 查看原因。终端运行 `turnraft list --issues-only` 可只看异常，输出不含会话标题、ID 或路径。
 
 Linux 目前仅提供命令行预览版，已用合成数据验证存储读写。[查看 Linux 打包与检查步骤](CONTRIBUTING.md#linux-命令行)
 

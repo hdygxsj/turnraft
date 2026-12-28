@@ -44,7 +44,12 @@ async function check(browser, zh) {
         ...args.keys.flatMap(key => ["--only", key])).items;
     return {};
   });
-  await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } }; });
+  await page.addInitScript(() => {
+    window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async text => { window.reportCopy = text; } },
+    });
+  });
   const shot = async name => page.screenshot({ path: "target/" + name + "-" + lang + ".png", animations: "disabled" });
   const notice = page.locator("#notice-actions");
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
@@ -54,6 +59,30 @@ async function check(browser, zh) {
   await shot("first-launch");
   await notice.locator(".secondary").click();
   await page.locator(".diagnostic-table").waitFor();
+  const diagnostics = page.locator(".diagnostics[open]");
+  const recheck = diagnostics.getByRole("button", { name: zh ? "重新检查" : "Check again" });
+  env.CODEX_HOME = "private-relative";
+  env.CLAUDE_CONFIG_DIR = join(home, "private-absolute");
+  await recheck.click();
+  await diagnostics.locator(".diagnostic-warning").waitFor();
+  assert.equal(await diagnostics.locator("tr:has(.relative) code").innerText(), "CODEX_HOME");
+  assert.equal(await diagnostics.locator(".diagnostic-env").count(), 3);
+  assert(await diagnostics.locator(".desk-body").evaluate(b => b.scrollWidth <= b.clientWidth));
+  assert(await diagnostics.locator(".diagnostic-table").evaluate(table =>
+    table.rows.length === 8 &&
+    table.getBoundingClientRect().bottom <= table.closest(".desk-body").getBoundingClientRect().bottom));
+  await page.mouse.move(0, 0);
+  await shot("storage-roots");
+  await diagnostics.getByRole("button", { name: zh ? "复制诊断报告" : "Copy report" }).click();
+  const copied = await page.evaluate(() => window.reportCopy);
+  assert.deepEqual(JSON.parse(copied), cli("doctor"));
+  assert(!copied.includes(home) && !copied.includes("private"));
+  assert(!(await diagnostics.innerText()).includes("private"));
+  delete env.CODEX_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
+  await recheck.click();
+  await diagnostics.locator(".diagnostic-table").waitFor();
+  assert.equal(await diagnostics.locator(".diagnostic-warning").count(), 0);
   await page.keyboard.press("Escape");
   assert.deepEqual(fs.readdirSync(home), []);
   fs.mkdirSync(dir, { recursive: true });

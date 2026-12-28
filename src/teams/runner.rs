@@ -32,6 +32,25 @@ fn client(id: &str) -> Result<&str> {
 }
 
 pub(super) fn locate(agent: &str) -> Result<(PathBuf, OsString)> {
+    // Native commands can start in a different workspace than Turnraft.
+    // Do not let relative home overrides select a different client profile.
+    let variables: &[&str] = match agent {
+        "codex" => &["CODEX_HOME"],
+        "claude" => &["CLAUDE_CONFIG_DIR"],
+        "qoder-cli" => &["QODER_CONFIG_DIR"],
+        "opencode" => &["OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"],
+        _ => &[],
+    };
+    for name in variables {
+        ensure!(
+            std::env::var_os(name).is_none_or(|v| v.is_empty() || Path::new(&v).is_absolute()),
+            "Set {name} to an absolute path and restart Turnraft"
+        );
+    }
+    find_client(agent)
+}
+
+fn find_client(agent: &str) -> Result<(PathBuf, OsString)> {
     let (_, name) = CLIENTS
         .iter()
         .find(|(key, _)| *key == agent)
@@ -48,7 +67,7 @@ pub(crate) fn cli_available(agent: &str) -> Option<bool> {
     CLIENTS
         .iter()
         .find(|(key, _)| *key == agent)
-        .map(|_| locate(agent).is_ok())
+        .map(|_| find_client(agent).is_ok())
 }
 
 pub(super) fn clients() -> Value {

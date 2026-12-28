@@ -144,7 +144,7 @@ impl Job {
 
     pub(super) fn sync_codex(&mut self) -> Result<()> {
         if let Some(link) = self.codex.as_ref().filter(|c| c.native.is_some()) {
-            return runner::index_codex(&Library::local()?.homes["codex"], link.id);
+            return runner::index_codex(Library::local()?.session_home("codex")?, link.id);
         }
         ensure!(
             self.ready_for_codex(),
@@ -169,7 +169,8 @@ impl Job {
                 cursor = start;
             }
         }
-        let home = &Library::local()?.homes["codex"];
+        let library = Library::local()?;
+        let home = library.session_home("codex")?;
         let dest = adapter("codex")?;
         let created = chrono::DateTime::from_timestamp_millis(self.created)
             .context("Invalid creation time")?;
@@ -278,7 +279,9 @@ impl Job {
         if self.chat.is_none() || self.codex.is_none() {
             return None;
         }
-        let path = self.rollout(&Library::local().ok()?.homes["codex"]).ok()?;
+        let path = self
+            .rollout(Library::local().ok()?.session_home("codex").ok()?)
+            .ok()?;
         let meta = path.symlink_metadata().ok()?;
         Some(format!(
             "{}-{}",
@@ -295,7 +298,7 @@ impl Job {
     // decisions, approvals or model prompts. Codex owns the actual history.
     pub(super) fn codex_history(&self) -> Result<(Value, Option<String>)> {
         let link = self.codex.as_ref().context("Missing Codex link")?;
-        let path = self.rollout(&Library::local()?.homes["codex"])?;
+        let path = self.rollout(Library::local()?.session_home("codex")?)?;
         let meta = path
             .symlink_metadata()
             .context("Codex thread unavailable or archived")?;
@@ -506,7 +509,7 @@ impl Job {
             .as_ref()
             .and_then(|link| link.destination.as_ref());
         let pinned = if old.is_some_and(|d| d.pinned) {
-            self.pinned_provider(&Library::local()?.homes["codex"])?
+            self.pinned_provider(Library::local()?.session_home("codex")?)?
         } else {
             None
         };
@@ -531,7 +534,8 @@ impl Job {
     ) -> Result<String> {
         use destination::Destination;
         let workspace = &self.team.workspace;
-        let home = &Library::local()?.homes["codex"];
+        let library = Library::local()?;
+        let home = library.session_home("codex")?;
         let write = self.team.writers.contains(&self.current);
         ensure!(
             workspace.canonicalize()? == *workspace,

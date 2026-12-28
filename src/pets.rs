@@ -313,8 +313,8 @@ fn base() -> Result<PathBuf> {
     Ok(dirs::home_dir().context("Missing home")?.join(".turnraft"))
 }
 fn roots() -> Result<[(&'static str, PathBuf); 3]> {
-    let codex = crate::home(
-        "CODEX_HOME",
+    let codex = crate::locations::client_home(
+        "codex",
         dirs::home_dir().context("Missing home")?.join(".codex"),
     );
     Ok([
@@ -342,6 +342,7 @@ pub fn by_id(id: &str) -> Result<Pack> {
         .into_iter()
         .find(|(k, _)| *k == kind)
         .context("Unknown directory")?;
+    ensure!(root.is_absolute(), "Use an absolute pet directory");
     directory(&root)?;
     let path = root.join(dir);
     directory(&path)?;
@@ -355,6 +356,10 @@ pub fn catalog() -> Result<Value> {
     let mut list = vec![];
     let mut warnings = vec![];
     for (kind, root) in roots()? {
+        if !root.is_absolute() {
+            warnings.push(format!("{kind}: use an absolute pet directory"));
+            continue;
+        }
         if !root.try_exists()? {
             continue;
         }

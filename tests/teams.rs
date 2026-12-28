@@ -2263,3 +2263,30 @@ exit 1
     );
     assert!(fs::read(f.home.join("received")).unwrap().is_empty());
 }
+
+#[test]
+fn relative_client_profiles_stop_dispatch_before_any_client_starts() {
+    let f = Fixture::new();
+    let team = f.team();
+    for variable in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "QODER_CONFIG_DIR",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG",
+    ] {
+        let out = f
+            .cmd()
+            .env(variable, "private-relative")
+            .args(["plan", &team, "Read this project"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{variable}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains(variable) && !error.contains("private-relative"),
+            "{error}"
+        );
+        assert!(!f.home.join("log").exists());
+    }
+}

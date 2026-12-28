@@ -168,7 +168,7 @@ pub fn claude_resume(
         "Team or permissions changed"
     );
     let library = Library::local()?;
-    let config = &library.homes["claude"];
+    let config = library.session_home("claude")?;
     ensure!(config.is_absolute(), "Invalid configuration directory");
     let exe = runner::locate("claude")?.0;
     let mut args = Vec::new();
@@ -192,7 +192,7 @@ fn open_member(agent: &str, id: Uuid) -> Result<(File, fs::Metadata)> {
         .filter(|f| f.key == key);
     let source = files.next().context(UNAVAILABLE)?;
     ensure!(files.next().is_none(), "Ambiguous member thread");
-    check_directories(&source.path, &lib.homes[agent])?;
+    check_directories(&source.path, lib.session_home(agent)?)?;
     let (file, meta) = open_transcript(&source.path).context(UNAVAILABLE)?;
     ensure!(
         meta.len() <= 256 * 1024 * 1024,

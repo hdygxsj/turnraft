@@ -76,6 +76,9 @@ impl std::fmt::Display for ScanIssues {
                 let hint = match *reason {
                     "duplicate_id" => "conflicting entries. Check for duplicate session IDs",
                     "symlink" => "symlinked session roots. Use the actual storage location",
+                    "relative" => {
+                        "relative storage overrides. Run turnraft doctor and use absolute paths"
+                    }
                     "wrong_type" => "unexpected storage types. Check the configured location",
                     "store" => "unreadable stores. Check permissions and client format",
                     "workspace" => "unreadable workspace maps. Check workspace.json",

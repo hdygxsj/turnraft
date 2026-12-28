@@ -177,7 +177,7 @@ pub(super) fn history(
 // executable would open. Never create a new session there by accident.
 fn native_location() -> Result<bool> {
     let home = dirs::home_dir().context(UNAVAILABLE)?;
-    Ok(Library::local()?.homes["opencode"]
+    Ok(Library::local()?.session_home("opencode")?
         == crate::xdg_root("XDG_DATA_HOME", home.join(".local/share")).join("opencode/opencode.db")
         && ["OPENCODE_DB", "OPENCODE_DATABASE", "OPENCODE_SERVER_URL"]
             .iter()
@@ -210,7 +210,7 @@ fn read(
         INVALID
     );
     let lib = Library::local()?;
-    let mut db = crate::stores::open(&lib.homes["opencode"], false).context(UNAVAILABLE)?;
+    let mut db = crate::stores::open(lib.session_home("opencode")?, false).context(UNAVAILABLE)?;
     let tx = db.transaction()?;
     read_db(&tx, workspace, link, member, bind, before, stops)
 }

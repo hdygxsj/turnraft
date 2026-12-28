@@ -7,6 +7,7 @@ pub use opencode::OpenCodeFormat;
 mod recovery;
 pub mod vault;
 use super::*;
+use crate::locations::client_home;
 use serde::Deserialize;
 use serde_json::json;
 use tempfile::NamedTempFile;
@@ -358,13 +359,9 @@ impl Config {
         let base = dirs::home_dir().context("Missing home")?;
         let mut layers = Vec::new();
         let path = match app.as_str() {
-            "codex" => home("CODEX_HOME", base.join(".codex")).join("config.toml"),
-            "claude" => home("CLAUDE_CONFIG_DIR", base.join(".claude")).join("settings.json"),
-            "qoder-cli" => home(
-                "TURNRAFT_QODER_HOME",
-                home("QODER_CONFIG_DIR", base.join(".qoder")),
-            )
-            .join("settings.json"),
+            "codex" => client_home("codex", base.join(".codex")).join("config.toml"),
+            "claude" => client_home("claude", base.join(".claude")).join("settings.json"),
+            "qoder-cli" => client_home("qoder-cli", base.join(".qoder")).join("settings.json"),
             "opencode" => {
                 let dir = config_root(&base).join("opencode");
                 let explicit = std::env::var_os("OPENCODE_CONFIG")

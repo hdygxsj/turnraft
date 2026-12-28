@@ -6,6 +6,7 @@ function diagnosticTable(agents) {
   for (const label of [
     "Agent",
     txt("会话存储", "Session storage"),
+    txt("位置来源", "Location source"),
     txt("协作 CLI", "Team CLI"),
   ]) {
     const th = el("th", "", label);
@@ -16,25 +17,28 @@ function diagnosticTable(agents) {
     present: txt("已找到", "Found"),
     missing: txt("未找到", "Not found"),
     symlink: txt("已跳过符号链接", "Symlink skipped"),
+    relative: txt("已跳过相对路径", "Relative path skipped"),
     wrong_type: txt("路径类型不符", "Wrong path type"),
     inaccessible: txt("无法访问", "Inaccessible"),
     unsupported: txt("不适用", "N/A"),
   };
   const body = table.createTBody();
-  for (const { agent, storage, cli } of agents) {
+  for (const { agent, storage, storage_env, cli } of agents) {
     const row = body.insertRow();
     const th = el("th");
     th.scope = "row";
     th.append(badge(agent));
     row.append(th);
-    for (const key of [
-      storage,
-      cli === null ? "unsupported" : cli ? "present" : "missing",
-    ]) {
+    function addStatus(key) {
       row
         .insertCell()
         .append(el("span", "diagnostic-status " + key, status[key]));
     }
+    addStatus(storage);
+    row.insertCell().append(storage_env
+      ? el("code", "diagnostic-env", storage_env)
+      : el("span", "diagnostic-status", txt("默认", "Default")));
+    addStatus(cli === null ? "unsupported" : cli ? "present" : "missing");
   }
   return table;
 }
@@ -77,16 +81,22 @@ function showDiagnostics() {
         txt("新建 Codex 协作对话", "New Codex team chats"),
       );
       mode.append(el("code", "", report.codex_chat));
-      body.replaceChildren(version, diagnosticTable(report.agents), mode);
+      body.replaceChildren(version);
+      if (report.agents.some((a) => a.storage === "relative"))
+        body.append(el("div", "diagnostic-warning", txt(
+          "请将标出的环境变量改为绝对路径，再重启 Turnraft。已跳过的来源不会改用默认目录。",
+          "Set the highlighted variables to absolute paths and restart Turnraft. Skipped sources do not fall back to default locations.",
+        )));
+      body.append(diagnosticTable(report.agents), mode);
       const note = (cn, en) =>
         body.append(el("div", "diagnostic-note", txt(cn, en)));
-      if (report.custom_codex_home)
+      if (report.custom_codex_home && !report.agents.some((a) => a.agent === "codex" && a.storage === "relative"))
         note(
           "已自定义 CODEX_HOME。若找不到协作对话，请确认 Codex 与 Turnraft 使用同一目录。",
           "Custom CODEX_HOME. For missing chats, check that Codex and Turnraft use the same directory.",
         );
       if (
-        report.agents.some((a) => !["present", "missing"].includes(a.storage))
+        report.agents.some((a) => !["present", "missing", "relative"].includes(a.storage))
       )
         note(
           "请核对会话路径的类型和访问权限。Turnraft 会跳过指向其他位置的会话根目录。",
@@ -210,6 +220,10 @@ function projectScanIssues(filter) {
 
 function appendIssueGroups(body, sources) {
   const reasons = {
+    relative: [
+      txt("已跳过相对路径", "Relative path skipped"),
+      txt("在「环境诊断」查看变量名，改用绝对路径后重启 Turnraft。", "Find the variable in Diagnostics. Set an absolute path and restart Turnraft."),
+    ],
     duplicate_id: [
       txt("ID 重复的记录", "Entries with duplicate IDs"),
       txt("同一 ID 对应多条记录，已全部跳过。先备份，再核对是否有重复的会话文件。", "All conflicting entries were skipped. Back up your data and check for duplicate session files."),

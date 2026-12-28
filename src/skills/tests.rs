@@ -35,7 +35,10 @@ impl Store {
         };
         Self {
             _tmp: tmp,
-            lib: Skills(vec![source, target, system]),
+            lib: Skills {
+                roots: vec![source, target, system],
+                warnings: vec![],
+            },
             key,
             dest: Operation::Copy {
                 to: "claude".into(),

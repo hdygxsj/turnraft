@@ -4,6 +4,7 @@ pub use activity::ActivityHistory;
 mod adapters;
 mod doctor;
 mod executables;
+mod locations;
 pub use doctor::Diagnostics;
 mod history;
 mod image_review;
@@ -142,18 +143,12 @@ pub struct Receipt {
 pub struct Library {
     journal: copies::Journal,
     homes: HashMap<&'static str, PathBuf>,
+    overrides: HashMap<&'static str, &'static str>,
 }
 struct Source {
     key: String,
     path: PathBuf,
     app: &'static dyn Adapter,
-}
-
-fn home(variable: &str, default: PathBuf) -> PathBuf {
-    std::env::var_os(variable)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(default)
 }
 
 // XDG variables must be absolute. Relative values could accidentally point
@@ -178,48 +173,10 @@ fn desktop_config_root(base: &Path) -> PathBuf {
 }
 
 impl Library {
-    pub fn local() -> Result<Self> {
-        let base = dirs::home_dir().context("Cannot locate your home directory")?;
-        let support = desktop_config_root(&base);
-        let mut lib = Self::new(
-            home("CLAUDE_CONFIG_DIR", base.join(".claude")),
-            home("CODEX_HOME", base.join(".codex")),
-        );
-        lib.journal = copies::Journal::local(base.join(".turnraft"));
-        let data = xdg_root("XDG_DATA_HOME", base.join(".local/share"));
-        lib.homes.extend([
-            ("cursor", home("TURNRAFT_CURSOR_HOME", base.clone())),
-            (
-                "qoder-cli",
-                home(
-                    "TURNRAFT_QODER_HOME",
-                    home("QODER_CONFIG_DIR", base.join(".qoder")),
-                ),
-            ),
-            (
-                "new-qoder",
-                home(
-                    "TURNRAFT_NEW_QODER_DB",
-                    support.join("com.qoder.app.stable/main.sqlite"),
-                ),
-            ),
-            (
-                "opencode",
-                home("TURNRAFT_OPENCODE_DB", data.join("opencode/opencode.db")),
-            ),
-            (
-                "trae",
-                home(
-                    "TURNRAFT_TRAE_STORAGE",
-                    support.join("Trae/User/workspaceStorage"),
-                ),
-            ),
-        ]);
-        Ok(lib)
-    }
     pub fn new(claude: PathBuf, codex: PathBuf) -> Self {
         Self {
             journal: copies::Journal::default(),
+            overrides: HashMap::new(),
             homes: HashMap::from([("claude", claude), ("codex", codex)]),
         }
     }
@@ -256,7 +213,9 @@ impl Library {
             if agent.is_some_and(|name| name != app.name()) {
                 continue;
             }
-            if let Some(home) = self.homes.get(app.name()) {
+            if self.relative_root(app.name()) {
+                issues.record(app.name(), "relative");
+            } else if let Some(home) = self.homes.get(app.name()) {
                 issues.visit_jsonl(app.name(), &home.join(app.root()), 4, |relative, path| {
                     visit(app, relative, path)
                 });
@@ -267,7 +226,7 @@ impl Library {
 
     /// A known agent can have no local data on a fresh installation.
     pub fn has_agent(&self, agent: &str) -> bool {
-        self.homes.contains_key(agent)
+        self.homes.contains_key(agent) || self.overrides.contains_key(agent)
     }
 
     pub fn list(&self) -> Catalog {
@@ -306,6 +265,9 @@ impl Library {
                 continue;
             }
             let Some(path) = self.homes.get(app) else {
+                if self.relative_root(app) {
+                    issues.record(app, "relative");
+                }
                 continue;
             };
             let directory = store.session_directory(path);
@@ -457,11 +419,17 @@ impl Library {
             .and_then(|s| s.writer())
         {
             plan.chat.prepare(writer.format(), &plan.excluded)?;
-            return writer.save(&self.homes[to], &plan.chat, count, preservation, &slot);
+            return writer.save(
+                self.session_home(to)?,
+                &plan.chat,
+                count,
+                preservation,
+                &slot,
+            );
         }
         let dest = adapter(to)?;
         plan.chat.prepare(dest.format(), &plan.excluded)?;
-        let home = &self.homes[to];
+        let home = self.session_home(to)?;
         let now = Utc::now();
         let id = Uuid::new_v4();
         let relative =

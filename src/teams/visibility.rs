@@ -283,6 +283,7 @@ impl Library {
             project.is_absolute() && project.parent().is_some(),
             "Choose an absolute project folder"
         );
+        let home = self.session_home("codex")?;
         let (files, unreadable) = self.sources_for(Some("codex"));
         ensure!(unreadable == 0, "Unable to scan all Codex session folders");
         // Restrict the operation to the session header, even if later turns
@@ -290,9 +291,7 @@ impl Library {
         let mut requested = BTreeSet::new();
         for file in &files {
             let id = session_id(&file.key)?;
-            if Rollout::load(&file.path, &self.homes["codex"], id)
-                .is_ok_and(|r| r.project == project)
-            {
+            if Rollout::load(&file.path, home, id).is_ok_and(|r| r.project == project) {
                 requested.insert(id);
             }
         }
@@ -329,8 +328,8 @@ impl Library {
         refresh: bool,
     ) -> Result<Checks> {
         use CodexStatus::*;
-        let home = &self.homes["codex"];
-        let custom_home = dirs::home_dir().is_none_or(|p| p.join(".codex") != *home);
+        let home = self.session_home("codex")?;
+        let custom_home = dirs::home_dir().is_none_or(|p| p.join(".codex") != home);
         let mut local = Files::new();
         let mut results = Checks::new();
         let mut pending = requested;

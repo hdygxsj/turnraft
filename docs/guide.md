@@ -1170,8 +1170,13 @@ turnraft list --agent codex --issues-only --json
 
 ![环境诊断](diagnostics.png)
 
+「位置来源」显示默认目录或选中该位置的环境变量名。与终端中的 `turnraft doctor` 对照，确认两个入口是否使用了相同的变量。报告省略变量值，名称相同也可能指向不同的目录。只在本机核对实际路径。
+
+`doctor --json` 中，设置了覆盖变量的 Agent 会带有 `storage_env`。若 `storage` 为 `relative`，会话列表会计入一次扫描异常，复制时也不能选择这个目标。其余 Agent 不受影响。
+
 | 现象 | 下一步 |
 | --- | --- |
+| 已跳过相对路径 | 将标出的变量改成绝对路径，重启 Turnraft。若希望改用默认位置，先取消该变量。 |
 | 会话存储未找到 | 在相应客户端完成一次对话，检查下方存储位置，再刷新项目。 |
 | 存储已找到但没有会话 | 检查来源、项目筛选、读取权限和客户端版本。诊断不会打开数据库验证表结构。 |
 | 协作 CLI 未找到 | 确认终端能找到对应的 `codex`、`claude`、`qodercli` 或 `opencode`。比较桌面与终端中的诊断结果。 |
@@ -1250,6 +1255,8 @@ turnraft copy-project "$HOME/Projects/bookstore" --from codex --to claude --excl
 | OpenCode | `~/.local/share/opencode/opencode.db` | `TURNRAFT_OPENCODE_DB`，也遵循 `XDG_DATA_HOME` |
 | TRAE | `~/Library/Application Support/Trae/User/workspaceStorage` | `TURNRAFT_TRAE_STORAGE` |
 | Cursor | 主目录下的 `.cursor/projects` 和 `Library/Application Support/Cursor/User/workspaceStorage` | `TURNRAFT_CURSOR_HOME` 指向两者共同所在的用户主目录 |
+
+上表中的专用覆盖变量必须使用绝对路径。例如用 `export CODEX_HOME="$HOME/.codex-work"` 指定另一个 Codex 目录。空值视为未设置。Qoder CLI 优先使用 `TURNRAFT_QODER_HOME`，其次是 `QODER_CONFIG_DIR`。从 0.100.0 起，如果选中的变量是相对路径，Turnraft 会跳过该来源，保留原有文件。修正路径前不会尝试其他目录。技能和桌宠也会跳过相对路径。协作客户端遇到相对配置目录时会在启动前停止。
 
 通过 Finder 启动的应用可能不会继承终端环境变量。
 
