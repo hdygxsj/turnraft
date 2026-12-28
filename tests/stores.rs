@@ -758,3 +758,161 @@ fn image_selection_rechecks_initial_user_record_for_structured_targets() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("Destination unavailable"));
 }
+
+#[test]
+fn new_qoder_stores_parallel_tools_and_restores_result_order() {
+    let f = Fixture::new();
+    let source = parallel_source(&f);
+    let p = f.run(&["preview", &source]);
+    let report = &p["preservation"]["new-qoder"];
+    assert_eq!(report["native_pairs"], 3);
+    assert_eq!(report["tool_text"], 0);
+    assert_eq!(report["omitted_images"], 4);
+    assert_eq!(report["images"], 0);
+    let receipt = f.run(&["copy", &source, "--to", "new-qoder"]);
+    assert_eq!(&receipt["preservation"], report);
+    let id = receipt["id"].as_str().unwrap();
+    let key = format!("new-qoder:{id}");
+    let db = Connection::open(f.dir.path().join("qoder.db")).unwrap();
+    let (raw, bytes, digest): (String, usize, String) = db.query_row(
+        "SELECT payload_json,payload_bytes,payload_hash FROM chat_session_messages WHERE session_id=?1 AND sequence=2",
+        [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    use sha2::{Digest, Sha256};
+    assert_eq!(raw.len(), bytes);
+    assert_eq!(format!("{:x}", Sha256::digest(raw.as_bytes())), digest);
+    assert!(!raw.contains(GIF));
+    let payload: Value = serde_json::from_str(&raw).unwrap();
+    let parts = payload["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(payload["turnraftResultOrder"], json!([2, 1, 0]));
+    let mut segments = db.prepare("SELECT position,segment_id,text FROM chat_session_search_segments WHERE session_id=?1 AND sequence=2 ORDER BY position").unwrap();
+    let mut segments = segments.query([id]).unwrap();
+    for (i, part) in parts.iter().enumerate() {
+        let segment = segments.next().unwrap().unwrap();
+        assert_eq!(segment.get::<_, usize>(0).unwrap(), i);
+        assert_eq!(segment.get::<_, String>(1).unwrap(), part["id"]);
+        assert_eq!(segment.get::<_, String>(2).unwrap(), part["tool"]["name"]);
+        assert_eq!(part["type"], "tool");
+        assert_eq!(part["tool"]["id"], ["first", "second", "err"][i]);
+        assert_eq!(part["tool"]["input"], json!({}));
+        assert_eq!(
+            part["tool"]["status"],
+            if i == 2 { "failed" } else { "completed" }
+        );
+    }
+    assert!(segments.next().unwrap().is_none());
+    assert_eq!(
+        parts[0]["tool"]["response"],
+        "中文\n\n[Image omitted · image/gif]\n\n[Image omitted · image/gif]\nend"
+    );
+    assert_eq!(parts[1]["tool"]["response"], "[Image omitted · image/gif]");
+    assert_eq!(
+        parts[2]["tool"]["response"],
+        "failed\n[Image omitted · image/gif]"
+    );
+    let preview = f.run(&["preview", &key]);
+    let messages = preview["chat"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 8);
+    for (i, expected) in ["first", "second", "err", "err", "second", "first"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(messages[i + 1]["detail"]["id"], *expected);
+    }
+    assert_eq!(messages[4]["detail"]["error"], true);
+    let back = f.run(&["copy", &key, "--to", "claude"]);
+    let copy = f.run(&[
+        "preview",
+        &format!("claude:{}", back["id"].as_str().unwrap()),
+    ]);
+    for (i, m) in messages.iter().enumerate() {
+        for field in ["role", "text", "detail"] {
+            assert_eq!(copy["chat"]["messages"][i][field], m[field]);
+        }
+    }
+    assert_eq!(f.run(&["preview", &source]), p);
+}
+
+#[test]
+fn new_qoder_bad_order_keeps_every_native_pair_in_part_order() {
+    let f = Fixture::new();
+    let source = parallel_source(&f);
+    let copy = f.run(&["copy", &source, "--to", "new-qoder"]);
+    let id = copy["id"].as_str().unwrap();
+    let key = format!("new-qoder:{id}");
+    let db = Connection::open(f.dir.path().join("qoder.db")).unwrap();
+    let raw: String = db
+        .query_row(
+            "SELECT payload_json FROM chat_session_messages WHERE session_id=?1 AND sequence=2",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut body: Value = serde_json::from_str(&raw).unwrap();
+    for layout in [
+        Value::Null,
+        json!([]),
+        json!([0, 0, 1]),
+        json!([-1, 0, 1]),
+        json!([2, 0, "1"]),
+        json!([1, 0]),
+        json!([3, 0, 1]),
+        json!([0, 1, 2, 3]),
+        json!([u64::MAX, 0, 1]),
+    ] {
+        body["turnraftResultOrder"] = layout;
+        db.execute(
+            "UPDATE chat_session_messages SET payload_json=?1 WHERE session_id=?2 AND sequence=2",
+            rusqlite::params![body.to_string(), id],
+        )
+        .unwrap();
+        let preview = f.run(&["preview", &key]);
+        let messages = preview["chat"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 8);
+        for (i, part) in body["parts"].as_array().unwrap().iter().enumerate() {
+            let call = &messages[1 + 2 * i];
+            let result = &messages[2 + 2 * i];
+            assert_eq!(call["detail"]["id"], part["tool"]["id"]);
+            assert_eq!(result["detail"]["id"], part["tool"]["id"]);
+            assert_eq!(result["text"], part["tool"]["response"]);
+            assert_eq!(result["detail"]["error"], i == 2);
+        }
+    }
+    // A valid-looking order is ignored when the client adds a text block.
+    body["turnraftResultOrder"] = json!([2, 1, 0, 3]);
+    body["parts"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"type":"text","text":"keep me"}));
+    db.execute(
+        "UPDATE chat_session_messages SET payload_json=?1 WHERE session_id=?2 AND sequence=2",
+        rusqlite::params![body.to_string(), id],
+    )
+    .unwrap();
+    let preview = f.run(&["preview", &key]);
+    assert_eq!(preview["chat"]["messages"][3]["text"], "keep me");
+    assert_eq!(preview["chat"]["messages"][2]["detail"]["id"], "first");
+}
+
+#[test]
+fn new_qoder_incomplete_batch_rolls_back_and_can_be_retried() {
+    let f = Fixture::new();
+    let source = parallel_source(&f);
+    let db = Connection::open(f.dir.path().join("qoder.db")).unwrap();
+    for trigger in [
+        "BEFORE INSERT ON chat_session_search_segments WHEN NEW.position=1 BEGIN SELECT RAISE(IGNORE); END",
+        "AFTER INSERT ON chat_session_messages WHEN NEW.sequence=2 BEGIN UPDATE chat_session_messages SET payload_json=json_remove(payload_json,'$.parts[1]') WHERE message_id=NEW.message_id; END",
+        "AFTER INSERT ON chat_session_messages WHEN NEW.sequence=2 BEGIN UPDATE chat_session_messages SET payload_json=json_remove(payload_json,'$.turnraftResultOrder') WHERE message_id=NEW.message_id; END",
+    ] {
+        db.execute_batch(&format!("CREATE TRIGGER damage {trigger};")).unwrap();
+        let out = f.command(&["copy",&source,"--to","new-qoder","--if-new"]);
+        assert!(!out.status.success(), "incomplete batch published");
+        db.execute_batch("DROP TRIGGER damage").unwrap();
+        for table in ["workspaces","chat_sessions","chat_session_messages","chat_session_search_segments"] {
+            let n: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"),[],|row| row.get(0)).unwrap();
+            assert_eq!(n,0,"partial write to {table}");
+        }
+    }
+    let receipt = f.run(&["copy", &source, "--to", "new-qoder", "--if-new"]);
+    assert_eq!(receipt["preservation"]["native_pairs"], 3);
+}

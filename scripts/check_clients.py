@@ -105,7 +105,9 @@ def check_codex(options, session):
             print(f"Codex {name} returned both turns")
 
 
-def check_models(options, claude_id, codex_id):
+@contextmanager
+def capture_requests():
+    """Collect the client history locally and reject generation."""
     requests = []
 
     class Capture(http.server.BaseHTTPRequestHandler):
@@ -122,38 +124,43 @@ def check_models(options, claude_id, codex_id):
 
     with http.server.HTTPServer(("127.0.0.1", 0), Capture) as srv:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        env = dict(options["env"], ANTHROPIC_BASE_URL=f"http://127.0.0.1:{srv.server_port}",
-                   ANTHROPIC_API_KEY="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         try:
-            config = Path(env["CODEX_HOME"]) / "config.toml"
-            config.write_text(
-                'model="gpt-5.4"\nmodel_provider="loopback"\n'
-                '[model_providers.loopback]\nname="Local"\nwire_api="responses"\n'
-                f'base_url="http://127.0.0.1:{srv.server_port}/v1"\n', encoding="utf8"
-            )
-            probe = subprocess.run(
-                ["codex", "exec", "resume", "--skip-git-repo-check", codex_id, "Next sample question"],
-                **options, capture_output=True, timeout=40, check=False
-            )
-            history = next((r["input"] for r in requests if "input" in r and "Next sample question" in json.dumps(r)), None)
-            assert history, f"Missing Codex loopback request: {probe.stderr[-500:]}"
-            check_order(history)
-            assert any(i.get("type") == "function_call" and "TOOL-INPUT-74" in str(i) for i in history)
-            assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
-            calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
-            outputs = [i for i in history if i.get("type") == "function_call_output"]
-            assert calls == ["call_fixture74", "call_visual74"]
-            assert [i["call_id"] for i in outputs] == calls[::-1]
-            assert outputs[0]["output"] == VISUAL
-            print("Codex resumed parallel calls with reverse-order results and the nested PNG")
-            requests.clear()
-            subprocess.run(
-                ["claude", "--resume", claude_id, "-p", "Next sample question",
-                 "--tools", "", "--strict-mcp-config"],
-                **{**options, "env": env}, capture_output=True, timeout=40, check=False
-            )
+            yield requests, f"http://127.0.0.1:{srv.server_port}"
         finally:
             srv.shutdown()
+
+
+def check_models(options, claude_id, codex_id):
+    with capture_requests() as (requests, endpoint):
+        env = dict(options["env"], ANTHROPIC_BASE_URL=endpoint,
+                   ANTHROPIC_API_KEY="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        config = Path(env["CODEX_HOME"]) / "config.toml"
+        config.write_text(
+            'model="gpt-5.4"\nmodel_provider="loopback"\n'
+            '[model_providers.loopback]\nname="Local"\nwire_api="responses"\n'
+            f'base_url="{endpoint}/v1"\n', encoding="utf8"
+        )
+        probe = subprocess.run(
+            ["codex", "exec", "resume", "--skip-git-repo-check", codex_id, "Next sample question"],
+            **options, capture_output=True, timeout=40, check=False
+        )
+        history = next((r["input"] for r in requests if "input" in r and "Next sample question" in json.dumps(r)), None)
+        assert history, f"Missing Codex loopback request: {probe.stderr[-500:]}"
+        check_order(history)
+        assert any(i.get("type") == "function_call" and "TOOL-INPUT-74" in str(i) for i in history)
+        assert any(i.get("type") == "function_call_output" and "TOOL-OUTPUT-74" in str(i) for i in history)
+        calls = [i["call_id"] for i in history if i.get("type") == "function_call"]
+        outputs = [i for i in history if i.get("type") == "function_call_output"]
+        assert calls == ["call_fixture74", "call_visual74"]
+        assert [i["call_id"] for i in outputs] == calls[::-1]
+        assert outputs[0]["output"] == VISUAL
+        print("Codex resumed parallel calls with reverse-order results and the nested PNG")
+        requests.clear()
+        subprocess.run(
+            ["claude", "--resume", claude_id, "-p", "Next sample question",
+             "--tools", "", "--strict-mcp-config"],
+            **{**options, "env": env}, capture_output=True, timeout=40, check=False
+        )
     request = next(r["messages"] for r in requests if "messages" in r and "Next sample question" in json.dumps(r))
     check_order(request)
     blocks = [block for msg in request if isinstance(msg.get("content"), list)

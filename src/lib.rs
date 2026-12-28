@@ -313,6 +313,9 @@ impl Library {
         {
             Some("missing_project")
         } else {
+            // All current formats accept the same contiguous call batches.
+            // Parse arguments and match IDs only once across available targets.
+            let native = chat.native();
             for &dest in ADAPTERS {
                 if dest.name() == source {
                     continue;
@@ -327,7 +330,8 @@ impl Library {
                 ));
                 if checked_directory(home, &rel, false).is_ok() {
                     targets.push(dest.name());
-                    preservation.insert(dest.name(), chat.preservation(dest.format(), &[]));
+                    preservation
+                        .insert(dest.name(), chat.preservation(dest.format(), &[], &native));
                 }
             }
             for &store in STORES {
@@ -339,7 +343,10 @@ impl Library {
                 };
                 if let Some(writer) = store.writer().filter(|w| w.ready(path, &chat)) {
                     targets.push(store.name());
-                    preservation.insert(store.name(), chat.preservation(writer.format(), &[]));
+                    preservation.insert(
+                        store.name(),
+                        chat.preservation(writer.format(), &[], &native),
+                    );
                 }
             }
             targets.is_empty().then_some("missing_target")

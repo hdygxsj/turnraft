@@ -34,7 +34,7 @@ impl Store for NewQoder {
 const INSERT_SESSION:&str="INSERT INTO chat_sessions(session_id,title,cwd,workspace_id,product_mode,execution_kind,model,permission_mode,extra_json,created_at,updated_at,execution_target_json,message_envelope_version) VALUES(?1,?2,?3,?4,'coding','local','auto','default','{\"source\":\"workspace\"}',?5,?5,?6,1)";
 const INSERT_MESSAGE:&str="INSERT INTO chat_session_messages(session_id,message_id,turn_id,sequence,payload_json,source,created_at,updated_at,role,turn_started_at,has_visible_content,payload_bytes,payload_hash,payload_schema_version) VALUES(?1,?2,?3,?4,?5,'cli-import',?6,?6,?7,?8,1,?9,?10,2)";
 const INSERT_WORKSPACE:&str="INSERT INTO workspaces(workspace_id,name,workspace_source,root_paths_json,product_mode,created_at,updated_at) VALUES(?1,?2,'local',?3,'coding',?4,?4)";
-const INSERT_SEGMENT:&str="INSERT INTO chat_session_search_segments(session_id,message_id,turn_id,sequence,position,segment_id,text,normalized_text) VALUES(?1,?2,?3,?4,0,?5,?6,?7)";
+const INSERT_SEGMENT:&str="INSERT INTO chat_session_search_segments(session_id,message_id,turn_id,sequence,position,segment_id,text,normalized_text) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
 fn uuid() -> String {
     Uuid::new_v4().to_string()
 }
@@ -42,7 +42,7 @@ fn uuid() -> String {
 impl Writer for NewQoder {
     fn format(&self) -> Format {
         Format {
-            tools: Tools::Joined,
+            tools: Tools::Parts,
             images: false,
         }
     }
@@ -84,10 +84,11 @@ impl Writer for NewQoder {
             let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
             let ts = Some(row.get(1)?);
             let mut texts = vec![];
-            for block in payload["parts"]
+            let first = chat.messages.len();
+            let parts = payload["parts"]
                 .as_array()
-                .context("Unsupported New Qoder message")?
-            {
+                .context("Unsupported New Qoder message")?;
+            for block in parts {
                 if block["type"] != "text" {
                     plain(&mut chat, who, texts.join("\n"), ts);
                     texts.clear();
@@ -105,14 +106,17 @@ impl Writer for NewQoder {
                             Some("failed") => Some((&tool["response"], true)),
                             _ => None,
                         };
-                        joined(
-                            &mut chat,
+                        chat.push_tool(Message::call(
                             &tool["name"],
                             &tool["id"],
                             &tool["input"],
-                            result,
                             ts,
-                        );
+                        ));
+                        if let Some((output, error)) = result {
+                            let message =
+                                Message::result(&tool["id"], output, error, ts, &mut chat.skipped);
+                            chat.push_tool(message);
+                        }
                     }
                     Some("image" | "file") => chat.push_attachment(block, who, ts),
                     Some("thinking" | "reasoning") => chat.push_summary(block, ts),
@@ -120,7 +124,13 @@ impl Writer for NewQoder {
                     _ => chat.skipped.other += 1,
                 }
             }
-            plain(&mut chat, who, texts.join("\n"), Some(row.get(1)?));
+            plain(&mut chat, who, texts.join("\n"), ts);
+            restore_parallel(
+                &mut chat.messages,
+                first,
+                parts,
+                &payload["turnraftResultOrder"],
+            );
         }
         Ok(chat)
     }
@@ -168,27 +178,43 @@ impl Writer for NewQoder {
         let mut started = now;
         let mut answered = false;
         let mut seq = 0;
-        let mut iter = chat.messages.iter();
+        let mut write_message = db.prepare(INSERT_MESSAGE)?;
+        let mut write_segment = db.prepare(INSERT_SEGMENT)?;
+        let mut iter = chat.messages.iter().peekable();
         while let Some(m) = iter.next() {
             let ts = m.ts.unwrap_or(now);
-            let part_id = uuid();
-            let (part, segment) = match &m.detail {
-                Some(Detail::Call { id, name }) => {
-                    let (output, error) = joined_result(&mut iter, id)?;
-                    let input: Value = serde_json::from_str(&m.text)?;
-                    let status = if error { "failed" } else { "completed" };
-                    (
-                        json!({"id":part_id,"type":"tool","tool":{"id":id,"name":name,"input":input,"parentToolUseId":null,"status":status,"response":output}}),
-                        name.as_str(),
-                    )
+            let mut segments = Vec::new();
+            let mut payload = match &m.detail {
+                Some(Detail::Call { .. }) => {
+                    let pairs = parts::batch(m, &mut iter)?;
+                    let mut blocks = Vec::with_capacity(pairs.len());
+                    let mut order = Vec::with_capacity(pairs.len());
+                    for pair in pairs {
+                        let part_id = uuid();
+                        let status = if pair.error { "failed" } else { "completed" };
+                        blocks.push(json!({
+                            "id":part_id, "type":"tool",
+                            "tool":{"id":pair.id,"name":pair.name,"input":pair.input,
+                                "parentToolUseId":null,"status":status,"response":pair.result.text}
+                        }));
+                        segments.push((part_id, pair.name));
+                        order.push(pair.index);
+                    }
+                    let mut payload = json!({"parts":[]});
+                    payload["parts"] = Value::Array(blocks);
+                    if order.len() > 1 {
+                        payload["turnraftResultOrder"] = json!(order);
+                    }
+                    payload
                 }
-                None => (
-                    json!({"id":part_id,"type":"text","text":m.text,"parentToolUseId":null}),
-                    m.text.as_str(),
-                ),
+                None => {
+                    let part_id = uuid();
+                    let payload = json!({"parts":[{"id":part_id,"type":"text","text":m.text,"parentToolUseId":null}]});
+                    segments.push((part_id, m.text.as_str()));
+                    payload
+                }
                 _ => anyhow::bail!("Unexpected New Qoder record"),
             };
-            let mut payload = json!({"parts":[part]});
             let (role, mid, start) = match m.role {
                 Role::User => {
                     turn = uuid();
@@ -201,7 +227,7 @@ impl Writer for NewQoder {
                         chrono::DateTime::from_timestamp_millis(ts).context("Invalid timestamp")?;
                     payload["completedAt"] =
                         json!(completed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-                    payload["forkBoundaryProviderId"] = json!(format!("msg_{part_id}"));
+                    payload["forkBoundaryProviderId"] = json!(format!("msg_{}", segments[0].0));
                     let mid = if answered {
                         format!("assistant:{}", uuid())
                     } else {
@@ -214,26 +240,59 @@ impl Writer for NewQoder {
             let body = payload.to_string();
             let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
             seq += 1;
-            db.execute(
-                INSERT_MESSAGE,
-                params![
+            write_message.execute(params![
+                id,
+                mid,
+                turn,
+                seq,
+                body,
+                ts,
+                role,
+                start,
+                body.len(),
+                digest
+            ])?;
+            for (position, (part_id, segment)) in segments.into_iter().enumerate() {
+                let inserted = write_segment.execute(params![
                     id,
                     mid,
                     turn,
                     seq,
-                    body,
-                    ts,
-                    role,
-                    start,
-                    body.len(),
-                    digest
-                ],
-            )?;
-            db.execute(
-                INSERT_SEGMENT,
-                params![id, mid, turn, seq, part_id, segment, segment.to_lowercase()],
-            )?;
+                    position,
+                    part_id,
+                    segment,
+                    segment.to_lowercase()
+                ])?;
+                ensure!(inserted == 1, "Missing New Qoder search segment");
+            }
         }
         Ok((id, String::new()))
     }
+}
+
+// Ordinary client messages are read in part order, with each result next to
+// its call. Only reorder a complete, all-tool message with a valid permutation.
+// No metadata can add or discard content, or move it across a message boundary.
+fn restore_parallel(messages: &mut Vec<Message>, first: usize, blocks: &[Value], order: &Value) {
+    let Some(positions) = order.as_array() else {
+        return;
+    };
+    if blocks.len() < 2
+        || positions.len() != blocks.len()
+        || messages.len() - first != 2 * blocks.len()
+        || !blocks.iter().all(|part| part["type"] == "tool")
+        || !parts::valid_order(positions.iter().map(Value::as_u64))
+    {
+        return;
+    }
+    let mut results = Vec::with_capacity(blocks.len());
+    for (index, message) in messages.split_off(first).into_iter().enumerate() {
+        if index % 2 == 0 {
+            messages.push(message);
+        } else {
+            results.push((positions[index / 2].as_u64(), message));
+        }
+    }
+    results.sort_unstable_by_key(|(position, _)| *position);
+    messages.extend(results.into_iter().map(|(_, result)| result));
 }

@@ -73,6 +73,18 @@ python3 scripts/package_macos.py
 
 另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，独立 Codex 成员使用新的默认服务。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。
 
+### 验证 New Qoder 并行调用
+
+在 macOS 上可用本机 New Qoder 的 SQLite 表结构做兼容性检查。脚本以只读方式查询库结构，在临时目录重建空库，使用两轮合成会话验证 6 对工具调用、乱序返回、失败结果、搜索记录、外键和回读。需要支持 FTS5 的 SQLite。请只使用可信的本机安装生成的数据库。
+
+```sh
+python3 scripts/check_new_qoder.py target/release/turnraft \
+  --schema-from "$HOME/Library/Application Support/com.qoder.app.stable/main.sqlite" \
+  --check-claude
+```
+
+可选参数 `--check-claude` 会启动本机 Claude Code，恢复经 New Qoder 复制回来的测试会话。脚本禁用工具并用回环端点检查请求，拒绝生成。省略此参数只验证 Turnraft 的数据库读写和会话转换。两种方式都不启动 New Qoder 窗口，无法验证其界面渲染和在线续聊。
+
 ## 长会话与性能检查
 
 运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。

@@ -2,7 +2,7 @@
 //! Preserve the source order using positions only. Never put content in metadata.
 use super::*;
 use crate::history::{embedded_image, OutputPart, ToolBlock};
-use std::{collections::HashMap, iter::Peekable, slice::Iter};
+use std::{iter::Peekable, slice::Iter};
 
 #[derive(Default)]
 pub(super) struct Batch {
@@ -70,12 +70,8 @@ impl Batch {
 
     pub(super) fn finish(&mut self, chat: &mut Chat) {
         // Accept only a complete permutation within this one contiguous batch.
-        if self.results.len() > 1 && self.results.iter().all(|(i, _)| i.is_some()) {
-            let mut positions: Vec<_> = self.results.iter().filter_map(|(i, _)| *i).collect();
-            positions.sort_unstable();
-            if positions.into_iter().eq(0..self.results.len() as u64) {
-                self.results.sort_unstable_by_key(|(i, _)| *i);
-            }
+        if self.results.len() > 1 && parts::valid_order(self.results.iter().map(|(i, _)| *i)) {
+            self.results.sort_unstable_by_key(|(i, _)| *i);
         }
         chat.messages.extend(self.results.drain(..).map(|(_, m)| m));
         chat.messages.append(&mut self.references);
@@ -116,34 +112,23 @@ pub(super) fn encode<'a>(
     mid: &str,
     ts: i64,
 ) -> Result<Vec<Value>> {
-    let mut calls = vec![first];
-    while let Some(call) = iter.next_if(|m| matches!(m.detail, Some(Detail::Call { .. }))) {
-        calls.push(call);
-    }
-    let mut results = HashMap::new();
-    for index in 0..calls.len() {
-        let result = iter.next().context("Missing OpenCode result")?;
-        let Some(Detail::Result { id, .. }) = &result.detail else {
-            anyhow::bail!("Unexpected OpenCode result");
-        };
-        ensure!(
-            results.insert(id, (index, result)).is_none(),
-            "Duplicate OpenCode result"
-        );
-    }
-    let parallel = calls.len() > 1;
-    let mut parts = Vec::with_capacity(calls.len());
-    for call in calls {
-        let Some(Detail::Call { id, name }) = &call.detail else {
-            anyhow::bail!("Unexpected OpenCode call");
-        };
-        let (index, result) = results.remove(id).context("Unpaired OpenCode call")?;
-        let input: Value = serde_json::from_str(&call.text)?;
+    let pairs = parts::batch(first, iter)?;
+    let parallel = pairs.len() > 1;
+    let mut parts = Vec::with_capacity(pairs.len());
+    for parts::Pair {
+        id,
+        name,
+        input,
+        result,
+        index,
+        error,
+    } in pairs
+    {
         let mut state = json!({"input":input,"metadata":{},"time":{"start":ts,"end":ts}});
         if parallel {
             state["metadata"]["turnraftResultIndex"] = json!(index);
         }
-        if matches!(result.detail, Some(Detail::Result { error: true, .. })) {
+        if error {
             state["status"] = json!("error");
             state["error"] = json!(result.text);
         } else {

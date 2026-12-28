@@ -2,6 +2,7 @@
 mod cursor;
 mod new_qoder;
 mod opencode;
+mod parts;
 mod trae;
 
 use crate::{Chat, Detail, Format, Message, Preservation, Receipt, Role, Summary, Tools};
@@ -166,32 +167,4 @@ fn folder_from_url(raw: &str) -> Option<std::path::PathBuf> {
     }
     let dir = url.to_file_path().ok()?;
     Some(dir.components().collect())
-}
-
-// The two desktop databases store a call and its final state in one part.
-fn joined(
-    chat: &mut Chat,
-    name: &Value,
-    id: &Value,
-    input: &Value,
-    result: Option<(&Value, bool)>,
-    ts: Option<i64>,
-) {
-    chat.push_tool(Message::call(name, id, input, ts));
-    if let Some((output, error)) = result {
-        let m = Message::result(id, output, error, ts, &mut chat.skipped);
-        chat.push_tool(m);
-    }
-}
-fn joined_result<'a>(
-    messages: &mut std::slice::Iter<'a, Message>,
-    id: &str,
-) -> Result<(&'a str, bool)> {
-    let result = messages.next().context("Missing tool result")?;
-    match &result.detail {
-        Some(Detail::Result {
-            id: other, error, ..
-        }) if other == id => Ok((&result.text, *error)),
-        _ => anyhow::bail!("Unexpected tool result"),
-    }
 }

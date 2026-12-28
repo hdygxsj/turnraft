@@ -89,8 +89,11 @@ impl crate::Preview {
         if self.targets.is_empty() && self.blocked.is_none() {
             self.blocked = Some("missing_target");
         }
+        let native = self.chat.native();
         for (to, report) in self.preservation.iter_mut() {
-            *report = self.chat.preservation(target_format(to)?, &excluded);
+            *report = self
+                .chat
+                .preservation(target_format(to)?, &excluded, &native);
         }
         self.excluded = excluded;
         Ok(self)
@@ -151,7 +154,7 @@ impl Library {
             let status = match (format, error) {
                 (None, _) => ImageStatus::Original,
                 (Some(f), None) if f.images => ImageStatus::Embedded,
-                (Some(f), Some(failed)) if f.tool_images(chat.native(f)[index], failed) => {
+                (Some(f), Some(failed)) if f.tool_images(chat.native()[index], failed) => {
                     if f.tools == Tools::Parts {
                         ImageStatus::Attached
                     } else {

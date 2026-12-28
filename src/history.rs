@@ -47,8 +47,7 @@ pub enum Detail {
 pub(crate) enum Tools {
     Blocks, // an assistant call batch followed by a user result batch
     Responses,
-    Parts,  // each tool part joins a call and its result, with parallel parts per message
-    Joined, // a completed call and result share one part
+    Parts, // each tool part joins a call and its result, with parallel parts per message
 }
 
 #[derive(Clone, Copy)]
@@ -72,10 +71,7 @@ pub struct Preservation {
 
 impl Format {
     pub(crate) fn tool_images(self, native: bool, error: bool) -> bool {
-        native
-            && self.images
-            && self.tools != Tools::Joined
-            && !(self.tools == Tools::Parts && error)
+        native && self.images && !(self.tools == Tools::Parts && error)
     }
 }
 
@@ -403,7 +399,7 @@ impl Chat {
         }
     }
     // Return a per-record plan so preview and publication cannot disagree.
-    pub(crate) fn native(&self, format: Format) -> Vec<bool> {
+    pub(crate) fn native(&self) -> Vec<bool> {
         let mut calls = HashMap::new();
         let mut results = HashMap::new();
         let mut invalid = HashSet::new();
@@ -437,54 +433,55 @@ impl Chat {
             if t == 0 || t != u || i >= j || invalid.contains(id) {
                 continue;
             }
-            if format.tools == Tools::Joined && j != i + 1 {
-                continue;
-            }
             native[i] = true;
             native[j] = true;
         }
         // A native block sequence cannot be interrupted by unrelated text.
         // Require an entire contiguous batch with matching IDs, in any result order.
-        if format.tools != Tools::Joined {
-            let mut i = 0;
-            while i < native.len() {
+        let mut i = 0;
+        while i < native.len() {
+            if !native[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut pending = HashSet::new();
+            while let Some(Some(Detail::Call { id, .. })) =
+                self.messages.get(i).map(|m| m.detail.as_ref())
+            {
                 if !native[i] {
-                    i += 1;
-                    continue;
+                    break;
                 }
-                let start = i;
-                let mut pending = HashSet::new();
-                while let Some(Some(Detail::Call { id, .. })) =
-                    self.messages.get(i).map(|m| m.detail.as_ref())
-                {
-                    if !native[i] {
-                        break;
-                    }
-                    pending.insert(id);
-                    i += 1;
+                pending.insert(id);
+                i += 1;
+            }
+            let mut valid = i > start;
+            while let Some(Some(Detail::Result { id, .. })) =
+                self.messages.get(i).map(|m| m.detail.as_ref())
+            {
+                if !native[i] {
+                    break;
                 }
-                let mut valid = i > start;
-                while let Some(Some(Detail::Result { id, .. })) =
-                    self.messages.get(i).map(|m| m.detail.as_ref())
-                {
-                    if !native[i] {
-                        break;
-                    }
-                    valid &= pending.remove(id);
-                    i += 1;
-                }
-                if !valid || !pending.is_empty() {
-                    native[start..i].fill(false);
-                }
+                valid &= pending.remove(id);
+                i += 1;
+            }
+            if !valid || !pending.is_empty() {
+                native[start..i].fill(false);
             }
         }
         native
     }
-    pub(crate) fn preservation(&self, format: Format, excluded: &[usize]) -> Preservation {
+    pub(crate) fn preservation(
+        &self,
+        format: Format,
+        excluded: &[usize],
+        native: &[bool],
+    ) -> Preservation {
+        debug_assert_eq!(native.len(), self.messages.len());
         let mut excluded = excluded.iter().copied().peekable();
         let mut number = 0;
         let mut report = Preservation::default();
-        for (m, native) in self.messages.iter().zip(self.native(format)) {
+        for (m, &native) in self.messages.iter().zip(native) {
             let mut count = m.image_count();
             number += count;
             while excluded.next_if(|&n| n <= number).is_some() {
@@ -518,7 +515,7 @@ impl Chat {
     pub(crate) fn prepare(&mut self, format: Format, excluded: &[usize]) -> Result<()> {
         // Match the original records first. Removing an image between a call
         // and a result must never turn an interrupted pair into a native one.
-        let flags = self.native(format);
+        let flags = self.native();
         let mut number = 0;
         let mut excluded = excluded.iter().copied().peekable();
         let mut removed = Vec::new();
