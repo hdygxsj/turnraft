@@ -63,9 +63,9 @@ python3 scripts/package_macos.py
 
 ## 原生客户端验证
 
-安装 OpenCode 后可运行 `python3 scripts/check_opencode.py target/release/turnraft`。脚本使用临时目录与本机测试端点，让 OpenCode 的 read 工具读取样例图片，删除样例文件后完成 OpenCode → Codex → OpenCode 复制并续聊。另一个样例验证两轮并行调用中重复 ID 和特殊字符 ID 的转换，以及导出、工具结果与图文顺序恢复。已在 OpenCode 1.3.3 上验证。
+安装 OpenCode 后可运行 `python3 scripts/check_opencode.py target/release/turnraft`。脚本使用临时目录与本机测试端点，让 OpenCode 的 read 工具读取样例图片，删除样例文件后完成 OpenCode → Codex → OpenCode 复制并续聊。每次在 OpenCode 续聊后还会检查副本的原有内容保持完整，并且新增了两条消息。另一个样例验证两轮并行调用中重复 ID 和特殊字符 ID 的转换，以及导出、工具结果与图文顺序恢复。已在 OpenCode 1.3.3 上验证。
 
-可选的原生客户端检查需要 macOS、Python 3 和两个已安装的 CLI。在构建后运行 `python3 scripts/check_clients.py target/release/turnraft`。脚本创建临时配置目录，用两轮虚构对话和两组并行工具调用检查 Codex 的读取与恢复，再让 Codex 和 Claude Code 将续聊请求发给本机测试端点。每轮结果按调用的逆序返回，第二轮复用第一轮的一个 ID，另一个 ID 带冒号和点号。脚本核对副本中四个调用 ID 互不重复、结果配对、两张内嵌 PNG 原始内容及前后文字。还会核对 Codex 打开与恢复后，原有复制记录是否仍然生效。端点在收到历史后主动返回错误，不生成模型回复。
+可选的原生客户端检查需要 macOS、Python 3 和两个已安装的 CLI。在构建后运行 `python3 scripts/check_clients.py target/release/turnraft`。脚本创建临时配置目录，用两轮虚构对话和两组并行工具调用检查 Codex 的读取与恢复，再让 Codex 和 Claude Code 将续聊请求发给本机测试端点。每轮结果按调用的逆序返回，第二轮复用第一轮的一个 ID，另一个 ID 带冒号和点号。脚本核对副本中四个调用 ID 互不重复、结果配对、两张内嵌 PNG 原始内容及前后文字。还会核对 Codex 打开与恢复后，原有复制记录是否仍然生效，以及 `copy-check --require-intact` 能否验证两个副本。端点在收到历史后主动返回错误，不生成模型回复。
 
 在 Apple Silicon 上，Codex CLI 0.177.4 和 Claude Code 2.1.86 已通过上述恢复检查。另用隔离示例验证了 Qoder CLI 1.0.18 的会话列表、Qoder SDK 1.0.63 的消息读取和 OpenCode 1.3.3 的原生导出。New Qoder 已在使用本机表结构的空库中验证写入、回读和完整性，尚未在该版本桌面端验证续聊。所有验证均使用合成会话。
 

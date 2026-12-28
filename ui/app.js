@@ -622,6 +622,7 @@ function review(row, plan) {
         if (r.preservation?.hidden_records)
           $("result").append(el("br"), transferSummary([{ preservation: { [r.app]: r.preservation } }], r.app));
         if (r.app === "opencode") $("result").append(el("br"), t("chooseModel"));
+        bindCopyChecks($("verify-copy"), [{key: r.app + ":" + r.id, app: r.app}]);
         const checkCopy = $("check-copy");
         checkCopy.hidden = r.app !== "codex";
         checkCopy.onclick = checkCopy.hidden ? null : () => checkCodexList("codex:" + r.id, r.project);

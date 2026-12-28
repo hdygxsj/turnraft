@@ -69,6 +69,7 @@ async function check(browser, en) {
   let delay = true;
   await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return cli("list");
+    if (cmd === "check_copies") return cli("copy-check", ...args.keys);
     if (cmd === "preview") {
       opened.push(args.key);
       return cli("preview", args.key);
@@ -195,6 +196,10 @@ async function check(browser, en) {
   await page.locator("#report[open]").waitFor();
   assert.equal(writes, 1);
   assert.equal(await page.locator("#report-rows .result-row").count(), 1);
+  await page.click("#verify-report");
+  const verify = page.locator(".copy-check[open]");
+  await verify.locator('[data-status="match"]').waitFor();
+  await page.keyboard.press("Escape");
   await page.click("#report button[value=close]");
   await page.waitForFunction(
     (expected) =>
@@ -202,6 +207,24 @@ async function check(browser, en) {
     en ? 3 : 4,
   );
   await page.locator("#check-all").check();
+  const originalCopy = fs.readFileSync(old.path,"utf8");
+  fs.writeFileSync(old.path,originalCopy.replace("OK","private-marker"));
+  await page.click("#verify-project");
+  await verify.locator('[data-status="match"]').waitFor();
+  assert.equal(await verify.locator('[data-status="no_receipt"]').count(),2);
+  assert.equal(await verify.locator('[data-status="changed"]').count(),en?0:1);
+  const changedCopy = verify.locator(en ? '[data-status="match"]' : '[data-status="changed"]');
+  await changedCopy.locator("summary").click();
+  await changedCopy.locator("table").waitFor();
+  assert.doesNotMatch(await verify.innerText(), /private-marker/);
+  assert(await verify.evaluate((node) => [node,...node.querySelectorAll(".desk-body,table,.copy-check-entry")].every(el=>el.scrollWidth<=el.clientWidth+1)));
+  if (process.env.VERIFY_SCREENSHOTS)
+    await page.screenshot({path:resolve("target/check-batch-"+(en?"en":"zh")+".png"), animations:"disabled"});
+  await verify.locator(".copy-check-filters button").last().click();
+  assert.equal(await verify.locator("details:visible").count(),2);
+  await page.keyboard.press("Escape");
+  fs.writeFileSync(old.path,originalCopy);
+  assert.equal(writes,1);
   await page.click("#move-project");
   await choose("claude");
   assert(await button.isDisabled());

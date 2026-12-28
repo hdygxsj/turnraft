@@ -15,6 +15,7 @@ const managementLabels = {
   backToList: ["返回列表", "Back to list"],
   emptyArchive: ["没有已归档的会话", "No archived sessions"],
   allArchived: ["全部会话已归档", "All sessions are archived"],
+  verifyCopies: ["核对副本", "Verify copies"],
   copyPath: ["复制项目路径", "Copy project path"],
   copyId: ["复制会话 ID", "Copy session ID"],
   localError: ["无法保存本地整理记录", "Could not save local library changes"],
@@ -150,6 +151,7 @@ function itemActions(button, row, batch) {
         action("copyTo", "duplicate", () => copySession(row));
       action("renameSession", "edit", () => renameSession(row));
       action("exportChat","unarchive",()=>exportDialog(row));
+      if (canCheckCopy(row)) action("verifyCopies", "batch", () => verifyCopies([row]));
       if (row.app === "codex") action("checkCodex", "refresh", () => checkCodexList(row.key, row.project));
       if(["claude","codex","qoder-cli","opencode"].includes(row.app))action("resumeChat","enable",()=>launchChat(row));
     } else {action("batch","batch",batch);if(path){action("newTeam","teams",()=>teamForProject(path));action("environment","skills",()=>environment(path));}}

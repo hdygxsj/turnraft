@@ -1,6 +1,7 @@
 //! Local bookkeeping for batch retries. Never store paths, source IDs, titles
 //! or message content. A claim precedes publication, so even a process killed
 //! between the two operations cannot silently repeat a write.
+pub mod check;
 pub mod review;
 use super::*;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -19,6 +20,7 @@ pub(super) struct Index {
     db: Option<Connection>,
     linked: bool,
     has_coverage: bool,
+    has_checks: bool,
 }
 type Fingerprint = [u8; 32];
 
@@ -65,7 +67,8 @@ const LINKS: &str = "CREATE TABLE IF NOT EXISTS links(
     member BLOB PRIMARY KEY, family BLOB NOT NULL, home BLOB NOT NULL,
     original BLOB NOT NULL, depth INTEGER NOT NULL
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS coverage(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;";
+CREATE TABLE IF NOT EXISTS coverage(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS copy_checks(stamp BLOB PRIMARY KEY, snapshot BLOB NOT NULL) WITHOUT ROWID;";
 
 impl Journal {
     pub fn local(home: PathBuf) -> Self {
@@ -129,16 +132,18 @@ impl Journal {
         if write {
             db.execute_batch(LINKS)?;
         }
-        let (linked, has_coverage) = db.query_row(
+        let (linked, has_coverage, has_checks) = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'),
-                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='coverage')",
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='coverage'),
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='copy_checks')",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         Ok(Index {
             db: Some(db),
             linked,
             has_coverage,
+            has_checks,
         })
     }
 }
@@ -382,6 +387,7 @@ impl Slot<'_> {
             legacy,
         } = self.route;
         let member = digest((target, id_digest(id), copy.content_version()?))?;
+        let (stamp, snapshot) = check::snapshot(target, id, copy)?;
         let coverage = Coverage::read(copy)
             .filter(|c| c.native_pairs > 0 || c.images > 0)
             .map(|c| c.fingerprint(self.route, id))
@@ -411,6 +417,10 @@ impl Slot<'_> {
                 family.depth.checked_add(1).context("Invalid copy depth")?
             ],
         )?;
+        tx.execute(
+            "INSERT INTO copy_checks(stamp,snapshot) VALUES(?1,?2)",
+            params![stamp, snapshot],
+        )?;
         if let Some(hash) = coverage {
             tx.execute("INSERT INTO coverage(fingerprint) VALUES(?1)", [hash])?;
         }
@@ -432,6 +442,7 @@ impl Slot<'_> {
                 }
             }
             tx.execute("DELETE FROM links WHERE member=?1", [member])?;
+            tx.execute("DELETE FROM copy_checks WHERE stamp=?1", [stamp])?;
             if let Some(hash) = coverage {
                 tx.execute("DELETE FROM coverage WHERE fingerprint=?1", [hash])?;
             }
@@ -477,6 +488,13 @@ mod tests {
             .is_err());
         assert!(index.previous(key).unwrap().is_none());
         assert!(!index.same_coverage(key, "failed", &report).unwrap());
+        let count: usize = index
+            .db
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM copy_checks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
         let second = index.slot(key, Policy::First).unwrap();
         let concurrent = index.slot(key, Policy::First).unwrap();
         second.publish("saved", &copy, || Ok(())).unwrap();

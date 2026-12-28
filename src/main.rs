@@ -116,6 +116,39 @@ fn describe(report: &Preservation) -> String {
     .join(". ")
 }
 
+fn print_copy_check(number: usize, check: &turnraft::CopyCheck) {
+    use turnraft::CopyStatus::*;
+    let label = match check.status {
+        Match => "Matches the saved copy",
+        Extended => "Copy intact with additional records",
+        Changed => "Copied records differ",
+        Shorter => "Fewer records than the saved copy",
+        NoReceipt => "No matching local receipt",
+        Unavailable => "Could not read the session or receipt",
+    };
+    println!("#{number}  {label}");
+    let line = |name: &str, row: turnraft::CopyCounts| {
+        println!(
+            "  {name}: {} records ({} messages, {} calls, {} results), {} images",
+            row.records, row.messages, row.calls, row.results, row.images
+        );
+    };
+    if let Some(saved) = check.saved {
+        line("Saved", saved);
+    }
+    if let Some(added) = check.added {
+        line("Added", added);
+    } else if let Some(current) = check.current.filter(|_| check.status != Match) {
+        line("Current", current);
+    }
+    if !check.differences.is_empty() {
+        println!("  Differences: {}", check.differences.join(", "));
+    }
+    if check.legacy {
+        println!("  Confirmed using the original version link.");
+    }
+}
+
 fn skipped_records(skipped: &Skipped) -> Option<String> {
     let records = counts(&[
         (skipped.tools, "tool record", "tool records"),
@@ -204,6 +237,15 @@ enum Command {
     Prices,
     /// Report local daily token counters and estimated USD costs
     Usage,
+    /// Compare destination sessions with their local copy receipts without modifying them
+    CopyCheck {
+        /// Destination session keys in report order, for example codex:UUID
+        #[arg(required = true)]
+        sessions: Vec<String>,
+        /// Exit with an error if any copied history cannot be confirmed intact
+        #[arg(long)]
+        require_intact: bool,
+    },
     /// Check local threads against the installed Codex CLI's indexed list
     CodexCheck {
         /// One or more session keys (codex:UUID)
@@ -288,6 +330,28 @@ fn main() -> Result<()> {
         }
     }
     match args.command {
+        Command::CopyCheck {
+            sessions,
+            require_intact,
+        } => {
+            let checks = lib.check_copies(&sessions)?;
+            if args.json {
+                println!("{}", serde_json::to_string(&checks)?);
+            } else {
+                for (i, check) in checks.iter().enumerate() {
+                    print_copy_check(i + 1, check);
+                }
+            }
+            if require_intact {
+                ensure!(
+                    checks.iter().all(|c| matches!(
+                        c.status,
+                        turnraft::CopyStatus::Match | turnraft::CopyStatus::Extended
+                    )),
+                    "Could not confirm every copy. No session was modified."
+                );
+            }
+        }
         Command::CodexCheck {
             sessions,
             project,

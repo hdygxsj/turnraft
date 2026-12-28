@@ -274,6 +274,12 @@ def main(root, cli):
     assert "tool_id_changes" not in codex["preservation"]
     def verify_copy_history():
         key = "codex:" + codex["id"]
+        checks = json.loads(subprocess.check_output(
+            [cli, "copy-check", key, "claude:" + claude["id"], "--require-intact", "--json"],
+            **options, timeout=15,
+        ))
+        assert len(checks) == 2 and all(row["status"] == "match" for row in checks)
+        assert all(row["saved"]["images"] == 2 and row["saved"]["results"] == 4 for row in checks)
         result = json.loads(subprocess.check_output(
             [cli, "copy-project", str(project), "--to", "claude", "--only", key, "--dry-run", "--json"],
             **options, timeout=15

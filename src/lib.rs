@@ -9,6 +9,7 @@ pub use history::{Detail, Preservation, ToolBlock, ToolIdChange, ToolIssue, Tool
 use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
 mod copies;
+pub use copies::check::{CopyCheck, CopyCounts, CopyStatus};
 pub use copies::review::{CopyGain, CopyReview, Related};
 mod privacy;
 pub use privacy::Privacy;

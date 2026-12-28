@@ -258,6 +258,10 @@ fn paired_tools_round_trip_through_all_five_destinations() {
         let receipt = f.run(&["migrate", &key, "--to", target]);
         assert_eq!(receipt["preservation"]["native_pairs"], 2);
         key = format!("{target}:{}", receipt["id"].as_str().unwrap());
+        let check = f.run(&["copy-check", &key, "--require-intact"]);
+        assert_eq!(check[0]["status"], "match");
+        assert_eq!(check[0]["saved"]["calls"], 2);
+        assert_eq!(check[0]["saved"]["results"], 2);
         let preview = f.run(&["preview", &key]);
         let msgs = preview["chat"]["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 6);

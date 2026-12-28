@@ -2233,3 +2233,182 @@ fn remapped_tools_respect_review_image_selection_and_credential_boundaries() {
     assert!(!summary.contains("secret-marker") && !summary.contains("local:example"));
     assert_eq!(fs::read(source).unwrap(), original);
 }
+
+#[test]
+fn destination_check_separates_extension_changed_output_and_changed_image_without_source() {
+    use turnraft::CopyStatus::*;
+    let s = Store::new();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let (key,source)=s.add("codex",vec![
+        s.meta(),item("user","sample-private"),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"id-1","arguments":"{}","name":"Read"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"id-1","output":[
+            {"type":"input_text","text":"output-private"},
+            {"type":"input_image","image_url":format!("data:image/png;base64,{png}")}]}}),
+        item("assistant","answer-private")
+    ]);
+    let excluded = s.lib.preview_excluding(&key, &[1]).unwrap();
+    let review = s.lib.review_copy(&excluded, "claude").unwrap();
+    let filtered = s
+        .lib
+        .copy_excluding(&key, "claude", &review.token, &[1])
+        .unwrap();
+    let receipt = s.lib.migrate(&key, "claude", &excluded.version).unwrap();
+    let dest = format!("claude:{}", receipt.id);
+    let check = || {
+        s.lib
+            .check_copies(std::slice::from_ref(&dest))
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let reports = s
+        .lib
+        .check_copies(&[
+            dest.clone(),
+            key,
+            format!("claude:{}", filtered.id),
+            "codex:unknown".into(),
+        ])
+        .unwrap();
+    assert_eq!(
+        reports.iter().map(|c| c.status).collect::<Vec<_>>(),
+        [Match, NoReceipt, Match, Unavailable]
+    );
+    assert_eq!(reports[2].saved.unwrap().images, 0);
+    let summary = serde_json::to_string(&reports).unwrap();
+    for sensitive in [
+        "sample-private",
+        "output-private",
+        "answer-private",
+        png,
+        "id-1",
+        &receipt.id,
+        "sha",
+        "hash",
+    ] {
+        assert!(!summary.contains(sensitive), "{sensitive}");
+    }
+    let saved = reports[0].saved.unwrap();
+    assert_eq!(
+        (
+            saved.records,
+            saved.messages,
+            saved.calls,
+            saved.results,
+            saved.images
+        ),
+        (4, 2, 1, 1, 1)
+    );
+    fs::remove_file(source).unwrap();
+    let original = fs::read_to_string(&receipt.path).unwrap();
+    let mut rows: Vec<Value> = original
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[0]["timestamp"] = json!("2025-12-12T12:12:12.000Z");
+    let write = |rows: &[Value]| {
+        fs::write(
+            &receipt.path,
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap()
+    };
+    write(&rows);
+    assert_eq!(check().status, Match);
+    let parent = rows.last().unwrap()["uuid"].clone();
+    rows.push(json!({"type":"user","cwd":s.root.path(),"parentUuid":parent,"uuid":"next","message":{"content":"new prompt"}}));
+    write(&rows);
+    let extended = check();
+    assert_eq!(extended.status, Extended);
+    assert_eq!(extended.added.unwrap().messages, 1);
+    assert_eq!(extended.current.unwrap().records, 5);
+    let before = fs::read_to_string(&receipt.path).unwrap();
+    for (from, to, group) in [
+        ("answer-private", "edited", "messages"),
+        ("Read", "Write", "calls"),
+        ("output-private", "new output", "results"),
+        (png, "iVBORw0KGgo=", "images"),
+    ] {
+        let edited = before.replace(from, to);
+        fs::write(&receipt.path, &edited).unwrap();
+        let report = check();
+        assert_eq!(report.status, Changed, "{group}");
+        assert_eq!(report.differences, [group]);
+        assert!(report.added.is_none());
+        assert_eq!(fs::read_to_string(&receipt.path).unwrap(), edited);
+    }
+    write(&rows[..3]);
+    assert_eq!(check().status, Shorter);
+    fs::remove_file(&receipt.path).unwrap();
+    assert_eq!(check().status, Unavailable);
+}
+
+#[test]
+fn copy_check_cli_is_private_read_only_and_compatible_with_old_journals() {
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let journal = s.root.path().join(".turnraft/copies.sqlite");
+    let run = |keys: &[&str], args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .env("HOME", s.root.path())
+            .env("CODEX_HOME", &s.codex)
+            .env("CLAUDE_CONFIG_DIR", &s.claude)
+            .arg("copy-check")
+            .args(keys)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let unknown = run(&[&key], &["--json", "--require-intact"]);
+    assert!(!unknown.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unknown.stdout).unwrap()[0]["status"],
+        "no_receipt"
+    );
+    assert!(!journal.exists());
+    let receipt = batch_result(&mut single_cli(&s, &key, "claude"));
+    let dest = format!("claude:{}", receipt["id"].as_str().unwrap());
+    let path = PathBuf::from(receipt["path"].as_str().unwrap());
+    let copy = fs::read(&path).unwrap();
+    let db = fs::read(&journal).unwrap();
+    let result = run(&[&dest], &["--json", "--require-intact"]);
+    assert!(result.status.success());
+    let check = serde_json::from_slice::<Value>(&result.stdout).unwrap();
+    assert_eq!(check[0]["status"], "match");
+    assert_eq!(check[0]["legacy"], false);
+    assert!(!String::from_utf8(result.stdout).unwrap().contains(&dest));
+    assert_eq!(fs::read(&journal).unwrap(), db);
+    assert_eq!(fs::read(&path).unwrap(), copy);
+    let sql = rusqlite::Connection::open(&journal).unwrap();
+    sql.execute_batch("UPDATE copy_checks SET snapshot=x'ff'")
+        .unwrap();
+    let corrupt = run(&[&dest], &["--json", "--require-intact"]);
+    assert!(!corrupt.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&corrupt.stdout).unwrap()[0]["status"],
+        "unavailable"
+    );
+    sql.execute_batch("DROP TABLE copy_checks").unwrap();
+    drop(sql);
+    let db = fs::read(&journal).unwrap();
+    let legacy = run(&[&dest, &key], &["--json"]);
+    let report = serde_json::from_slice::<Value>(&legacy.stdout).unwrap();
+    assert_eq!(report[0]["status"], "match");
+    assert_eq!(report[0]["legacy"], true);
+    assert_eq!(report[1]["status"], "no_receipt");
+    let edited = String::from_utf8(copy)
+        .unwrap()
+        .replace("第一段", "altered");
+    fs::write(path, edited).unwrap();
+    let legacy = run(&[&dest], &["--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&legacy.stdout).unwrap()[0]["status"],
+        "no_receipt"
+    );
+    assert_eq!(fs::read(journal).unwrap(), db);
+}

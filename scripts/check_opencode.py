@@ -81,6 +81,9 @@ def check(home, cli):
         assert all(e["sessionID"] == session and e["type"] != "tool_use" for e in events)
         assert len(requests) == count + 1
         messages = requests[-1]
+        check = json.loads(run(cli, "copy-check", "opencode:" + session, "--json", "--require-intact"))[0]
+        assert check["status"] == "extended" and check["added"]["messages"] == 2, check
+        assert check["saved"]["images"] == images
         assert "Follow-up-74" in str(messages[-1])
         assert json.dumps(messages).count(IMAGE_URL) == images
         return messages

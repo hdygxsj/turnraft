@@ -241,6 +241,13 @@ function singleCopyReview(row, plan, refresh) {
     line.dataset.status = item.status;
     const info = el("div");
     info.append(el("strong", "", label), el("span", "", status[item.status]));
+    if (!origin && item.id && item.status === "changed") {
+      const check = action(txt("核对副本", "Verify copy"), "verify-previous", () =>
+        verifyCopies([{ key: to + ":" + item.id, app: to }]),
+      );
+      check.setAttribute("aria-haspopup", "dialog");
+      info.append(check);
+    }
     line.append(info);
     if (item.id) line.title = names[to] + " · " + item.id;
     if (item.id && item.status !== "not_listed") {

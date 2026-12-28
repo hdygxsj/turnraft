@@ -312,6 +312,7 @@ function syncSelection() {
   $("selection").textContent = zh
     ? `已选 ${n} / ${total} 条会话`
     : `${n} of ${sessionCount(total)} selected`;
+  bindCopyChecks($("verify-project"), projectRows.filter((r) => checkedKeys.has(r.key)));
   const selectedCodex = projectRows.filter(
     (r) => r.app === "codex" && checkedKeys.has(r.key),
   );
@@ -638,6 +639,11 @@ async function reviewProject() {
         t("failed") + " " + errors.length,
       ].join(" · ");
       const report = $("report");
+      bindCopyChecks($("verify-report"), successful.map((r) => ({
+        key: r.receipt.app + ":" + r.receipt.id,
+        app: r.receipt.app,
+        title: copyItemTitle(byKey.get(r.key), selectedPlans.get(r.key)),
+      })));
       codexBatchButton(
         $("check-copies"),
         successful

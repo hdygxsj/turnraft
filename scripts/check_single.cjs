@@ -65,6 +65,7 @@ async function check(browser, en) {
   let delay = false;
   await page.exposeFunction("bridge", async (cmd, args) => {
     if (cmd === "sessions") return cli("list");
+    if (cmd === "check_copies") return cli("copy-check", ...args.keys);
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "copy_review") {
       const plan = cli("copy", args.key, "--to", args.to, "--dry-run");
@@ -194,6 +195,21 @@ async function check(browser, en) {
     !(await page.innerText("#confirm")).includes("continued in Claude Code"),
   );
   await screenshot("single-changed");
+  await page.click(".verify-previous");
+  const verify = page.locator(".copy-check[open]");
+  await verify.locator('[data-status="extended"]').waitFor();
+  assert.equal(await verify.locator("tbody tr").count(),2);
+  assert.doesNotMatch(await verify.innerText(),/continued in Claude Code/);
+  if (process.env.VERIFY_SCREENSHOTS)
+    await page.screenshot({path:resolve("target/check-extended-"+(en?"en":"zh")+".png"), animations:"disabled"});
+  fs.writeFileSync(old.path, continued.replace("OK","private-edit"));
+  await verify.locator(".desk-group button").first().click();
+  await verify.locator('[data-status="changed"]').waitFor();
+  assert.doesNotMatch(await verify.innerText(),/private-edit/);
+  fs.writeFileSync(old.path,continued);
+  await page.keyboard.press("Escape");
+  await verify.waitFor({state:"hidden"});
+  assert(await write.isDisabled());
   await page.keyboard.press("Escape");
   const hidden = join(home, "removed");
   fs.renameSync(old.path, hidden);
@@ -210,6 +226,9 @@ async function check(browser, en) {
   assert.equal(attempts.length, 2);
   assert.notEqual(written.id, old.id);
   assert.equal(written.app, "claude");
+  await page.click("#verify-copy");
+  await verify.locator('[data-status="match"]').waitFor();
+  await page.keyboard.press("Escape");
   assert.equal(fs.readFileSync(old.path, "utf8"), continued);
   await page.click("#open");
   await selected("claude:" + written.id);
@@ -245,8 +264,17 @@ with sqlite3.connect(sys.argv[1]) as connection:
   await page.waitForSelector("#done[open]");
   assert.equal(written.app, "opencode");
   assert.equal(written.preservation.tool_attachments, 1);
+  await page.click("#verify-copy");
+  await verify.locator('[data-status="match"]').waitFor();
+  assert.deepEqual(await verify.locator("tbody td").allTextContents(),["2","1","1","1"]);
+  assert.doesNotMatch(await verify.innerText(), /R0lGODlh/);
+  await page.keyboard.press("Escape");
   await page.click("#open");
   await selected("opencode:" + written.id);
+  await page.locator('.session-row[aria-current="true"]').click({button:"right"});
+  await page.locator("#item-menu button").filter({hasText:en?"Verify copies":"核对副本"}).click();
+  await verify.locator('[data-status="match"]').waitFor();
+  await page.keyboard.press("Escape");
 
   // A previous hop through Qoder CLI dropped the image. The direct route
   // can recover it from the source without changing the old destination.
