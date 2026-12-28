@@ -376,15 +376,18 @@ function resumeModels(route) {
   }
   return list;
 }
+function codexProfilePicker(route, label, choose) {
+  return picker(
+    [["", "config.toml"], ...route.profiles.map((name) => [name, name + ".config.toml"])],
+    route.profile || "", choose, { label },
+  );
+}
 function resumeCodex(route, choose) {
   const panel = el("div", "resume-codex");
   const list = el("dl", "resume-paths resume-models");
   if (route.profiles.length) {
     const label = txt("本次配置", "Launch profile");
-    const field = picker(
-      [["", "config.toml"], ...route.profiles.map((name) => [name, name + ".config.toml"])],
-      route.profile || "", choose, { label },
-    );
+    const field = codexProfilePicker(route, label, choose);
     const row = el("dd");
     row.append(field);
     list.append(el("dt", "", label), row);
@@ -413,7 +416,7 @@ function resumeCodex(route, choose) {
     warn("检测到项目配置，请在 Codex 内核对。", "Project settings found. Check them in Codex.");
   return panel;
 }
-function launchChat(r) {
+function launchChat(r, initialProfile = "") {
   const x = sheet(t("resumeChat"));
   x.d.classList.add("resume-review");
   x.d.setAttribute("aria-label", t("resumeChat"));
@@ -421,7 +424,7 @@ function launchChat(r) {
   const header = el("div", "resume-source");
   header.append(badge(r.app), el("strong", "", r.title || t("untitled")));
   const retry = txt("重新核对", "Check again");
-  let profile = "";
+  let profile = initialProfile;
   const notice = el("p", "resume-notice", txt(
     "仅在信任此项目和程序时继续。终端的服务商设置可能不同，发送消息前请先核对。",
     "Continue only if you trust this project and program. Check the provider in Terminal before sending a message.",

@@ -64,6 +64,8 @@ async function check(browser, en) {
   const barrier = new Promise((resolve) => (resume = resolve));
   let delay = false;
   await page.exposeFunction("bridge", async (cmd, args) => {
+    if (cmd === "review_codex_target")
+      return { profile: null, profiles: [], provider: "openai", token: "default" };
     if (cmd === "sessions") return cli("list");
     if (cmd === "copy_additions") return cli("preview", args.key, "--added-only");
     if (cmd === "check_copies") return cli("copy-check", ...args.keys);

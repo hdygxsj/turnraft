@@ -1,7 +1,7 @@
 mod outcomes;
 use super::*;
 use crate::history::{ToolOrigin, CODEX_ERROR_PREFIX};
-use anyhow::ensure;
+use anyhow::{ensure, Context};
 use chrono::SecondsFormat;
 use serde_json::json;
 
@@ -57,16 +57,12 @@ impl Adapter for Codex {
     fn encode(
         &self,
         out: &mut dyn Write,
-        home: &Path,
+        provider: Option<&str>,
         id: Uuid,
         chat: &Chat,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let provider = std::fs::read_to_string(home.join("config.toml"))
-            .ok()
-            .and_then(|s| s.parse::<toml::Table>().ok())
-            .and_then(|t| t.get("model_provider")?.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "openai".to_owned());
+        let provider = provider.context("Missing Codex provider")?;
         let created = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         writeln!(
             out,

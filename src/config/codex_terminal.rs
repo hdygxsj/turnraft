@@ -1,4 +1,4 @@
-//! Passive Codex terminal review. No client process, credentials file,
+//! Passive Codex copy and terminal review. No client process, credentials file,
 //! profile writes or implicit activation of a project's settings.
 use super::*;
 use std::collections::BTreeSet;
@@ -134,7 +134,7 @@ fn env_stamp(doc: &toml::Table) -> Vec<(String, Option<String>)> {
 
 pub(crate) fn capture(
     home: &Path,
-    workspace: &Path,
+    workspace: Option<&Path>,
     recorded: Option<&str>,
     selected: Option<&str>,
 ) -> Result<(CodexResume, String)> {
@@ -161,7 +161,8 @@ pub(crate) fn capture(
         // Bind project layers, including files added between preview and launch.
         let mut project_config = false;
         let mut size = 0;
-        for dir in workspace.canonicalize()?.ancestors() {
+        let root = workspace.map(Path::canonicalize).transpose()?;
+        for dir in root.iter().flat_map(|p| p.ancestors()) {
             let folder = dir.join(".codex");
             let path = folder.join("config.toml");
             if folder != home {
@@ -203,4 +204,85 @@ pub(crate) fn capture(
         Ok((hints, stamp))
     };
     load().map_err(|_| anyhow::anyhow!(INVALID))
+}
+
+// A profile affects the provider on a new rollout, never its storage root
+// or the journal's duplicate identity. Do not inspect the source workspace.
+#[derive(Clone, Serialize)]
+pub struct CodexCopyTarget {
+    pub profiles: Vec<String>,
+    pub profile: Option<String>,
+    pub provider: String,
+    pub origin: Option<String>,
+    pub token: String,
+}
+
+#[derive(Deserialize)]
+pub struct CodexChoice {
+    profile: Option<String>,
+    token: String,
+}
+
+impl Library {
+    pub fn codex_copy_target(&self, profile: Option<&str>) -> Result<CodexCopyTarget> {
+        let home = self
+            .session_home("codex")?
+            .canonicalize()
+            .context(INVALID)?;
+        let (route, stamp) = capture(&home, None, None, profile)?;
+        let provider = route.configured_provider.context(INVALID)?;
+        let token = digest(Some(&serde_json::to_string(&(
+            "codex-copy-v1",
+            stamp,
+            profile,
+            &provider,
+        ))?));
+        Ok(CodexCopyTarget {
+            profiles: route.profiles,
+            profile: route.profile,
+            provider,
+            origin: route.configured_origin,
+            token,
+        })
+    }
+
+    pub(crate) fn verify_codex_target(
+        &self,
+        profile: Option<&str>,
+        token: &str,
+    ) -> Result<CodexCopyTarget> {
+        let target = self.codex_copy_target(profile)?;
+        ensure!(
+            target.token == token,
+            "Codex copy settings changed. Review the provider again."
+        );
+        Ok(target)
+    }
+
+    pub fn prepare_copy(
+        &mut self,
+        to: &str,
+        profile: Option<&str>,
+    ) -> Result<Option<&CodexCopyTarget>> {
+        ensure!(
+            to == "codex" || profile.is_none(),
+            "--profile requires --to codex"
+        );
+        self.codex_target = (to == "codex")
+            .then(|| self.codex_copy_target(profile))
+            .transpose()?;
+        Ok(self.codex_target.as_ref())
+    }
+
+    pub fn confirm_copy_target(&mut self, to: &str, choice: Option<CodexChoice>) -> Result<()> {
+        ensure!(
+            choice.is_some() == (to == "codex"),
+            "Missing or unexpected Codex profile review"
+        );
+        self.codex_target = match choice {
+            Some(c) => Some(self.verify_codex_target(c.profile.as_deref(), &c.token)?),
+            None => None,
+        };
+        Ok(())
+    }
 }

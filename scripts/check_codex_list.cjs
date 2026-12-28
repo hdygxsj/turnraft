@@ -78,6 +78,12 @@ async function check(browser, en) {
       .map((x) => JSON.stringify(x))
       .join("\n"),
   );
+  fs.writeFileSync(join(store, "office.config.toml"), native
+    ? 'model_provider="sample"\n'
+    : 'model_provider="work"\n[model_providers.work]\nbase_url="https://office.example/private-path"\n');
+  const source = cli("list").sessions[0].key;
+  const target = (profile) => cli("copy", source, "--to", "codex", "--dry-run",
+    ...(profile ? ["--profile", profile] : [])).review.codex;
   const page = await browser.newPage({
     locale: en ? "en-US" : "zh-CN",
     colorScheme: en ? "dark" : "light",
@@ -87,15 +93,29 @@ async function check(browser, en) {
   page.setDefaultTimeout(9000);
   page.on("pageerror", (e) => errors.push(e.message));
   const opens = [];
+  let retryProfile = true;
   let copy,
     checks = 0;
   await page.exposeFunction("bridge", (cmd, args) => {
+    if (cmd === "review_codex_target") {
+      if (args.profile && retryProfile) {
+        retryProfile = false;
+        throw Error("Codex profile unavailable");
+      }
+      return target(args.profile);
+    }
+    if (cmd === "review_resume") {
+      assert.deepEqual(args, { key: "codex:" + copy.id, profile: "office" });
+      return cli("resume", args.key, "--profile", args.profile);
+    }
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "copy_review")
       return cli("copy", args.key, "--to", args.to, "--dry-run").review;
     if (cmd === "migrate") {
-      copy = cli("copy", args.key, "--to", args.to, "--review", args.token);
+      assert.deepEqual(args.codexTarget, { profile: "office", token: target("office").token });
+      assert.equal(args.token, cli("copy", args.key, "--to", args.to, "--dry-run").review.token);
+      copy = cli("copy", args.key, "--to", args.to, "--profile", args.codexTarget.profile);
       if (!native)
         fs.writeFileSync(
           join(home, "row"),
@@ -134,9 +154,31 @@ async function check(browser, en) {
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
   await page.click("#choices button");
   await page.locator('#targets input[value="codex"]').check();
+  const provider = page.locator(".copy-provider");
+  await provider.getByRole("combobox").click();
+  await page.getByRole("option", { name: "office.config.toml" }).click();
+  await provider.locator(".problem").waitFor();
+  assert(await page.locator("#write").isDisabled());
+  assert.equal(copy, undefined);
+  await provider.locator("button").click();
+  await provider.getByRole("combobox").click();
+  await page.getByRole("option", { name: "office.config.toml" }).click();
+  await provider.getByText(native ? "sample" : "work", {exact:true}).waitFor();
+  assert.doesNotMatch(await provider.innerText(), /private-path/);
+  assert.equal(await provider.locator("select").count(), 0);
+  assert(await provider.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  if (process.env.TARGET_SCREENSHOTS) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: "target/codex_list-profile-" + (en ? "en" : "zh") + ".png", animations: "disabled" });
+  }
   await page.click("#write");
   await page.waitForSelector("#done[open]");
+  await page.locator("#result button").click();
+  await page.locator(".resume-review [role=combobox]").getByText("office.config.toml").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".resume-review").waitFor({ state: "detached" });
   const original = fs.readFileSync(copy.path);
+  assert.equal(JSON.parse(original.toString().split("\n")[0]).payload.model_provider, native ? "sample" : "work");
   assert.equal(checks, 0);
   const status = (s) =>
     page.locator('.codex-list[open][data-status="' + s + '"]');

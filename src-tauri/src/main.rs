@@ -116,7 +116,24 @@ async fn copy_review(
 }
 
 #[tauri::command]
+async fn review_codex_target(
+    window: tauri::WebviewWindow,
+    profile: Option<String>,
+) -> Result<turnraft::CodexCopyTarget, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    work(move || {
+        Library::local()
+            .and_then(|lib| lib.codex_copy_target(profile.as_deref()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn migrate(
+    codex_target: Option<turnraft::CodexChoice>,
     key: String,
     to: String,
     token: String,
@@ -125,7 +142,8 @@ async fn migrate(
 ) -> Result<Receipt, String> {
     work(move || {
         Library::local()
-            .and_then(|lib| {
+            .and_then(|mut lib| {
+                lib.confirm_copy_target(&to, codex_target)?;
                 lib.copy_filtered(
                     &key,
                     &to,
@@ -324,6 +342,7 @@ fn main() {
             copy_additions,
             check_copies,
             copy_review,
+            review_codex_target,
             migrate,
             batch::preview_project,
             review_project_repeats,

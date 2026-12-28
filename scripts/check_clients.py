@@ -311,9 +311,9 @@ def main(root, cli):
                CLAUDE_CONFIG_DIR=str(home / ".claude"), CODEX_HOME=str(home / ".codex"))
     options = dict(env=env, cwd=project, text=True)
 
-    def migrate(key, to):
+    def migrate(key, to, *flags):
         return json.loads(subprocess.check_output(
-            [cli, "migrate", key, "--to", to, "--json"], **options, timeout=15
+            [cli, "migrate", key, "--to", to, "--json", *flags], **options, timeout=15
         ))
 
     session, path = sample(home / ".codex", project)
@@ -447,9 +447,18 @@ def main(root, cli):
 
         office = config.with_name("office.config.toml")
         office.write_text(settings("work", work_url), encoding="utf8")
-        config.write_bytes(office.read_bytes())
-        new_id = migrate("claude:" + claude["id"], "codex")["id"]
         config.write_text(settings("other", other_url), encoding="utf8")
+        receipt = migrate("claude:" + claude["id"], "codex", "--profile", "office")
+        new_id = receipt["id"]
+        with Path(receipt["path"]).open(encoding="utf8") as f:
+            assert json.loads(f.readline())["payload"]["model_provider"] == "work"
+        with codex_server(options) as rpc:
+            check_order(rpc(2, "thread/read", dict(threadId=new_id, includeTurns=True))["thread"]["turns"])
+            filters = dict(cwd=str(project), includedThreadIds=[new_id])
+            assert not rpc(3, "thread/list", dict(filters, modelProviders=["other"]))["data"]
+            rows = rpc(4, "thread/list", dict(filters, modelProviders=["work"]))["data"]
+            assert [row["id"] for row in rows] == [new_id], rows
+        print("Codex lists the new copy under the selected provider only")
         preview = [cli, "resume", "codex:" + new_id, "--json"]
         assert json.loads(subprocess.check_output(preview, **options, timeout=15))["codex"]["provider_missing"]
         plan = json.loads(subprocess.check_output(

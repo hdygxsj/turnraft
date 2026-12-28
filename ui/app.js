@@ -630,7 +630,7 @@ async function review(row, plan) {
     plan.targets,
     plan.opencode_project_required,
     choose,
-    async (target) => {
+    async (target, route) => {
       if (!check.token()) return;
       if (pending?.current && !pending.current()) return projectError(pendingChanged());
       state.busy = true;
@@ -642,6 +642,7 @@ async function review(row, plan) {
           key: row.key,
           to: target,
           token: check.token(),
+          ...codexChoice(route),
           excludedImages: check.hiding() ? [] : edits.numbers(row.key),
           hideSensitive: check.hiding(),
         });
@@ -664,6 +665,11 @@ async function review(row, plan) {
         }
         if (r.preservation?.hidden_records)
           $("result").append(el("br"), transferSummary([{ preservation: { [r.app]: r.preservation } }], r.app));
+        if (route?.profile) {
+          $("result").append(el("br"), route.profile + ".config.toml · " + route.provider);
+          $("result").append(el("br"), action(t("resumeChat"), "inspect-tools", () =>
+            launchChat({ key: "codex:" + r.id, app: r.app, title: copyItemTitle(row, plan) }, route.profile)));
+        }
         if (r.app === "opencode") $("result").append(el("br"), t("chooseModel"));
         bindCopyChecks($("verify-copy"), [{key: r.app + ":" + r.id, app: r.app}]);
         const checkCopy = $("check-copy");
@@ -687,6 +693,9 @@ async function review(row, plan) {
     },
   );
 }
+function codexChoice(route) {
+  return route ? { codexTarget: { profile: route.profile, token: route.token } } : {};
+}
 function destinationPicker(targets, needsOpenCodeProject, onChoice, onWrite) {
   const note = $("opencode-project");
   note.hidden = !needsOpenCodeProject;
@@ -702,8 +711,52 @@ function destinationPicker(targets, needsOpenCodeProject, onChoice, onWrite) {
   modal.returnValue = "";
   const group = $("targets");
   group.replaceChildren();
-  let target = null;
+  const gate = $("destination-gate");
+  const panel = el("div", "copy-provider");
+  panel.setAttribute("aria-live", "polite");
+  let target = null, route = null, revision = 0;
+  // The profile check and source review complete independently. Each owns
+  // one disable condition, including while editing a batch or changing agents.
+  async function reviewProvider(profile = null, focus = false) {
+    const request = ++revision;
+    gate.disabled = true;
+    route = null;
+    panel.textContent = txt("正在核对服务商…", "Checking provider…");
+    try {
+      const info = await invoke("review_codex_target", { profile });
+      if (request !== revision || !panel.isConnected) return;
+      if (!info?.token || !info.provider || info.profile !== profile) throw Error("Cannot verify Codex settings");
+      const label = txt("目标配置", "Target profile");
+      const field = info.profiles.length
+        ? codexProfilePicker(info, label, (name) => reviewProvider(name || null, true))
+        : el("span", "", "config.toml");
+      const provider = el("div", "copy-provider-name");
+      provider.append(el("strong", "", info.provider));
+      if (info.origin) provider.append(el("span", "", info.origin));
+      panel.replaceChildren(el("span", "", label), field,
+        el("span", "", txt("服务商", "Provider")), provider);
+      if (profile) panel.append(el("small", "", txt(
+        "仅用于本次复制。Codex 可能按服务商筛选会话。",
+        "Applies to this copy only. Codex may filter sessions by provider.",
+      )));
+      route = info;
+      gate.disabled = false;
+      if (focus) field.focus();
+    } catch (e) {
+      if (request !== revision || !panel.isConnected) return;
+      const retry = action(txt("重新核对", "Retry"), "inspect-tools", () => reviewProvider(null, true));
+      panel.replaceChildren(el("small", "problem", copyReviewError(e)), retry);
+    }
+  }
   function choose(value) {
+    ++revision;
+    panel.remove();
+    route = null;
+    gate.disabled = false;
+    if (value === "codex") {
+      group.querySelector('input[value="codex"]').parentElement.after(panel);
+      reviewProvider();
+    }
     target = value;
     $("write").disabled = !target;
     onChoice(target);
@@ -722,8 +775,9 @@ function destinationPicker(targets, needsOpenCodeProject, onChoice, onWrite) {
   }
   choose(group.querySelector(":checked")?.value ?? null);
   modal.onclose = async () => {
-    if (modal.returnValue === "write" && target && !$("write").disabled && !state.busy)
-      await onWrite(target);
+    ++revision;
+    if (modal.returnValue === "write" && target && !$("write").matches(":disabled") && !state.busy)
+      await onWrite(target, route);
   };
   modal.showModal();
   group.querySelector("input").focus({ preventScroll: true });

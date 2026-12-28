@@ -590,3 +590,158 @@ fn codex_profile_names_are_local_plain_files_and_do_not_supply_shell_fragments()
     assert!(!String::from_utf8_lossy(&out.stderr).contains("secret-value"));
     f.denied(out, "Cannot verify Codex settings");
 }
+
+#[test]
+fn codex_copy_profile_is_pinned_across_single_and_project_reviews() {
+    for batch in [false, true] {
+        let f = Fixture::new();
+        let home = f.home.join("custom codex");
+        let config = home.join("config.toml");
+        let office = home.join("office.config.toml");
+        let default="model_provider='home'\n[model_providers.work]\nbase_url='https://office.example/private-path'\n";
+        let settings="model_provider='work'\n[model_providers.work]\nexperimental_bearer_token='private-secret'\n";
+        fs::write(&config, default).unwrap();
+        fs::write(&office, settings).unwrap();
+        let source = f.json(&["copy", &f.key, "--to", "claude"]);
+        let key = format!("claude:{}", source["id"].as_str().unwrap());
+        let mut base = if batch {
+            vec![
+                "copy-project",
+                f.project.to_str().unwrap(),
+                "--from",
+                "claude",
+                "--copy-again",
+            ]
+        } else {
+            vec!["copy", &key]
+        };
+        base.extend(["--to", "codex"]);
+        let mut args = base.clone();
+        args.extend(["--profile", "office"]);
+        let preview = || f.json(&[args.as_slice(), &["--dry-run"]].concat());
+        let plan = preview();
+        let review = &plan["review"];
+        assert_eq!(review["codex"]["profile"], "office");
+        assert_eq!(review["codex"]["provider"], "work");
+        assert_eq!(review["codex"]["origin"], "https://office.example");
+        assert!(!review.to_string().contains("private-"));
+        let approval = ["--review", review["token"].as_str().unwrap()];
+        f.denied(
+            f.command().args(&base).args(approval).output().unwrap(),
+            "preview expired",
+        );
+        fs::write(&office, settings.replace("private-secret", "different")).unwrap();
+        f.denied(
+            f.command().args(&args).args(approval).output().unwrap(),
+            "preview expired",
+        );
+        fs::write(&office, settings).unwrap();
+        assert_eq!(
+            f.json(&["list", "--agent", "codex"])["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let done = f.json(&[args.as_slice(), &approval].concat());
+        let receipt = if batch {
+            &done["results"][0]["receipt"]
+        } else {
+            &done
+        };
+        let file = fs::read_to_string(receipt["path"].as_str().unwrap()).unwrap();
+        let header: Value = serde_json::from_str(file.lines().next().unwrap()).unwrap();
+        assert_eq!(header["payload"]["model_provider"], "work");
+        assert!(!file.contains("private-") && !file.contains("office"));
+        assert_eq!(
+            receipt["resume"],
+            format!(
+                "codex --profile office resume {}",
+                receipt["id"].as_str().unwrap()
+            )
+        );
+        assert_eq!(fs::read_to_string(config).unwrap(), default);
+        assert_eq!(fs::read_to_string(office).unwrap(), settings);
+        assert_eq!(
+            f.json(&["copy", &key, "--to", "codex", "--if-new"])["created"],
+            false
+        );
+        assert!(!f.home.join("called").exists());
+    }
+}
+
+#[test]
+fn invalid_or_mismatched_copy_profile_never_falls_back_to_default() {
+    let f = Fixture::new();
+    f.denied(
+        f.command()
+            .args(["copy", &f.key, "--to", "claude", "--profile", "office"])
+            .output()
+            .unwrap(),
+        "--to codex",
+    );
+    let source = f.json(&["copy", &f.key, "--to", "claude"]);
+    let key = format!("claude:{}", source["id"].as_str().unwrap());
+    let home = f.home.join("custom codex");
+    fs::write(
+        home.join("broken.config.toml"),
+        "model_provider='private-secret",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        home.join("broken.config.toml"),
+        home.join("link.config.toml"),
+    )
+    .unwrap();
+    for name in ["missing", "../office", "broken", "link"] {
+        let out = f
+            .command()
+            .args(["copy", &key, "--to", "codex", "--profile", name])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-secret"));
+    }
+    assert_eq!(
+        f.json(&["list", "--agent", "codex"])["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn desktop_choice_is_verified_before_the_batch_and_again_before_publishing() {
+    let f = Fixture::new();
+    let home = f.home.join("custom codex");
+    let mut lib = turnraft::Library::new(f.home.join("custom claude"), home.clone());
+    let source = f.json(&["copy", &f.key, "--to", "claude"]);
+    let key = format!("claude:{}", source["id"].as_str().unwrap());
+    let plan = lib.preview(&key).unwrap();
+    let office = home.join("office.config.toml");
+    let settings = "model_provider='work'";
+    fs::write(&office, settings).unwrap();
+    let route = lib.codex_copy_target(Some("office")).unwrap();
+    let choice =
+        || Some(serde_json::from_value(json!({"profile":"office","token":route.token})).unwrap());
+    assert!(lib.confirm_copy_target("claude", choice()).is_err());
+    assert!(lib.confirm_copy_target("codex", None).is_err());
+    lib.confirm_copy_target("codex", choice()).unwrap();
+    fs::write(&office, "model_provider='different'").unwrap();
+    assert!(lib
+        .migrate(&key, "codex", &plan.version)
+        .is_err_and(|e| e.to_string().contains("settings changed")));
+    assert!(lib.confirm_copy_target("codex", choice()).is_err());
+    assert_eq!(
+        f.json(&["list", "--agent", "codex"])["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(&office, settings).unwrap();
+    lib.confirm_copy_target("codex", choice()).unwrap();
+    let receipt = lib.migrate(&key, "codex", &plan.version).unwrap();
+    assert!(receipt.resume.contains("--profile office"));
+}

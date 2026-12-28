@@ -180,6 +180,8 @@ def check(cli, root, agent):
         config.write_text(other, encoding="utf8")
         named = profile / "office.config.toml"
         named.write_text(original_config, encoding="utf8")
+        copied = run("copy", source_key, "--to", "codex", "--profile", "office")
+        key = "codex:" + copied["id"]
         missing = run("resume", key)["codex"]
         assert missing["provider_missing"] and missing["recorded_provider"] == "loopback"
         args = ["resume", key, "--profile", "office"]

@@ -26,7 +26,7 @@ pub(crate) trait Adapter: Sync {
     fn encode(
         &self,
         output: &mut dyn Write,
-        home: &Path,
+        provider: Option<&str>,
         id: Uuid,
         chat: &Chat,
         now: DateTime<Utc>,

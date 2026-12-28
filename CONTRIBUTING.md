@@ -115,6 +115,8 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 对比 0.63 及以上的两个版本时，依次传入两个程序的路径，脚本会交替运行并比较结果。默认用最后一个程序创建副本。加上 `--seed 旧版程序路径` 可检查旧版记录的兼容性。
 
+`check_clients.py` 还会在临时目录中为默认配置与命名配置分别启动回环端点，直接复制到指定配置后按服务商查询 Codex 列表，并检查续聊请求只抵达选中的端点。`cargo test --locked --test resume` 覆盖单条及批量确认失效、写入前配置变化和跨配置去重。
+
 `check_clients.py` 会在另一个 Codex app-server 保持打开时复制会话，再核对同一 ID 能否在项目和账号筛选下列出、原文件字节是否保持不变。单独运行 `NATIVE_CODEX_LIST=1 node scripts/check_codex_list.cjs target/release/turnraft` 可在隔离目录中使用已安装的 Codex CLI 测试复制结果和右键入口。默认模式使用模拟客户端，还会检查归档、账号与供应商筛选、冲突及不支持过滤的响应。
 
 `python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。单条与批量脚本均模拟 macOS 打开请求，覆盖状态变化和请求参数，不会将测试链接发送到桌面应用。

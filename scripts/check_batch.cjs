@@ -68,6 +68,8 @@ async function check(browser, en) {
   const release = new Promise((resolve) => { holdReview = resolve; });
   let delay = true;
   await page.exposeFunction("bridge", async (cmd, args) => {
+    if (cmd === "review_codex_target")
+      return { profile: null, profiles: [], provider: "openai", token: "default" };
     if (cmd === "sessions") return cli("list");
     if (cmd === "check_copies") return cli("copy-check", ...args.keys);
     if (cmd === "preview") {

@@ -130,6 +130,7 @@ pub fn show_active(app: &AppHandle) -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
+    codex_target: Option<turnraft::CodexChoice>,
     project: PathBuf,
     to: String,
     items: Vec<Selection>,
@@ -195,7 +196,8 @@ pub async fn migrate_project(
             hidden: &request.hide_sensitive,
         };
         Library::local()
-            .and_then(|lib| {
+            .and_then(|mut lib| {
+                lib.confirm_copy_target(&request.to, request.codex_target)?;
                 lib.copy_project_controlled(batch, |counts| job.update(&progress, counts))
             })
             .map_err(|e| e.to_string())

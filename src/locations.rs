@@ -47,6 +47,7 @@ impl Library {
             journal: copies::Journal::local(base.join(".turnraft")),
             homes: HashMap::new(),
             overrides: HashMap::new(),
+            codex_target: None,
         };
         for (agent, default) in [
             ("claude", base.join(".claude")),

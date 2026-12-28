@@ -76,6 +76,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 **默认复制会保留敏感原文。** 浏览与复制在本机完成，不执行历史命令。继续对话时，目标客户端可能将历史内容发送给模型服务。写入实验性数据库前，请先退出目标客户端并备份。
 
+**平时用指定配置启动 Codex？** 复制单条或整个项目时选 Codex，在[目标配置](docs/guide.md#复制到-codex-时选择服务商)选择已有的 `office.config.toml`。命令行给 `copy` 或 `copy-project` 加 `--to codex --profile office`。只为新副本设置服务商，默认配置保持不变。
+
 **复制后在 Codex 找不到会话？** 在完成窗口点「检查 Codex 列表」，也可以右键 Codex 会话或从协作组进入。若提示尚未收录，点「刷新索引」后再核对同一 ID。macOS 使用默认数据目录时，已收录的会话可以点「在 Codex 中打开」。复制整个项目时，可以[批量检查成功的副本](docs/guide.md#批量检查-codex-会话)，只刷新勾选的会话。[查看检查结果和处理方式](docs/guide.md#检查-codex-列表)
 
 在会话上右键选[「在终端继续」](docs/guide.md#在终端继续)，核对项目、会话存储和启动程序。命令行运行 `turnraft resume codex:UUID` 也能先看这三项。适用于 Codex、Claude Code、Qoder CLI 和 OpenCode。Codex 旧会话找不到原服务商时，可在[本次配置](docs/resume-zh.png)选择已有的命名配置，或用 `turnraft resume codex:UUID --profile office` 核对。默认配置保持不变。

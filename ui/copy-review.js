@@ -492,6 +492,11 @@ function projectRepeatReview(project, to, task, choices) {
 
 function copyReviewError(error) {
   const raw = String(error);
+  if (/Codex copy settings changed|Codex profile unavailable|Cannot verify Codex settings/.test(raw))
+    return txt(
+      "Codex 配置已变化或无法读取。请检查配置文件，重新核对服务商。",
+      "Codex settings changed or could not be read. Check the files and review the provider again.",
+    );
   if (
     /Copy preview expired|source changed|copy record|Session not found|Destination unavailable|Destination not available/i.test(
       raw,

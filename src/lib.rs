@@ -20,7 +20,7 @@ pub use copies::check::{CopyAdditions, CopyCheck, CopyCounts, CopyStatus};
 pub use copies::review::{CopyGain, CopyReview, Related};
 mod privacy;
 mod resume;
-pub use config::codex_terminal::CodexResume;
+pub use config::codex_terminal::{CodexChoice, CodexCopyTarget, CodexResume};
 pub use config::opencode_review::ModelHint;
 pub use privacy::Privacy;
 pub use resume::{OpenCodeResume, ResumeReview};
@@ -145,6 +145,7 @@ pub struct Receipt {
 }
 
 pub struct Library {
+    codex_target: Option<CodexCopyTarget>,
     journal: copies::Journal,
     homes: HashMap<&'static str, PathBuf>,
     overrides: HashMap<&'static str, &'static str>,
@@ -181,6 +182,7 @@ impl Library {
         Self {
             journal: copies::Journal::default(),
             overrides: HashMap::new(),
+            codex_target: None,
             homes: HashMap::from([("claude", claude), ("codex", codex)]),
         }
     }
@@ -441,7 +443,21 @@ impl Library {
         let dir = checked_directory(home, &relative, true)?;
         let path = dir.join(relative.file_name().context("Invalid destination")?);
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-        dest.encode(&mut tmp, home, id, &plan.chat, now)?;
+        let target = if to == "codex" {
+            Some(match &self.codex_target {
+                Some(reviewed) => reviewed.clone(),
+                None => self.codex_copy_target(None)?,
+            })
+        } else {
+            None
+        };
+        dest.encode(
+            &mut tmp,
+            target.as_ref().map(|t| t.provider.as_str()),
+            id,
+            &plan.chat,
+            now,
+        )?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
 
@@ -449,6 +465,9 @@ impl Library {
         let (copy, _) = read(dest, tmp.path())?;
         verify(&plan.chat, &copy)?;
         slot.publish(&id.to_string(), &copy, || {
+            if let Some(target) = &target {
+                self.verify_codex_target(target.profile.as_deref(), &target.token)?;
+            }
             tmp.persist_noclobber(&path)?;
             Ok(())
         })?;
@@ -459,7 +478,10 @@ impl Library {
             project: copy.project,
             count,
             preservation,
-            resume: dest.resume(id),
+            resume: match target.and_then(|t| t.profile) {
+                Some(name) => format!("codex --profile {name} resume {id}"),
+                None => dest.resume(id),
+            },
         })
     }
 }

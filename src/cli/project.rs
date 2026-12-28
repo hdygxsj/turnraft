@@ -31,6 +31,9 @@ pub struct ProjectArgs {
     hide_sensitive: bool,
     #[arg(long)]
     to: String,
+    /// Use NAME.config.toml for all Codex copies in this batch
+    #[arg(long)]
+    profile: Option<String>,
     #[arg(long)]
     #[serde(skip)]
     dry_run: bool,
@@ -60,9 +63,9 @@ struct Batch<'a> {
 impl ProjectArgs {
     // Bind options even if a filter happens to select the same rows today.
     // The UI ordering and directory mtimes are not part of the approval.
-    fn token(&self, selected: &[Selection]) -> Result<String> {
+    fn token(&self, selected: &[Selection], target: Option<&str>) -> Result<String> {
         let rows: BTreeMap<_, _> = selected.iter().map(|s| (&s.key, &s.version)).collect();
-        let input = ("project-v1", env!("CARGO_PKG_VERSION"), self, rows);
+        let input = ("project-v1", env!("CARGO_PKG_VERSION"), self, rows, target);
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
     }
 
@@ -295,7 +298,8 @@ impl ProjectArgs {
         }
     }
 
-    pub fn run(mut self, lib: &Library, json: bool) -> Result<()> {
+    pub fn run(mut self, lib: &mut Library, json: bool) -> Result<()> {
+        let codex = super::copy_destination(lib, &self.to, self.profile.as_deref(), json)?;
         self.only.sort();
         let (plan, issues) = self.plan(lib)?;
         if !json && issues.total() > 0 {
@@ -304,7 +308,7 @@ impl ProjectArgs {
         }
         let batch = self.select(&plan)?;
         let token = if self.dry_run || self.review.is_some() {
-            let current = self.token(&batch.ready)?;
+            let current = self.token(&batch.ready, codex.as_ref().map(|c| c.token.as_str()))?;
             ensure!(
                 self.review.as_ref().is_none_or(|expected| expected == &current),
                 "Project preview expired. Check the selection, options and destinations with --dry-run again. No copies were created."
@@ -349,7 +353,7 @@ impl ProjectArgs {
                         "unreadable":issues.total(), "issues":issues,
                         "selected":selected, "skipped":skipped, "sensitive":sensitive,
                         "previous":previous, "originals":originals, "duplicates":duplicates,
-                        "review":{"token":token}
+                        "review":{"token":token,"codex":codex}
                     })
                 );
             } else {

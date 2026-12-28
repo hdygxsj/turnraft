@@ -202,7 +202,7 @@ impl Library {
         let (codex, version) = if app == "codex" {
             let (route, stamp) = config::codex_terminal::capture(
                 &storage,
-                &project,
+                Some(&project),
                 recorded_provider.as_deref(),
                 profile,
             )?;

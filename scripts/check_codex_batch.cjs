@@ -76,6 +76,12 @@ async function check(browser, en) {
       }) + "\n",
     );
   }
+  fs.writeFileSync(join(store, "office.config.toml"), native
+    ? 'model_provider="sample"\n'
+    : 'model_provider="work"\n[model_providers.work]\nbase_url="https://office.example/private-path"\n');
+  const source = cli("list").sessions[0].key;
+  const target = (profile) => cli("copy", source, "--to", "codex", "--dry-run",
+    ...(profile ? ["--profile", profile] : [])).review.codex;
   const page = await browser.newPage({
     locale: en ? "en-US" : "zh-CN",
     colorScheme: en ? "dark" : "light",
@@ -87,6 +93,7 @@ async function check(browser, en) {
   let copies, original;
   const probes = [], opens = [];
   await page.exposeFunction("bridge", (cmd, args) => {
+    if (cmd === "review_codex_target") return target(args.profile);
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
     const batch = (keys) => [
@@ -100,7 +107,8 @@ async function check(browser, en) {
       return cli(...batch(args.keys), "--dry-run").items;
     if (cmd === "migrate_project") {
       args = args.request;
-      const result = cli(...batch(args.items.map((x) => x.key))).results;
+      assert.deepEqual(args.codexTarget, { profile: "office", token: target("office").token });
+      const result = cli(...batch(args.items.map((x) => x.key)), "--profile", args.codexTarget.profile).results;
       copies = result.map((r) => r.receipt);
       original = copies.map((r) => fs.readFileSync(r.path));
       if (!native)
@@ -152,9 +160,22 @@ async function check(browser, en) {
   assert(await page.locator("#check-project").isHidden());
   await page.click("#move-project");
   await page.locator('#targets input[value="codex"]').check();
+  const provider = page.locator(".copy-provider");
+  await provider.getByRole("combobox").click();
+  await page.getByRole("option", { name: "office.config.toml" }).click();
+  await provider.getByText(native ? "sample" : "work", {exact:true}).waitFor();
+  assert.doesNotMatch(await provider.innerText(), /private-path/);
+  assert.equal(await provider.locator("select").count(), 0);
+  assert(await provider.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  if (process.env.TARGET_SCREENSHOTS) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: "target/codex_batch-profile-" + (en ? "en" : "zh") + ".png", animations: "disabled" });
+  }
   await page.click("#write");
   await page.locator("#report[open]").waitFor();
   assert.equal(copies.length, 4);
+  for (const file of original)
+    assert.equal(JSON.parse(file.toString().split("\n")[0]).payload.model_provider, native ? "sample" : "work");
   const keys = copies.map((r) => "codex:" + r.id);
   assert.equal(probes.length, 0);
   await page.click("#check-copies");

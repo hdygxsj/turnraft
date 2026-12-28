@@ -87,6 +87,8 @@ async function check(browser, en) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.exposeFunction("bridge", (cmd, args) => {
+    if (cmd === "review_codex_target")
+      return { profile: null, profiles: [], provider: "openai", token: "default" };
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "copy_review") {

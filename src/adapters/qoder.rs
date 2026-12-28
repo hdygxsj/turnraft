@@ -35,7 +35,7 @@ impl Adapter for QoderCli {
     fn encode(
         &self,
         out: &mut dyn Write,
-        _: &Path,
+        _: Option<&str>,
         id: Uuid,
         chat: &Chat,
         now: DateTime<Utc>,

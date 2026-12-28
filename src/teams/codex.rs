@@ -179,7 +179,8 @@ impl Job {
         let dir = checked_directory(home, &rel, self.codex.is_none())?;
         let path = dir.join(rel.file_name().context("Missing rollout name")?);
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        dest.encode(&mut tmp, home, id, &chat, created)?;
+        let target = library.codex_copy_target(None)?;
+        dest.encode(&mut tmp, Some(&target.provider), id, &chat, created)?;
         tmp.flush()?;
         let (copy, hash) = read(dest, tmp.path())?;
         verify(&chat, &copy)?;

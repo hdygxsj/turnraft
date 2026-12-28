@@ -630,7 +630,7 @@ async function reviewProject(retry = null) {
       repeatsReview.check(ready);
     }
   }
-  destinationPicker(targets, needsOpenCodeProject, choose, async (to) => {
+  destinationPicker(targets, needsOpenCodeProject, choose, async (to, route) => {
     if (!retry.current()) return projectError(pendingChanged());
     const ready = eligible(to);
     const items = ready.map((p) => ({
@@ -651,6 +651,7 @@ async function reviewProject(retry = null) {
     lockProject(true, "writing");
     try {
       const results = await runProjectCopy({
+        ...codexChoice(route),
         project,
         to,
         items,
@@ -677,6 +678,7 @@ async function reviewProject(retry = null) {
         ? txt("复制已停止", "Copying stopped") : t("projectResult");
       $("report-info").textContent = [
         names[to],
+        route?.profile ? route.profile + ".config.toml · " + route.provider : "",
         t("created") + " " + successful.length,
         dropped ? t("omitted") + " " + dropped : "",
         errors.length ? t("failed") + " " + errors.length : "",
@@ -766,7 +768,7 @@ async function reviewProject(retry = null) {
       };
       report.showModal();
     } catch (e) {
-      projectError(e);
+      projectError(copyReviewError(e));
     } finally {
       lockProject(false);
     }

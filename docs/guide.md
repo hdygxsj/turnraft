@@ -740,6 +740,27 @@ claude plugin install review-kit@turnraft-review-kit
 
 已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。
 
+## 复制到 Codex 时选择服务商
+
+如果你经常用 `codex --profile office` 启动 Codex，复制时也可以选这个配置。单条会话和项目批量复制共用同一个入口。
+
+1. 选「复制到」或「复制项目」，选择 Codex。在「目标配置」中挑选 `office.config.toml`。只有默认配置时会直接显示 `config.toml`。
+2. 核对服务商标识和可识别的主机。副本只记录服务商标识，配置文件、密钥和账号保持原样。不同配置可以共用一个标识，实际请求地址由续聊时的 Codex 决定。
+3. 单条复制成功后，点「在终端继续」会预选刚才的命名配置。稍后从会话菜单继续时需要重新选择。若[检查 Codex 列表](#检查-codex-列表)显示服务商筛选，请核对客户端当前使用的配置。
+
+![示例会话复制到 Codex 前核对目标配置与服务商](codex-target-zh.png)
+
+命令行先核对 `review.codex.provider`，确认时用输出的 `review.token` 替换 `TOKEN`。单条和批量预览各自生成确认值。
+
+```sh
+turnraft copy claude:UUID --to codex --profile office --dry-run --json
+turnraft copy claude:UUID --to codex --profile office --review TOKEN
+turnraft copy-project "$PWD" --from claude --to codex --profile office --dry-run --json
+turnraft copy-project "$PWD" --from claude --to codex --profile office --review TOKEN
+```
+
+配置来自同一个 `CODEX_HOME` 下的普通文件。预览会合并基础和所选命名配置，不加载来源项目的设置。核对后如果配置变化，请重新预览。批量复制已经成功的部分会保留，重试时请重新选择目标配置。不同配置共用同一个会话库和[重复复制检查](#重复复制与重试)。
+
 ## 复制到 OpenCode 时如何选择模型
 
 发送第一条新消息前，在 OpenCode 里核对服务商和模型。复制本身不会请求模型，续聊时客户端可能会把历史发给选中的服务商。已有副本保持原样。

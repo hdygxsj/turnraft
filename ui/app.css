@@ -878,6 +878,37 @@ dialog::backdrop {
 #confirm .buttons {
   margin-top: 18px;
 }
+#destination-gate {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.copy-provider {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 14px;
+  margin: 2px 12px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.copy-provider .desk-picker {
+  width: 100%;
+  min-width: 0;
+}
+.copy-provider-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.copy-provider-name strong { color: var(--ink); }
+.copy-provider .inspect-tools { justify-self: start; }
+.copy-provider small {
+  grid-column: 1 / -1;
+  font-size: inherit;
+  line-height: 1.5;
+}
 #write:disabled {
   cursor: not-allowed;
   color: var(--muted);
@@ -1544,7 +1575,7 @@ code {
   flex: none;
 }
 
-#losses .inspect-tools,
+:is(#losses, #result, .copy-provider) .inspect-tools,
 .tool-reason button {
   border-radius: 6px;
   font-size: 12px;
@@ -1553,11 +1584,11 @@ code {
   padding: 5px 7px;
   white-space: nowrap;
 }
-#losses .inspect-tools {
+:is(#losses, #result) .inspect-tools {
   display: block;
   margin: 4px 0 0 -7px;
 }
-#losses .inspect-tools:hover,
+:is(#losses, #result, .copy-provider) .inspect-tools:hover,
 .tool-reason button:hover {
   background: var(--wash);
 }

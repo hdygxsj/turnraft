@@ -14,6 +14,24 @@ use anyhow::{ensure, Result};
 use clap::{Parser, Subcommand};
 use turnraft::{Detail, Library, Preservation, Skipped, ToolIdChange, ToolIssue};
 
+fn copy_destination(
+    lib: &mut Library,
+    to: &str,
+    profile: Option<&str>,
+    json: bool,
+) -> Result<Option<turnraft::CodexCopyTarget>> {
+    let route = lib.prepare_copy(to, profile)?;
+    if let Some(route) = route.filter(|_| !json) {
+        let profile = route
+            .profile
+            .as_ref()
+            .map(|p| format!("{p}.config.toml"))
+            .unwrap_or_else(|| "config.toml".into());
+        println!("Codex provider: {} ({profile})", route.provider);
+    }
+    Ok(route.cloned())
+}
+
 fn messages(n: usize) -> String {
     if n == 1 {
         "1 message".into()
@@ -399,6 +417,9 @@ enum Command {
         session: String,
         #[arg(long)]
         to: String,
+        /// Use NAME.config.toml for this Codex copy without changing config.toml
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long)]
         dry_run: bool,
         /// Skip a previously copied version or an unchanged return to its origin
@@ -427,7 +448,7 @@ enum Command {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let lib = Library::local()?;
+    let mut lib = Library::local()?;
     if let Command::Preview { session, .. } | Command::Migrate { session, .. } = &args.command {
         if session.starts_with("trae:") || session.starts_with("cursor:") {
             eprintln!("Local snapshot only. Some messages may be missing.");
@@ -901,9 +922,10 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::MigrateProject(options) => options.run(&lib, args.json)?,
+        Command::MigrateProject(options) => options.run(&mut lib, args.json)?,
         Command::Migrate {
             session,
+            profile,
             to,
             dry_run,
             if_new,
@@ -932,16 +954,23 @@ fn main() -> Result<()> {
                 "Destination unavailable ({})",
                 plan.blocked.unwrap_or("unsupported destination")
             );
-            let checked = if dry_run
-                || if_new
-                || hide_sensitive
-                || exclude_all_images
-                || (review.is_some() && skip_sensitive)
-            {
-                Some(lib.review_copy(&plan, &to)?)
-            } else {
-                None
-            };
+            let codex = copy_destination(&mut lib, &to, profile.as_deref(), args.json)?;
+            let mut checked =
+                if dry_run || if_new || hide_sensitive || exclude_all_images || review.is_some() {
+                    Some(lib.review_copy(&plan, &to)?)
+                } else {
+                    None
+                };
+            // Keep the source review (also used by project rows) separate
+            // from the CLI approval of this particular provider configuration.
+            let source_token = checked.as_ref().map(|check| check.token.clone());
+            if let (Some(target), Some(check)) = (&codex, &mut checked) {
+                use sha2::{Digest, Sha256};
+                check.token = format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&(&check.token, &target.token))?)
+                );
+            }
             if let (Some(token), Some(check)) = (&review, &checked) {
                 ensure!(
                     &check.token == token,
@@ -1006,6 +1035,9 @@ fn main() -> Result<()> {
                         "privacy":plan.privacy,"preservation":plan.preservation,"review":checked,
                         "would_create":!skip
                     });
+                    if let Some(target) = codex {
+                        result["review"]["codex"] = serde_json::to_value(target)?;
+                    }
                     if include_messages {
                         result["chat"] = serde_json::to_value(&plan.chat)?;
                     }
@@ -1028,7 +1060,7 @@ fn main() -> Result<()> {
                 };
                 let version = plan.version;
                 drop(plan.chat);
-                let r = if let Some(token) = review.or_else(|| checked.map(|c| c.token)) {
+                let r = if let Some(token) = source_token {
                     lib.copy_filtered(&session, &to, &token, &exclude_image, hide_sensitive)?
                 } else {
                     lib.migrate(&session, &to, &version)?
