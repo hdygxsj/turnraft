@@ -108,3 +108,75 @@ fn data_home_never_uses_a_relative_workspace_subdirectory() {
     }
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn issue_report_is_scoped_and_contains_no_session_identifiers_or_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let sessions = home.join(".codex/sessions/2026/01/18");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    symlink(&sessions, home.join(".claude/projects")).unwrap();
+    fs::write(home.join("unreadable-store"), "private").unwrap();
+    fs::write(home.join("wrong-kind"), "private").unwrap();
+    let template = "019d23a1-420b-70ea-8105-c4778365fe7";
+    for n in 1..=2 {
+        fs::write(
+            sessions.join(format!("rollout-private-{template}{n}.jsonl")),
+            br#"{"type":"event_msg","payload":{"type":"user_message","message":"private title"}}"#,
+        )
+        .unwrap();
+    }
+    fs::write(
+        sessions.join(format!("rollout-bad-{template}1.jsonl")),
+        [0xff],
+    )
+    .unwrap();
+    fs::write(
+        sessions.join(format!("rollout-bad-{template}3.jsonl")),
+        [0xff],
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_turnraft"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("TURNRAFT_OPENCODE_DB", home.join("unreadable-store"))
+            .env("TURNRAFT_TRAE_STORAGE", home.join("wrong-kind"))
+            .args(["list", "--issues-only"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let report = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            !text.contains("private")
+                && !text.contains(template)
+                && !text.contains(home.to_str().unwrap())
+        );
+        text
+    };
+    let data = |args: &[&str]| serde_json::from_str::<Value>(&report(args)).unwrap();
+    let expected = serde_json::json!({"codex":{"duplicate_id":2,"transcript":1},"claude":{"symlink":1},
+        "opencode":{"store":1},"trae":{"wrong_type":1}});
+    assert_eq!(
+        data(&["--json"]),
+        serde_json::json!({"unreadable":6,"issues":expected})
+    );
+    assert_eq!(
+        data(&["--json", "--agent", "codex"]),
+        serde_json::json!({"unreadable":3,"issues":{"codex":expected["codex"]}})
+    );
+    assert_eq!(
+        data(&["--agent", "cursor", "--json"]),
+        serde_json::json!({"unreadable":0,"issues":{}})
+    );
+    assert!(report(&[]).contains("duplicate session IDs"));
+    assert!(!run(&["--agent", "typo"]).status.success());
+    for scope in ["--workspace", "--project"] {
+        assert!(!run(&[scope, "/unused"]).status.success());
+    }
+}

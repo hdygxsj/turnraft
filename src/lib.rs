@@ -17,6 +17,7 @@ pub use privacy::Privacy;
 mod project;
 mod scan;
 use scan::Scan;
+pub use scan::ScanIssues;
 mod stores;
 pub mod teams;
 pub use project::{Outcome, ProjectCopy, ProjectFilter, ProjectItem, ProjectProgress, Selection};
@@ -98,6 +99,7 @@ pub struct Summary {
 pub struct Catalog {
     pub sessions: Vec<Summary>,
     pub unreadable: usize,
+    pub issues: ScanIssues,
 }
 #[derive(Serialize)]
 pub struct Preview {
@@ -215,8 +217,13 @@ impl Library {
     }
 
     fn sources_for(&self, agent: Option<&str>) -> (Vec<Source>, usize) {
+        let (files, issues) = self.discover(agent);
+        (files, issues.total())
+    }
+
+    fn discover(&self, agent: Option<&str>) -> (Vec<Source>, ScanIssues) {
         let mut sources = vec![];
-        let mut unreadable = 0;
+        let mut issues = ScanIssues::default();
         for &app in ADAPTERS {
             if agent.is_some_and(|name| name != app.name()) {
                 continue;
@@ -225,12 +232,12 @@ impl Library {
                 continue;
             };
             let root = home.join(app.root());
-            if root.is_symlink() || !root.is_dir() {
+            if !issues.available(app.name(), &root, true) {
                 continue;
             }
             for entry in WalkDir::new(&root).follow_links(false).max_depth(4) {
                 let Ok(e) = entry else {
-                    unreadable += 1;
+                    issues.record(app.name(), "inaccessible");
                     continue;
                 };
                 let p = e.path();
@@ -256,7 +263,12 @@ impl Library {
                 });
             }
         }
-        (sources, unreadable)
+        (sources, issues)
+    }
+
+    /// A known agent can have no local data on a fresh installation.
+    pub fn has_agent(&self, agent: &str) -> bool {
+        self.homes.contains_key(agent)
     }
 
     pub fn list(&self) -> Catalog {
@@ -265,43 +277,68 @@ impl Library {
 
     /// Restrict discovery itself, including unreadable counts, to the requested agent.
     pub fn list_for(&self, agent: Option<&str>) -> Catalog {
-        let (files, unreadable) = self.sources_for(agent);
-        self.catalog(&files, unreadable, agent)
+        let (files, issues) = self.discover(agent);
+        self.catalog(&files, issues, agent)
     }
 
-    fn catalog(&self, files: &[Source], mut unreadable: usize, agent: Option<&str>) -> Catalog {
+    fn catalog(&self, files: &[Source], mut issues: ScanIssues, agent: Option<&str>) -> Catalog {
         let mut sessions = Vec::new();
+        // Match the preview index before parsing headers. Even a hidden
+        // subagent or unreadable file can make an ID ambiguous.
+        let mut counts = HashMap::with_capacity(files.len());
         for file in files {
+            *counts.entry(&file.key).or_insert(0) += 1;
+        }
+        for file in files {
+            let app = file.app.name();
+            if counts[&file.key] != 1 {
+                issues.record(app, "duplicate_id");
+                continue;
+            }
             match summarize(file) {
                 Ok(Some(row)) => sessions.push(row),
                 Ok(None) => {}
-                Err(_) => unreadable += 1,
+                Err(_) => issues.record(app, "transcript"),
             }
         }
         for &store in STORES {
-            if agent.is_some_and(|name| name != store.name()) {
+            let app = store.name();
+            if agent.is_some_and(|name| name != app) {
                 continue;
             }
-            let Some(path) = self.homes.get(store.name()).filter(|p| p.exists()) else {
+            let Some(path) = self.homes.get(app) else {
                 continue;
             };
+            let directory = store.session_directory(path);
+            if !issues.available(
+                app,
+                directory.as_deref().unwrap_or(path),
+                directory.is_some(),
+            ) {
+                continue;
+            }
             match store.list(path) {
-                Ok(rows) => sessions.extend(rows),
-                Err(_) => unreadable += 1,
+                Ok(rows) => {
+                    let mut counts = HashMap::with_capacity(rows.len());
+                    for row in &rows {
+                        *counts.entry(row.key.clone()).or_insert(0) += 1;
+                    }
+                    for row in rows {
+                        if counts[&row.key] == 1 {
+                            sessions.push(row);
+                        } else {
+                            issues.record(app, "duplicate_id");
+                        }
+                    }
+                }
+                Err(_) => issues.record(app, "store"),
             }
         }
-        // Never bind a title/project from one file to the contents of another.
-        let mut counts = HashMap::new();
-        for row in &sessions {
-            *counts.entry(row.key.clone()).or_insert(0) += 1;
-        }
-        let before = sessions.len();
-        sessions.retain(|row| counts[&row.key] == 1);
-        unreadable += before - sessions.len();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
         Catalog {
             sessions,
-            unreadable,
+            unreadable: issues.total(),
+            issues,
         }
     }
 
@@ -516,8 +553,19 @@ fn summarize(source: &Source) -> Result<Option<Summary>> {
     let mut project = PathBuf::new();
     let mut title = String::new();
     // Bound list I/O even when rollouts contain huge tool outputs.
-    for l in BufReader::new(f.take(512 * 1024)).lines().take(220) {
-        let Ok(v) = serde_json::from_str::<Value>(&l?) else {
+    const HEADER: u64 = 512 * 1024;
+    let mut input = BufReader::new(f).take(HEADER);
+    let mut line = Vec::new();
+    for _ in 0..220 {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        // The byte budget may cut through a UTF-8 character or JSON object.
+        if input.limit() == 0 && meta.len() > HEADER && !line.ends_with(b"\n") {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(std::str::from_utf8(&line)?) else {
             continue;
         };
         if v["isSidechain"] == true || v["payload"]["source"].get("subagent").is_some() {

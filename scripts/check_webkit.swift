@@ -53,7 +53,7 @@ window.__TAURI__ = {core: {invoke: async (cmd, args) => {
       in_id: false, offset_utf16: messages[index].text.indexOf("receipt")
     }))};
   }
-  if (cmd === "sessions") return {sessions: [row], unreadable: 0};
+  if (cmd === "sessions") return {sessions: [row], unreadable: 2, issues:{codex:{duplicate_id:2}}};
   if (cmd === "preview") return {key: row.key, targets: [], chat: {
     project: row.project, messages, skipped: {}
   }};
@@ -75,6 +75,12 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(document.querySelector("#stream article"), "Reader unavailable");
   const nav = document.querySelector(".views");
   require(nav.scrollHeight <= nav.clientHeight + 1, "Navigation clipped");
+  get("scan-issues").click();
+  const scanSheet = document.querySelector(".scan-report[open]");
+  require(scanSheet.querySelector(".scan-reason span").textContent === "× 2", "Issue count");
+  require(scanSheet.querySelector("button.primary").getBoundingClientRect().bottom <= innerHeight,
+    "Rescan action offscreen");
+  scanSheet.querySelector("button.secondary").click();
   get("reader-last").click();
   require(get("stream").textContent.includes("Last receipt"), "End jump");
   get("reader-first").click();

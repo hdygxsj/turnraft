@@ -648,6 +648,46 @@ fn scoped_search_matches_literal_text_and_preserves_unicode_offsets() {
 }
 
 #[test]
+fn hidden_or_unreadable_duplicate_cannot_leave_an_unopenable_list_entry() {
+    let s = Store::new();
+    let (key, path) = s.sample();
+    let dup = path.with_file_name(format!("rollout-extra-{}.jsonl", &key[6..]));
+    for data in [
+        br#"{"type":"session_meta","payload":{"source":{"subagent":"review"}}}"#.as_slice(),
+        &[0xff],
+    ] {
+        fs::write(&dup, data).unwrap();
+        let list = s.lib.list();
+        assert!(list.sessions.is_empty());
+        assert_eq!(list.unreadable, 2);
+        assert_eq!(json!(list.issues), json!({"codex":{"duplicate_id":2}}));
+        assert!(s.lib.preview(&key).is_err());
+        assert_eq!(s.lib.explore(None).unwrap()["unreadable"], 2);
+    }
+    fs::remove_file(dup).unwrap();
+    let restored = s.lib.list();
+    assert_eq!(restored.sessions[0].key, key);
+    assert_eq!(json!(restored.issues), json!({}));
+}
+
+#[test]
+fn header_byte_limit_inside_a_unicode_character_is_not_a_read_error() {
+    let s = Store::new();
+    let (key, path) = s.add("codex", vec![]);
+    let header = format!("{}\n{{\"type\":\"meta\",\"text\":\"", s.meta());
+    let fill = "x".repeat(512 * 1024 - header.len() - 1);
+    fs::write(
+        path,
+        format!("{header}{fill}中\"}}\n{}", item("user", "继续")),
+    )
+    .unwrap();
+    let list = s.lib.list();
+    assert_eq!(list.unreadable, 0);
+    assert_eq!(list.sessions[0].key, key);
+    assert_eq!(s.lib.preview(&key).unwrap().chat.messages[0].text, "继续");
+}
+
+#[test]
 fn duplicated_id_does_not_mix_titles_and_messages_or_write_a_copy() {
     let store = Store::new();
     let (key, path) = store.sample();

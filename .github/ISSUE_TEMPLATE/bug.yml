@@ -30,5 +30,5 @@ body:
     id: diagnostics
     attributes:
       label: 环境诊断（可选）
-      description: 右上角「环境诊断」复制报告，或运行 turnraft doctor --json。分享前请检查内容。
+      description: 右上角「环境诊断」复制报告，或运行 turnraft doctor --json。如果会话缺失，可附上 turnraft list --issues-only --json 的统计。请勿粘贴完整列表。分享前请检查内容。
       render: json

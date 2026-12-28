@@ -1,0 +1,129 @@
+// An isolated first launch followed by real CLI scans of synthetic session roots.
+"use strict";
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+const bin = resolve(process.argv[2] || "target/debug/turnraft");
+const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "turnraft-scan-")));
+
+async function check(browser, zh) {
+  const lang = zh ? "zh" : "en";
+  const home = join(root, lang);
+  fs.mkdirSync(home);
+  const project = join(home, "bookstore");
+  const dir = join(home, ".codex/sessions/2026/06/15");
+  const id = "019d23a1-420b-70ea-8105-c4778365fe72";
+  const duplicate = join(dir, "rollout-b-" + id + ".jsonl");
+  const db = join(home, "private-db");
+  const env = { HOME: home, PATH: "/usr/bin:/bin", TURNRAFT_OPENCODE_DB: db };
+  const cli = (...args) => JSON.parse(execFileSync(bin, [...args, "--json"], {
+    cwd: home, env, timeout: 15000,
+  }));
+  const page = await browser.newPage({
+    locale: zh ? "zh-CN" : "en-US", colorScheme: zh ? "light" : "dark",
+    viewport: { width: zh ? 1060 : 820, height: zh ? 670 : 540 },
+  });
+  const errors = [], calls = [];
+  let fail = false;
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  await page.exposeFunction("bridge", (cmd, args) => {
+    calls.push(cmd);
+    if (cmd === "sessions") {
+      if (fail) throw new Error("fixture unavailable");
+      return cli("list");
+    }
+    if (cmd === "diagnostics") return cli("doctor");
+    if (cmd === "preview") return cli("preview", args.key);
+    return {};
+  });
+  await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.bridge } }; });
+  const shot = async name => page.screenshot({ path: "target/" + name + "-" + lang + ".png", animations: "disabled" });
+  const notice = page.locator("#notice-actions");
+  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await notice.locator(".primary").waitFor();
+  assert.match(await page.locator("#detail").innerText(), /Codex/);
+  assert.equal(calls.includes("diagnostics"), false);
+  await shot("first-launch");
+  await notice.locator(".secondary").click();
+  await page.locator(".diagnostic-table").waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(fs.readdirSync(home), []);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(project);
+  const original = join(dir, "rollout-a-" + id + ".jsonl");
+  const data = [
+    { type:"session_meta", payload:{id, cwd:project} },
+    { type:"event_msg", payload:{type:"user_message",message:"Private question"} },
+  ].map(r => JSON.stringify(r)).join("\n");
+  fs.writeFileSync(original, data);
+  fs.writeFileSync(duplicate, '{"type":"session_meta","payload":{"source":{"subagent":"review"}}}');
+  fs.writeFileSync(db, "private broken database");
+  await notice.locator(".primary").click();
+  await page.locator("#scan-issues").waitFor();
+  assert.equal(calls.includes("preview"), false);
+  assert.match(await page.locator("#scan-issues").innerText(), /3/);
+  await notice.locator(".primary").click();
+  const dialog = page.locator(".scan-report[open]");
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.locator(".scan-reason span").allTextContents(), ["× 2", "× 1"]);
+  const text = await dialog.innerText();
+  assert.match(text, /Codex/);
+  assert.match(text, /OpenCode/);
+  assert.ok(![home, id, "private", "Private"].some(s => text.includes(s)));
+  const retry = dialog.locator("button.primary");
+  assert.ok(await retry.evaluate(b => b.getBoundingClientRect().bottom <= innerHeight));
+  await shot("scan-issues");
+  await page.keyboard.press("Escape");
+  await page.locator("#scan-issues").click();
+  fs.unlinkSync(duplicate);
+  await retry.click();
+  await page.locator("#stream article").first().waitFor();
+  assert.match(await page.locator("#scan-issues").innerText(), /1/);
+  await page.locator("#scan-issues").click();
+  assert.equal(await dialog.locator(".scan-reason").count(), 1);
+  await dialog.locator(".desk-group .desk-group button.secondary").click();
+  await page.locator(".diagnostic-table").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#agent").click();
+  await page.locator("#tree button").filter({ hasText: "Codex" }).click();
+  await page.locator("#search").fill("no-such-query");
+  await notice.locator(".secondary").click();
+  assert.equal(await page.locator("#search").inputValue(), "no-such-query");
+  await notice.locator(".primary").click();
+  await page.locator("#stream article").first().waitFor();
+  await page.locator("#archives").click();
+  await notice.locator(".primary").click();
+  await page.locator("#stream article").first().waitFor();
+  fs.unlinkSync(db);
+  fail = true;
+  await page.locator("#reload").click();
+  await page.locator("#detail").filter({hasText:"fixture unavailable"}).waitFor();
+  fail = false;
+  await notice.locator(".primary").click();
+  await page.locator("#stream article").first().waitFor();
+  assert.equal(await page.locator("#scan-issues").isVisible(), false);
+  assert.equal(await page.locator("#health").isVisible(), true);
+  assert.equal(fs.readFileSync(original, "utf8"), data);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(lang, "first launch, conflict, partial recovery, filters and rescan passed");
+}
+
+async function main() {
+  const browser = await chromium.launch({
+    executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  });
+  try {
+    await check(browser,true);
+    await check(browser,false);
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(e => { console.error(e); process.exitCode=1; })
+  .finally(() => fs.rmSync(root, {recursive:true,force:true}));

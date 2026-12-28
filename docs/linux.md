@@ -9,6 +9,8 @@ This preview contains a native command-line executable for the architecture in t
 ./turnraft --help
 ```
 
+If sessions are missing, run `./turnraft list --issues-only --json`. This scans session data and prints only issue counts by agent and reason. Add `--agent codex` to scan only Codex. Project and workspace filters cannot be used with this option. A failed database counts once, while two files with the same session ID count as two skipped entries. Back up your data before investigating duplicate files. Use `./turnraft doctor` for a metadata-only check.
+
 To export, run `./turnraft export codex:UUID --format html --dry-run --json` for a summary. Replace `--dry-run --json` with `--review TOKEN --output chat.html` using the returned `token`. This creates a private file without overwriting existing files. Without either option, export prints the transcript. Default masking may miss secrets. Check the file before sharing.
 
 To preview a copy, replace `codex:UUID` with an ID from the first column of the list. Initialize the destination client first.
@@ -63,7 +65,7 @@ These commands preview changes. Review the file path and IDs. Repeating cleanup 
 
 Use the complete `version` string from `./turnraft teams show RUN_ID`. A new turn in the native Codex lead thread can invalidate a pending send, reassignment, approval or summary. If you see `Codex conversation changed`, check `desktop.messages` and the pending task again before continuing. Follow-ups in member threads stay separate.
 
-If the lead failed after receiving reports, check `./turnraft teams show RUN_ID` for `summary_reports` and `version`. Review the reports, then run `./turnraft teams summarize RUN_ID --version VERSION`. This calls only the original lead with read-only permissions. A native Codex lead may send thread history to the provider. Charges may apply.
+If the lead failed after receiving reports, check `./turnraft teams show RUN_ID` for `summary_reports` and `version`. Review the reports, then run `./turnraft teams summarize RUN_ID --version VERSION`. This calls only the original lead with read-only permissions. A native Codex lead may send thread history to the provider. Charges may apply. If `summary_missing_call` is present, inspect the unreported task before adding `--skip-call` with that exact number. A successful partial summary ends the turn without running the missing assignment.
 
 If `teams say`, `teams approve` or `teams summarize` exits with `state` set to `destination_review`, review the original and current origins. With `pinned: true`, the lead keeps its thread provider and separate Codex members can use `default_origin`. Repeat the original command with its version and `--confirm-destination TOKEN` using `destination_review.token`. If the original `turnraft` provider is missing and `destination_review.temporary_profiles` is present, use the selected entry's `token` instead. This confirms the saved profile for one lead action with the same full endpoint. The workspace default stays in place for separate Codex members. If no profile matches, restore the original settings or start a new chat.
 

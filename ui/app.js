@@ -75,11 +75,12 @@ const labels = {
   reading: ["正在读取会话…", "Reading sessions…"],
   empty: ["还没有会话", "No sessions yet"],
   setup: [
-    "在支持的工具中完成一次对话后，点击刷新。",
-    "Start a conversation in a supported agent, then refresh.",
+    "在 Codex、Claude Code 等客户端对话后，点「重新扫描会话」。",
+    "Start a chat in Codex, Claude Code or another supported agent, then rescan.",
   ],
   noMatch: ["找不到匹配的会话", "No matches"],
-  filterHint: ["换个搜索词或切换来源。", "Try another search or source."],
+  scanIssues: ["扫描异常", "Scan issues"],
+  reviewIssues: ["查看异常", "Review issues"],
   untitled: ["未命名会话", "Untitled session"],
   unknown: ["未知项目", "Unknown project"],
   user: ["你", "You"],
@@ -142,6 +143,7 @@ const state = {
   scan: 0,
   busy: false,
   unreadable: 0,
+  issues: {},
 };
 const paths = { ...deskPaths,
   skills: "m12 3 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
@@ -244,8 +246,8 @@ function notice(title, detail = "") {
   $("reader").hidden = true;
   $("empty").hidden = false;
   $("notice").textContent = title;
-  $("detail").textContent =
-    detail === t("setup") || detail === t("filterHint") ? "" : detail;
+  $("detail").textContent = detail;
+  $("notice-actions").replaceChildren();
 }
 const basename = (path) => path.split("/").pop() || path || t("unknown");
 let menu = null;
@@ -421,9 +423,7 @@ function renderList(preferred = state.key) {
   const visible = scopedRows().filter((r) =>
     sessionFilters.matches(r.project, state.folder),
   );
-  $("health").textContent = state.unreadable
-    ? state.unreadable + t("unreadable")
-    : t("local");
+  renderScanHealth();
   return projectList(visible, preferred);
 }
 function filterList() {
@@ -519,7 +519,7 @@ async function select(row) {
     state.plan = p;
     renderReader(row, p);
   } catch (e) {
-    if (n === state.epoch) notice(t("readingError"), String(e));
+    if (n === state.epoch) scanError(e);
   }
 }
 async function scan(preferred, copy) {
@@ -545,10 +545,9 @@ async function scan(preferred, copy) {
       state.folder = { workspace: false, path: copy.project };
       $("search").value = "";
     }
-    state.catalog = catalog.sessions;
+    setCatalog(catalog);
     refreshLibrary();
     if (menu) renderTree();
-    state.unreadable = catalog.unreadable;
     state.key = null;
     state.plan = null;
     await renderList(preferred);
@@ -557,7 +556,7 @@ async function scan(preferred, copy) {
         .querySelector('[aria-current="true"]')
         ?.scrollIntoView({ block: "nearest" });
   } catch (e) {
-    notice(t("readingError"), String(e));
+    if (n === state.scan) scanError(e);
   } finally {
     if (n === state.scan) $("reload").disabled = false;
   }

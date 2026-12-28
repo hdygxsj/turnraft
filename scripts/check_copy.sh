@@ -25,6 +25,12 @@ run_cli() {
 # Duplicate IDs must be rejected before trying to start any installed Codex.
 duplicate="$dir/rollout-duplicate-$id.jsonl"
 cp "$file" "$duplicate"
+run_cli list --issues-only --agent codex --json > "$work/issues"
+grep -Fq '"duplicate_id":2' "$work/issues"
+if grep -Fq -e "$work" -e "$id" -e "sample question" -e '"sessions"' "$work/issues"; then
+  echo "Issue report exposed private session information" >&2
+  exit 1
+fi
 run_cli codex-check "codex:$id" --refresh --json > "$work/duplicate"
 grep -Fq '"status":"conflict"' "$work/duplicate"
 grep -Fq '"refresh_attempted":false' "$work/duplicate"
@@ -33,6 +39,8 @@ grep -Fq '"status":"conflict"' "$work/conflict"
 grep -Fq '"refresh_attempted":false' "$work/conflict"
 run_cli codex-check --project "$work/bookstore/subfolder" --json | grep -Fxq '{}'
 rm "$duplicate"
+run_cli list --issues-only --json > "$work/issues"
+grep -Fq '"unreadable":0' "$work/issues"
 run_cli copy "codex:$id" --to claude --dry-run
 run_cli copy "codex:$id" --to claude --dry-run --json > "$work/safe-plan"
 grep -Fq '"count":2' "$work/safe-plan"

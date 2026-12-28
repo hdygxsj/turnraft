@@ -291,6 +291,9 @@ enum Command {
     },
     /// List sessions by most recent edit
     List {
+        /// Show scan issues by agent without printing paths, session IDs or titles
+        #[arg(long, conflicts_with_all = ["project", "workspace"])]
+        issues_only: bool,
         /// Restrict the list to an exact project folder
         #[arg(long)]
         project: Option<std::path::PathBuf>,
@@ -539,11 +542,29 @@ fn main() -> Result<()> {
             }
         }
         Command::List {
+            issues_only,
             project,
             workspace,
             agent,
         } => {
+            ensure!(
+                agent.as_deref().is_none_or(|name| lib.has_agent(name)),
+                "Unknown agent"
+            );
             let mut c = lib.list_for(agent.as_deref());
+            if issues_only {
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"unreadable":c.unreadable,"issues":c.issues})
+                    );
+                } else if c.unreadable == 0 {
+                    println!("No scan issues detected");
+                } else {
+                    print!("{}", c.issues);
+                }
+                return Ok(());
+            }
             c.sessions.retain(|s| {
                 project.as_ref().is_none_or(|p| p == &s.project)
                     && workspace
@@ -562,7 +583,7 @@ fn main() -> Result<()> {
                     );
                 }
                 if c.unreadable > 0 {
-                    eprintln!("{} inaccessible entries", c.unreadable);
+                    eprint!("{}", c.issues);
                 }
             }
         }

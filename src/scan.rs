@@ -1,7 +1,52 @@
 //! A short-lived lookup for one operation. Never reuse a preflight index to
 //! publish copies, persist messages to disk, or accept a path from the UI.
 use super::*;
-use std::collections::hash_map::Entry;
+use std::collections::{hash_map::Entry, BTreeMap};
+
+/// Count failures by source and reason. Never include paths, keys or OS errors.
+#[derive(Default, Serialize)]
+#[serde(transparent)]
+pub struct ScanIssues(BTreeMap<&'static str, BTreeMap<&'static str, usize>>);
+
+impl ScanIssues {
+    pub(super) fn record(&mut self, app: &'static str, reason: &'static str) {
+        *self.0.entry(app).or_default().entry(reason).or_default() += 1;
+    }
+
+    pub(super) fn available(&mut self, app: &'static str, path: &Path, directory: bool) -> bool {
+        match doctor::inspect(path, directory) {
+            "present" => true,
+            "missing" => false,
+            reason => {
+                self.record(app, reason);
+                false
+            }
+        }
+    }
+
+    pub(super) fn total(&self) -> usize {
+        self.0.values().flat_map(|reasons| reasons.values()).sum()
+    }
+}
+
+impl std::fmt::Display for ScanIssues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (app, reasons) in &self.0 {
+            for (reason, count) in reasons {
+                let hint = match *reason {
+                    "duplicate_id" => "conflicting entries. Check for duplicate session IDs",
+                    "symlink" => "symlinked session roots. Use the actual storage location",
+                    "wrong_type" => "unexpected storage types. Check the configured location",
+                    "store" => "unreadable stores. Check permissions and client format",
+                    "transcript" => "unreadable session files. Check permissions and encoding",
+                    _ => "inaccessible locations. Check directory permissions",
+                };
+                writeln!(f, "{app}  {count} {hint}")?;
+            }
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Scan<'a> {
     lib: &'a Library,
@@ -27,7 +72,7 @@ impl<'a> Scan<'a> {
     }
 
     pub fn catalog(&mut self, agent: Option<&str>) -> Catalog {
-        let (files, unreadable) = self.lib.sources_for(agent);
+        let (files, unreadable) = self.lib.discover(agent);
         let catalog = self.lib.catalog(&files, unreadable, agent);
         self.files = Some(index(files));
         catalog
@@ -58,7 +103,7 @@ impl<'a> Scan<'a> {
         }
         let projects = self.store_projects.entry(app).or_insert_with(|| {
             self.lib
-                .catalog(&[], 0, Some(app))
+                .catalog(&[], ScanIssues::default(), Some(app))
                 .sessions
                 .into_iter()
                 .map(|row| (row.key, row.project))
@@ -75,7 +120,7 @@ impl<'a> Scan<'a> {
         project: &Path,
     ) -> Option<String> {
         let ids = self.originals.entry(app).or_insert_with(|| {
-            let (files, unreadable) = self.lib.sources_for(Some(app));
+            let (files, unreadable) = self.lib.discover(Some(app));
             self.lib
                 .catalog(&files, unreadable, Some(app))
                 .sessions

@@ -115,3 +115,112 @@ function showDiagnostics() {
   }
   check();
 }
+
+// Use the catalog snapshot that produced the visible list. The metadata-only
+// diagnostics command must never open a transcript or a database.
+function setCatalog(catalog) {
+  state.catalog = catalog.sessions;
+  state.unreadable = catalog.unreadable || 0;
+  state.issues = catalog.issues || {};
+}
+
+function renderScanHealth() {
+  const control = $("scan-issues");
+  $("health").textContent = t("local");
+  $("health").hidden = state.unreadable > 0;
+  control.hidden = !state.unreadable;
+  control.textContent = t("scanIssues") + " · " + state.unreadable;
+  control.onclick = showScanIssues;
+}
+
+function scanError(error) {
+  notice(t("readingError"), String(error));
+  $("notice-actions").append(
+    button(t("diagnostics"), showDiagnostics),
+    button(t("reload"), refreshPage, true),
+  );
+}
+
+function emptyProjects() {
+  const actions = $("notice-actions");
+  if (state.rows.length) {
+    notice(t("noMatch"));
+    const query = $("search");
+    if (query.value.trim())
+      actions.append(button(txt("清空搜索", "Clear search"), () => {
+        query.value = "";
+        filterList();
+        query.focus();
+      }, true));
+    if (state.folder || state.filter !== "all")
+      actions.append(button(txt("清除筛选", "Clear filters"), () => {
+        chooseFilter("all", null);
+        query.focus();
+      }, !query.value.trim()));
+  } else if (state.archived || state.catalog.length) {
+    notice(t(state.archived ? "emptyArchive" : "allArchived"));
+    actions.append(button(
+      state.archived ? t("backToList") : txt("查看已归档会话", "View archived sessions"),
+      () => $("archives").click(), true,
+    ));
+  } else if (state.unreadable) {
+    notice(txt("未读到可用会话", "No readable sessions"),
+      txt("部分记录或存储位置无法读取。", "Some records or storage locations could not be read."));
+    actions.append(button(t("reload"), refreshPage), button(t("reviewIssues"), showScanIssues, true));
+  } else {
+    notice(t("empty"), t("setup"));
+    actions.append(button(t("diagnostics"), showDiagnostics), button(t("reload"), refreshPage, true));
+  }
+}
+
+function showScanIssues() {
+  const { d, body, bar, close } = sheet(t("scanIssues"));
+  d.classList.add("scan-report");
+  d.setAttribute("aria-label", t("scanIssues"));
+  const reasons = {
+    duplicate_id: [
+      txt("ID 重复的记录", "Entries with duplicate IDs"),
+      txt("同一 ID 对应多条记录，已全部跳过。先备份，再核对是否有重复的会话文件。", "All conflicting entries were skipped. Back up your data and check for duplicate session files."),
+    ],
+    symlink: [
+      txt("存储位置是符号链接", "Symlinked storage"),
+      txt("请让客户端和 Turnraft 使用同一个实际存储位置。", "Point the client and Turnraft at the same real storage location."),
+    ],
+    wrong_type: [
+      txt("存储类型不符", "Unexpected storage type"),
+      txt("检查会话目录和数据库文件的路径是否填反。", "Check whether the agent expects a directory or a database file."),
+    ],
+    store: [
+      txt("无法读取会话存储", "Cannot read session storage"),
+      txt("检查访问权限和客户端版本。退出客户端后再扫描一次。", "Check permissions and client version. Close the client and rescan."),
+    ],
+    transcript: [
+      txt("无法读取会话文件", "Cannot read session file"),
+      txt("检查文件权限和 UTF-8 编码，等客户端完成写入后重试。", "Check permissions and UTF-8 encoding. Retry after the client finishes writing."),
+    ],
+    inaccessible: [
+      txt("无法访问会话目录", "Cannot access session directory"),
+      txt("请检查目录和上级文件夹的读取权限。", "Check read access to the directory and its parent folders."),
+    ],
+  };
+  for (const [agent, issues] of Object.entries(state.issues)) {
+    const block = el("section");
+    block.append(badge(agent));
+    for (const [code, count] of Object.entries(issues)) {
+      const [title, hint] = reasons[code] || reasons.inaccessible;
+      const line = el("div", "scan-reason", title);
+      line.append(el("span", "", "× " + count));
+      block.append(line, el("p", "", hint));
+    }
+    body.append(block);
+  }
+  if (!body.childElementCount)
+    body.append(el("p", "", state.unreadable + t("unreadable")));
+  body.append(el("div", "diagnostic-note", txt(
+    "上次扫描的全部来源，包含当前筛选以外的记录。", "Last scan across all sources, including entries outside the current filters.",
+  )));
+  bar.replaceChildren(button(t("close"), close), group(
+    button(t("diagnostics"), () => { close(); showDiagnostics(); }),
+    button(t("reload"), () => { close(); return refreshPage(); }, true),
+  ));
+}

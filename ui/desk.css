@@ -822,3 +822,42 @@ body:has(#workspace:not([hidden])) {
 @media (forced-colors: active) {
   .search-kinds button[aria-pressed=true] { outline: 1px solid Highlight; }
 }
+
+#notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+#notice-actions:not(:empty) { margin-top: 20px; }
+#empty { overflow: auto; }
+#detail { text-wrap: balance; }
+#detail:empty { display: none; }
+#scan-issues {
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--hint);
+  background: var(--warning);
+  font-size: 12px;
+  font-weight: 600;
+}
+#scan-issues:hover { text-decoration: underline; }
+.scan-report .badge { font-size: 14px; }
+.scan-report section + section {
+  border-top: 1px solid var(--rule);
+  padding-top: 14px;
+}
+.scan-reason {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  margin-top: 9px;
+  font-weight: 550;
+}
+.scan-reason span { color: var(--hint); }
+.scan-report .desk-body p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}

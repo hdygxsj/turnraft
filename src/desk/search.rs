@@ -90,7 +90,7 @@ impl Library {
         page: SearchPage,
     ) -> Result<Value> {
         ensure!(
-            agent.is_none_or(|name| self.homes.contains_key(name)),
+            agent.is_none_or(|name| self.has_agent(name)),
             "Unknown agent"
         );
         ensure!(

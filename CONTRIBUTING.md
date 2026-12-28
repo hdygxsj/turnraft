@@ -113,6 +113,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 node scripts/check_reader.cjs target/release/turnraft
 node scripts/check_brand.cjs target/release/turnraft
+node scripts/check_discovery.cjs target/release/turnraft
 node scripts/check_images.cjs target/release/turnraft  # 逐图选择、恢复、切换目标及写入回读
 node scripts/check_teams.cjs target/release/turnraft
 node scripts/check_team_history.cjs

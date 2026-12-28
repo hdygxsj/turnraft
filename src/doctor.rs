@@ -21,7 +21,7 @@ struct Agent {
     cli: Option<bool>,
 }
 
-fn inspect(path: &Path, directory: bool) -> &'static str {
+pub(crate) fn inspect(path: &Path, directory: bool) -> &'static str {
     match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => "missing",
         Err(_) => "inaccessible",

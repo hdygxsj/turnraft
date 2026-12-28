@@ -114,17 +114,7 @@ function projectList(rows, preferred = state.key) {
     state.plan = null;
     batchMode = false;
     $("back-project").hidden = true;
-    notice(
-      t(
-        state.rows.length
-          ? "noMatch"
-          : state.archived
-            ? "emptyArchive"
-            : state.catalog.length
-              ? "allArchived"
-              : "empty",
-      ),
-    );
+    emptyProjects();
     return;
   }
   const first =

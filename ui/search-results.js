@@ -136,10 +136,7 @@ function initSearchResults() {
       ++state.scan;
       ++state.epoch;
       $("reload").disabled = false;
-      if (catalog) {
-        state.catalog = catalog.sessions;
-        state.unreadable = catalog.unreadable;
-      }
+      if (catalog) setCatalog(catalog);
       state.archived = !!metadata.get(key)?.archived;
       state.filter = "all";
       state.folder = null;
