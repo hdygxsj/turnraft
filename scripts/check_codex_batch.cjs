@@ -85,7 +85,7 @@ async function check(browser, en) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   let copies, original;
-  const probes = [];
+  const probes = [], opens = [];
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return cli("list");
     if (cmd === "preview") return cli("preview", args.key);
@@ -117,6 +117,10 @@ async function check(browser, en) {
         );
       return result;
     }
+    if (cmd === "desk_request" && args.req.op === "codex_open") {
+      opens.push(args.req);
+      return { report: { status: "account_filtered", custom_home: false }, sent: false };
+    }
     if (cmd === "desk_request" && args.req.op === "codex_check_many") {
       const { keys, refresh } = args.req;
       assert.equal(args.req.project,project);
@@ -131,6 +135,7 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
     window.__TAURI__ = { core: { invoke: window.bridge } };
     Object.defineProperty(navigator, "clipboard", {
       value: {
@@ -190,10 +195,20 @@ async function check(browser, en) {
       });
   };
   await screenshot("partial");
+  assert.equal(await dialog.locator(".codex-open").count(), 1);
+  assert.equal(await dialog.locator('[data-state="unindexed"] .codex-open').count(), 0);
   await go.click();
   await dialog.locator('[data-state="listed"] .index-item').nth(3).waitFor();
   assert(!probes[2].keys.includes(chosen));
   await screenshot("listed");
+  assert.equal(opens.length, 0);
+  assert.equal(await dialog.locator(".codex-open").count(), 4);
+  const item = dialog.locator(".index-item").nth(2);
+  const id = (await item.locator(".index-key").getAttribute("title")).split(" · ").pop();
+  await item.locator(".codex-open").click();
+  await dialog.locator('[data-state="account_filtered"]').waitFor();
+  assert.deepEqual(opens, [{op: "codex_open", project, key: "codex:" + id}]);
+  assert.equal(await dialog.locator(".codex-open").count(), 3);
   await dialog.locator(".index-key").first().click();
   assert(keys.includes("codex:" + (await page.evaluate(() => window.copied))));
   await page.keyboard.press("Escape");

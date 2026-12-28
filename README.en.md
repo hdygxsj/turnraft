@@ -108,6 +108,8 @@ Select **Check Codex list** after copying to Codex, from the session context men
 
 ![A successful index refresh using an isolated Codex CLI](docs/codex-list-en.png)
 
+On macOS, select **Open in Codex** for a listed thread, or use the arrow beside its ID in batch results. Turnraft rechecks the thread ID, original folder and current account before asking macOS to open that thread. A sent request does not confirm that the desktop displayed it. Links cannot specify a custom CODEX_HOME, so this action is available only with the default directory.
+
 Run `turnraft codex-check codex:UUID --json` from a shell. For `unindexed`, add `--refresh`. The `listed` result confirms a match in the CLI with project and current-account filters. The desktop may use a different home, account or cached list. Ordinary copies never start Codex automatically.
 
 ### Check a batch in Codex

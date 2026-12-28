@@ -86,6 +86,7 @@ async function check(browser, en) {
   const errors = [];
   page.setDefaultTimeout(9000);
   page.on("pageerror", (e) => errors.push(e.message));
+  const opens = [];
   let copy,
     checks = 0;
   await page.exposeFunction("bridge", (cmd, args) => {
@@ -107,7 +108,15 @@ async function check(browser, en) {
         );
       return copy;
     }
+    if (cmd === "desk_request" && args.req.op === "codex_open") {
+      opens.push(args.req);
+      // No real desktop client should receive a test URL.
+      const report = { status: "listed", custom_home: false };
+      if (opens.length === 3) report.status = "archived";
+      return { report, sent: opens.length === 2 };
+    }
     if (cmd === "desk_request" && args.req.op === "codex_check") {
+      assert.equal(args.req.project, project);
       checks++;
       assert.equal(args.req.key, "codex:" + copy.id);
       return cli(
@@ -119,6 +128,7 @@ async function check(browser, en) {
     return {};
   });
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
     window.__TAURI__ = { core: { invoke: window.bridge } };
   });
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
@@ -154,10 +164,24 @@ async function check(browser, en) {
         animations: "disabled",
       });
   };
+  const launch = page.locator(".codex-list .codex-open");
   await screenshot("unindexed");
+  assert.equal(await launch.count(), 0);
   await page.click(".codex-list button.primary");
   await screenshot("listed");
   assert.equal(checks, 2);
+  assert.equal(opens.length, 0);
+  await launch.click();
+  await page.locator(".codex-list .desk-error:not(:empty)").waitFor();
+  await launch.click();
+  await launch.filter({hasText: en ? "Open request sent" : "已发送打开请求"}).waitFor();
+  assert.equal(await page.locator(".codex-list .desk-error").textContent(), "");
+  await launch.click();
+  await status("archived").waitFor();
+  assert.equal(await launch.count(), 0);
+  assert.equal(opens.length, 3);
+  for (const req of opens)
+    assert.deepEqual(req, {op: "codex_open", key: "codex:" + copy.id, project});
   await page.keyboard.press("Escape");
   await page.click("#open");
   await page
@@ -169,6 +193,14 @@ async function check(browser, en) {
     .click();
   await status("listed").waitFor();
   assert.equal(checks, 3);
+  await launch.waitFor();
+  assert.equal(await page.evaluate(() => {
+    const standard = {status: "listed", custom_home: false};
+    if (canOpenCodex({...standard, custom_home: true}, "/project")) return false;
+    if (canOpenCodex(standard, null)) return false;
+    Object.defineProperty(navigator, "platform", { value: "Linux" });
+    return !canOpenCodex(standard, "/project");
+  }), true);
   assert.deepEqual(fs.readFileSync(copy.path), original);
   assert.equal(cli("list").sessions.length, 2);
   if (!native) {

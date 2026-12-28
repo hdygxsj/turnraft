@@ -150,7 +150,7 @@ function itemActions(button, row, batch) {
         action("copyTo", "duplicate", () => copySession(row));
       action("renameSession", "edit", () => renameSession(row));
       action("exportChat","unarchive",()=>exportDialog(row));
-      if (row.app === "codex") action("checkCodex", "refresh", () => checkCodexList(row.key));
+      if (row.app === "codex") action("checkCodex", "refresh", () => checkCodexList(row.key, row.project));
       if(["claude","codex","qoder-cli","opencode"].includes(row.app))action("resumeChat","enable",()=>launchChat(row));
     } else {action("batch","batch",batch);if(path){action("newTeam","teams",()=>teamForProject(path));action("environment","skills",()=>environment(path));}}
     action(pinned ? "unpinItem" : "pinItem", "pin", () => manageItems([key], "pinned", !pinned));

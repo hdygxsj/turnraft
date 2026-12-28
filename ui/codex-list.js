@@ -2,7 +2,50 @@
 
 // Checking the local CLI index is opt-in. Opening the reader and copying
 // sessions must still work without running any external client.
-function checkCodexList(key) {
+function canOpenCodex(report, project) {
+  return !!project && /Mac/.test(navigator.platform) &&
+    report?.status === "listed" && report.custom_home === false;
+}
+
+function codexOpenButton(panel, key, project, update, title) {
+  let timer;
+  const open = button(title ? "" : t("openCodex"), () =>
+    panel.run(async () => {
+      let result;
+      try {
+        result = await desk({ op: "codex_open", key, project });
+      } catch {
+        result = null;
+      }
+      if (!panel.d.open) return;
+      if (!canOpenCodex(result?.report, project)) {
+        update(result?.report || { status: "unavailable" });
+      } else if (!result.sent) {
+        panel.error.textContent = txt(
+          "无法打开 Codex。请检查桌面应用是否已安装，也可以复制会话 ID。",
+          "Could not open Codex. Check the desktop installation or copy the thread ID.",
+        );
+      } else {
+        const sent = txt("已发送打开请求", "Open request sent");
+        open.replaceChildren(title ? "" : sent, icon("check"));
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          open.replaceChildren(title ? "" : t("openCodex"), icon("external"));
+        }, 2200);
+      }
+    }), !title);
+  open.classList.add("codex-open");
+  open.setAttribute("aria-live", "polite");
+  if (title) {
+    open.classList.remove("secondary");
+    open.title = t("openCodex") + " · " + title;
+    open.setAttribute("aria-label", open.title);
+  }
+  open.append(icon("external"));
+  return open;
+}
+
+function checkCodexList(key, project) {
   const panel = sheet(t("checkCodex"));
   panel.d.classList.add("codex-list");
   const id = key.slice("codex:".length);
@@ -30,11 +73,13 @@ function checkCodexList(key) {
     detail.textContent = "";
     let report;
     try {
-      report = await desk({ op: "codex_check", key, refresh });
+      report = await desk({ op: "codex_check", key, project, refresh });
     } catch {
       report = null;
     }
-    if (!panel.d.open) return;
+    if (panel.d.open) render(report);
+  }
+  function render(report) {
     const code = report?.status;
     const retry = code === "unindexed";
     let [heading, hint] = states[code] || states.unavailable;
@@ -60,9 +105,11 @@ function checkCodexList(key) {
       retry ? txt("刷新索引", "Refresh index") : txt("重新检查", "Check again"),
       () => inspect(retry),
     );
-    // The operation does not undo an existing copy.
-    panel.d.querySelector(":scope > .desk-group button").textContent =
-      t("close");
+    panel.bar.firstChild.textContent = t("close");
+    if (canOpenCodex(report, project)) {
+      panel.bar.lastChild.className = "secondary";
+      panel.bar.append(codexOpenButton(panel, key, project, render));
+    }
   }
   inspect(false);
 }
@@ -307,6 +354,13 @@ function checkCodexBatch(rows, project) {
         copy.title = t("copyId") + " · " + id;
         copy.setAttribute("aria-label", copy.title);
         line.append(copy);
+        if (canOpenCodex(reports.get(row.key), project)) {
+          const update = (report) => {
+            reports.set(row.key, report);
+            render();
+          };
+          line.append(codexOpenButton(panel, row.key, project, update, name.textContent));
+        }
         group.append(line);
       }
       panel.body.append(group);

@@ -27,6 +27,19 @@ pub struct CodexCheck {
     pub custom_home: bool,
 }
 
+impl CodexCheck {
+    // The caller must use a fresh scoped list result, never a status from the UI.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn dispatch(
+        &self,
+        key: &str,
+        open: impl FnOnce(Uuid) -> Result<()>,
+    ) -> Result<bool> {
+        let id = session_id(key)?;
+        Ok(self.status == CodexStatus::Listed && !self.custom_home && open(id).is_ok())
+    }
+}
+
 impl std::fmt::Display for CodexCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use CodexStatus::*;
@@ -250,7 +263,15 @@ fn session_id(key: &str) -> Result<Uuid> {
 
 impl Library {
     pub fn check_codex(&self, key: &str, refresh: bool) -> Result<CodexCheck> {
-        self.check_codex_many(&[key.to_owned()], None, refresh)?
+        self.check_codex_at(key, None, refresh)
+    }
+    pub(crate) fn check_codex_at(
+        &self,
+        key: &str,
+        project: Option<&Path>,
+        refresh: bool,
+    ) -> Result<CodexCheck> {
+        self.check_codex_many(&[key.to_owned()], project, refresh)?
             .remove(key)
             .context("Missing Codex result")
     }
@@ -306,7 +327,7 @@ impl Library {
     ) -> Result<Checks> {
         use CodexStatus::*;
         let home = &self.homes["codex"];
-        let custom_home = dirs::home_dir().is_some_and(|p| p.join(".codex") != *home);
+        let custom_home = dirs::home_dir().is_none_or(|p| p.join(".codex") != *home);
         let mut local = Files::new();
         let mut results = Checks::new();
         let mut pending = requested;
@@ -403,6 +424,45 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_dispatch_requires_a_listed_default_home_thread() {
+        let id = Uuid::new_v4();
+        let key = format!("codex:{id}");
+        let mut check = CodexCheck {
+            status: CodexStatus::Listed,
+            custom_home: false,
+            refresh_attempted: false,
+        };
+        let mut opened = Vec::new();
+        let mut open = |thread| {
+            opened.push(thread);
+            Ok(())
+        };
+        assert!(check.dispatch(&key, &mut open).unwrap());
+        assert!(!check.dispatch(&key, |_| bail!("App missing")).unwrap());
+        for invalid in [
+            format!("{key}/extra"),
+            format!("claude:{id}"),
+            format!("codex:{}", id.simple()),
+        ] {
+            assert!(check.dispatch(&invalid, &mut open).is_err());
+        }
+        check.custom_home = true;
+        assert!(!check.dispatch(&key, &mut open).unwrap());
+        check.custom_home = false;
+        for status in [
+            CodexStatus::Archived,
+            CodexStatus::AccountFiltered,
+            CodexStatus::Conflict,
+            CodexStatus::Unindexed,
+            CodexStatus::Unavailable,
+        ] {
+            check.status = status;
+            assert!(!check.dispatch(&key, &mut open).unwrap());
+        }
+        assert_eq!(opened, vec![id]);
+    }
+
     #[test]
     fn scoped_selection_refuses_files_from_other_folders_before_launching() {
         let temp = tempfile::tempdir().unwrap();

@@ -242,9 +242,26 @@ pub fn run(req: Value) -> Result<Value> {
                 req["refresh"] == true,
             )?)?)
         }
-        "codex_check" => Ok(serde_json::to_value(
-            Library::local()?.check_codex(s("key")?, req["refresh"] == true)?,
-        )?),
+        "codex_check" => {
+            let project = req["project"].as_str().map(Path::new);
+            ensure!(
+                req["project"].is_null() || project.is_some(),
+                "Invalid project"
+            );
+            Ok(serde_json::to_value(Library::local()?.check_codex_at(
+                s("key")?,
+                project,
+                req["refresh"] == true,
+            )?)?)
+        }
+        #[cfg(target_os = "macos")]
+        "codex_open" => {
+            let key = s("key")?;
+            let report =
+                Library::local()?.check_codex_at(key, Some(Path::new(s("project")?)), false)?;
+            let sent = report.dispatch(key, crate::teams::open_thread)?;
+            Ok(json!({"report":report,"sent":sent}))
+        }
         "teams" => crate::teams::run(&req),
         "plugins" => crate::skills::plugins::run(&req),
         "install" => crate::skills::install(&req),

@@ -95,7 +95,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 `check_clients.py` 会在另一个 Codex app-server 保持打开时复制会话，再核对同一 ID 能否在项目和账号筛选下列出、原文件字节是否保持不变。单独运行 `NATIVE_CODEX_LIST=1 node scripts/check_codex_list.cjs target/release/turnraft` 可在隔离目录中使用已安装的 Codex CLI 测试复制结果和右键入口。默认模式使用模拟客户端，还会检查归档、账号与供应商筛选、冲突及不支持过滤的响应。
 
-`python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。
+`python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。单条与批量脚本均模拟 macOS 打开请求，覆盖状态变化和请求参数，不会将测试链接发送到桌面应用。
 
 已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用本地回环模型，验证两个 Claude 实例的指派、文件读取、原生续聊、记录校验和主对话隔离。还会模拟 API 失败、重派后取消和中止追问，检查两个原始 ID、历史隔离与中止标记。界面测试中的 macOS 终端调用由桩函数接收。
 
@@ -115,6 +115,7 @@ node scripts/check_single.cjs target/release/turnraft
 node scripts/check_privacy.cjs target/release/turnraft
 node scripts/check_export.cjs target/release/turnraft
 node scripts/check_codex_list.cjs target/release/turnraft
+node scripts/check_codex_batch.cjs target/release/turnraft
 node scripts/check_batch.cjs target/release/turnraft
 node scripts/check_profiles.cjs target/release/turnraft
 node scripts/check_provider_impact.cjs target/release/turnraft

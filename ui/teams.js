@@ -219,7 +219,7 @@ function removeTeam(team) {
   });
 }
 
-function appendThreadLinks(meta, id, label, codex = true) {
+function appendThreadLinks(meta, id, label, project, codex = true) {
   const thread = action(label, "team-path team-thread", () => copyValue(id));
   thread.append(el("code", "", id.slice(0, 8)), icon("duplicate"));
   thread.title = txt("复制会话 ID", "Copy thread ID") + " · " + id;
@@ -227,7 +227,7 @@ function appendThreadLinks(meta, id, label, codex = true) {
   meta.append(thread);
   if (!codex) return;
   const check = action(t("checkCodex"), "team-path check-codex", () =>
-    checkCodexList("codex:" + id),
+    checkCodexList("codex:" + id, project),
   );
   check.prepend(icon("refresh"));
   meta.append(check);
@@ -378,14 +378,14 @@ function resumeClaudeMember(job, call, member) {
 function memberThreadLinks(job, call, id, member, canOpen) {
   const meta = el("div", "team-meta team-member-links");
   const codex = teamClient(member) === "codex";
-  appendThreadLinks(meta, id, txt("成员会话", "Member thread"), codex);
+  appendThreadLinks(meta, id, txt("成员会话", "Member thread"), job.team.workspace, codex);
   if (canOpen) meta.append(action(
     txt("查看后续对话", "View follow-ups"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
   if (canOpen && /Mac/.test(navigator.platform)) {
     const open = codex
-      ? button(txt("在 Codex 中打开", "Open in Codex"), () =>
+      ? button(t("openCodex"), () =>
           teamRequest("open-codex", { id: job.id, call }))
       : button(txt("在终端继续", "Continue in Terminal"), () =>
           resumeClaudeMember(job, call, member));
@@ -432,7 +432,7 @@ function teamOverview(team, actions, job) {
         copy: txt("Codex 副本", "Codex copy"),
         resumed_copy: txt("Codex 副本已接续", "Resumed Codex copy"),
       }[job.codex_origin] || txt("Codex 会话", "Codex thread");
-    appendThreadLinks(meta, id, label);
+    appendThreadLinks(meta, id, label, job.team.workspace);
   }
   root.append(heading(team.name, actions), meta, lineup);
   return root;
@@ -865,7 +865,7 @@ function codexControls(job, controls, main) {
   }
   if (job.codex && /Mac/.test(navigator.platform)) {
     controls.append(
-      button(txt("在 Codex 中打开", "Open in Codex"), () =>
+      button(t("openCodex"), () =>
         teamRequest("open-codex", { id: job.id }),
       ),
     );

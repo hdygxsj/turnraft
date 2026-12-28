@@ -687,6 +687,11 @@ body:has(#workspace:not([hidden])) {
   overflow-wrap: anywhere;
   margin-bottom: 8px;
 }
+.codex-list .desk-group button:first-child { margin-right: auto; }
+.codex-open { display: inline-flex; align-items: center; gap: 6px; }
+.codex-open svg { width: 16px; height: 16px; }
+.index-item .codex-open { color: var(--green); padding: 7px; border-radius: 8px; }
+.index-item .codex-open:hover { background: var(--pool); }
 .codex-list .thread-key:hover,
 .codex-list[data-status="listed"] strong {
   color: var(--green);

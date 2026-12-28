@@ -12,6 +12,7 @@ const deskLabels = {
   inbox: ["消息", "Inbox"],
   vendor: ["供应商", "Provider"],
   exportChat: ["导出会话", "Export chat"],
+  openCodex: ["在 Codex 中打开", "Open in Codex"],
   checkCodex: ["检查 Codex 列表", "Check Codex list"],
   resumeChat: ["在终端继续", "Resume in Terminal"],
   environment: ["复制项目环境", "Copy environment"],
@@ -29,6 +30,7 @@ const deskViews = [
   "inbox",
 ].map((k) => [k, k, k]);
 const deskPaths = {
+  external: "M14 4h6v6m0-6L10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5",
   school:"M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7",
   briefcase:"M3 7h18v13H3zM8 7V4h8v3M3 11q9 5 18 0M12 12v3",
   compass:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM17 7l-3 7-7 3 3-7z",
@@ -317,32 +319,27 @@ function sheet(title) {
   };
   d.append(el("h2", "", title), body, error, bar);
   document.body.append(d);
+  const run = async (fn) => {
+    if (d.dataset.busy) return;
+    d.dataset.busy = "1";
+    body.inert = true;
+    bar.inert = true;
+    error.textContent = "";
+    try {
+      await fn();
+    } finally {
+      delete d.dataset.busy;
+      body.inert = false;
+      bar.inert = false;
+    }
+  };
   const actions = (label, fn) => {
     bar.replaceChildren(button(t(label ? "cancel" : "close"), close));
-    if (label)
-      bar.append(
-        button(
-          label,
-          async () => {
-            d.dataset.busy = "1";
-            body.inert = true;
-            bar.inert = true;
-            error.textContent = "";
-            try {
-              await fn();
-            } finally {
-              delete d.dataset.busy;
-              body.inert = false;
-              bar.inert = false;
-            }
-          },
-          true,
-        ),
-      );
+    if (label) bar.append(button(label, () => run(fn), true));
   };
   actions();
   d.showModal();
-  return { d, body, actions, close, error };
+  return { d, body, actions, close, error, run, bar };
 }
 function exportDialog(r) {
   const x = sheet(t("exportChat"));

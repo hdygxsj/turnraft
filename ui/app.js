@@ -619,7 +619,7 @@ function review(row, plan) {
         if (r.app === "opencode") $("result").append(el("br"), t("chooseModel"));
         const checkCopy = $("check-copy");
         checkCopy.hidden = r.app !== "codex";
-        checkCopy.onclick = checkCopy.hidden ? null : () => checkCodexList("codex:" + r.id);
+        checkCopy.onclick = checkCopy.hidden ? null : () => checkCodexList("codex:" + r.id, r.project);
         done.returnValue = "";
         done.onclose = () => {
           if (done.returnValue === "view") viewCopy(r);
