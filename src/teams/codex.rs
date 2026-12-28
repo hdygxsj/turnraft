@@ -224,24 +224,11 @@ impl Job {
         self.persist()?;
         runner::index_codex(home, id)
     }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn open_codex(&self, call: Option<usize>) -> Result<()> {
-        let id = match call {
-            None => self.codex.as_ref().context("No Codex session")?.id,
-            Some(call) => *self
-                .chat
-                .as_ref()
-                .and_then(|chat| chat.codex_threads.get(&call))
-                .context("No Codex member session for this call")?,
-        };
-        open_thread(id)
-    }
 }
 
 // Explicitly target the desktop client. A URL handler cannot select a CODEX_HOME.
 #[cfg(target_os = "macos")]
-pub(crate) fn open_thread(id: Uuid) -> Result<()> {
+pub(super) fn open_thread(id: Uuid) -> Result<()> {
     let status = std::process::Command::new("/usr/bin/open")
         .args(["-b", "com.openai.codex"])
         .arg(format!("codex://threads/{id}"))

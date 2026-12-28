@@ -169,6 +169,12 @@ Expand a Codex assignment to copy the **Member thread** ID or check the Codex li
 
 ![Member thread controls with a simulated Codex client](docs/team-member-en.png)
 
+Use **Check Codex list** at the top of a run to check its Codex threads together. The number includes the lead if it uses Codex. Each delegated thread shows its member, assignment number and task excerpt. Select only missing entries to refresh. On macOS, opening a thread rechecks its saved assignment, project and account. If that check fails, the dialog shows the current status. A custom CODEX_HOME requires manual lookup by ID.
+
+![Lead and member list checks using a simulated Codex client](docs/team-index-en.png)
+
+Run `turnraft teams codex-check RUN_ID` for a JSON object keyed by thread ID. Each result includes the recorded agent and call number (null for the lead). Use repeated `--only codex:UUID` options to narrow the selection. Add `--refresh` to request a metadata refresh for unindexed threads in that selection.
+
 For a Claude Code member, Turnraft checks the local session after the CLI exits. A failed or cancelled assignment can still have a verified session. On macOS, **Continue in Terminal** opens that session with the assignment’s tool settings. Review the workspace and the provider in your terminal before sending a message. If the CLI did not save a verifiable record, the link is unavailable. Reports already received remain available. After a failure, **Reassign** starts a separate task once approved. Check the workspace for partial edits first.
 
 ![Opening a retained Claude Code session after a simulated model error](docs/claude-recovery-en.png)

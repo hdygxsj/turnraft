@@ -64,6 +64,16 @@ pub enum TeamCommand {
         #[arg(long)]
         before: Option<usize>,
     },
+    /// Check Codex list visibility for the lead and all recorded Codex assignments
+    CodexCheck {
+        run: String,
+        /// Limit the check to these recorded codex:UUID keys (repeatable)
+        #[arg(long)]
+        only: Vec<String>,
+        /// Ask Codex to index missing entries in the selection, then recheck
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Publish or retry a completed Codex-led conversation locally
     Codex { run: String },
     /// Queue a failed assignment for fresh review. Does not execute any agent
@@ -146,6 +156,13 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             req
         }
         Plan { team, task, auto } => json!({"action":"plan","id":team,"task":task,"auto":auto}),
+        CodexCheck { run, only, refresh } => {
+            let mut request = json!({"action":"codex-check","id":run,"refresh":refresh});
+            if !only.is_empty() {
+                request["keys"] = json!(only);
+            }
+            request
+        }
         Codex { run } => json!({"action":"codex","id":run}),
         Show { run } => json!({"action":"show","id":run}),
         MemberHistory { run, call, before } => {
@@ -174,7 +191,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
     #[cfg(unix)]
     if matches!(
         req["action"].as_str(),
-        Some("plan" | "approve" | "summarize" | "chat" | "say")
+        Some("plan" | "approve" | "summarize" | "chat" | "say" | "codex-check")
     ) {
         teams::watch_interrupts();
     }

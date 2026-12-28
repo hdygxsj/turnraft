@@ -30,11 +30,7 @@ pub struct CodexCheck {
 impl CodexCheck {
     // The caller must use a fresh scoped list result, never a status from the UI.
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn dispatch(
-        &self,
-        key: &str,
-        open: impl FnOnce(Uuid) -> Result<()>,
-    ) -> Result<bool> {
+    fn dispatch(&self, key: &str, open: impl FnOnce(Uuid) -> Result<()>) -> Result<bool> {
         let id = session_id(key)?;
         Ok(self.status == CodexStatus::Listed && !self.custom_home && open(id).is_ok())
     }
@@ -275,6 +271,13 @@ impl Library {
             .remove(key)
             .context("Missing Codex result")
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_codex_at(&self, key: &str, project: &Path) -> Result<Value> {
+        let report = self.check_codex_at(key, Some(project), false)?;
+        let sent = report.dispatch(key, codex::open_thread)?;
+        Ok(json!({"report":report,"sent":sent}))
+    }
+
     pub fn check_codex_project(&self, project: &Path, refresh: bool) -> Result<Checks> {
         ensure!(
             project.is_absolute() && project.parent().is_some(),

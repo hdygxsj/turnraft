@@ -308,6 +308,17 @@ try:
     status = sp.check_output([cli, "codex-check", "codex:" + member_id, "--json"],
                              env=env, cwd=work, text=True, timeout=15)
     assert json.loads(status)["status"] == "listed" and len(requests) == before
+    keys = ["codex:" + tid, "codex:" + member_id]
+    expected = {
+        keys[0]: dict(agent="codex", call=None, status="listed", refresh_attempted=False, custom_home=False),
+        keys[1]: dict(agent="codex:2", call=1, status="listed", refresh_attempted=False, custom_home=False),
+    }
+    saved = run("show", run_id)
+    assert run("codex-check", run_id) == expected
+    assert run("codex-check", run_id, "--refresh", "--only", keys[1]) == {keys[1]: expected[keys[1]]}
+    assert command("codex-check", run_id, "--only", "codex:" + str(uuid.uuid4())).returncode != 0
+    assert run("show", run_id) == saved and len(requests) == before
+    print("Team list checked both native IDs and scoped one refresh without launching turns")
     resumed_member = rpc("thread/resume", threadId=member_id, excludeTurns=True,
                          cwd=str(work), sandbox="read-only", approvalPolicy="never")
     assert resumed_member["thread"]["id"] == member_id

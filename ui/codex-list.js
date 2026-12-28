@@ -7,24 +7,33 @@ function canOpenCodex(report, project) {
     report?.status === "listed" && report.custom_home === false;
 }
 
-function codexOpenButton(panel, key, project, update, title) {
+async function requestCodexOpen(key, project, scope) {
+  try {
+    return await (scope
+      ? teamRequest("open-codex", { ...scope, key, project })
+      : desk({ op: "codex_open", key, project }));
+  } catch {
+    return { report: { status: "unavailable" }, sent: false };
+  }
+}
+
+function codexLaunchError() {
+  return txt(
+    "无法打开 Codex。请检查桌面应用是否已安装，也可以复制会话 ID。",
+    "Could not open Codex. Check the desktop installation or copy the thread ID.",
+  );
+}
+
+function codexOpenButton(panel, key, project, update, scope, title) {
   let timer;
   const open = button(title ? "" : t("openCodex"), () =>
     panel.run(async () => {
-      let result;
-      try {
-        result = await desk({ op: "codex_open", key, project });
-      } catch {
-        result = null;
-      }
+      const result = await requestCodexOpen(key, project, scope);
       if (!panel.d.open) return;
       if (!canOpenCodex(result?.report, project)) {
         update(result?.report || { status: "unavailable" });
       } else if (!result.sent) {
-        panel.error.textContent = txt(
-          "无法打开 Codex。请检查桌面应用是否已安装，也可以复制会话 ID。",
-          "Could not open Codex. Check the desktop installation or copy the thread ID.",
-        );
+        panel.error.textContent = codexLaunchError();
       } else {
         const sent = txt("已发送打开请求", "Open request sent");
         open.replaceChildren(title ? "" : sent, icon("check"));
@@ -45,7 +54,7 @@ function codexOpenButton(panel, key, project, update, title) {
   return open;
 }
 
-function checkCodexList(key, project) {
+function checkCodexList(key, project, scope, initial) {
   const panel = sheet(t("checkCodex"));
   panel.d.classList.add("codex-list");
   const id = key.slice("codex:".length);
@@ -73,7 +82,14 @@ function checkCodexList(key, project) {
     detail.textContent = "";
     let report;
     try {
-      report = await desk({ op: "codex_check", key, project, refresh });
+      if (scope) {
+        const checks = await teamRequest("codex-check", {
+          id: scope.id, keys: [key], project, refresh,
+        });
+        report = checks[key];
+      } else {
+        report = await desk({ op: "codex_check", key, project, refresh });
+      }
     } catch {
       report = null;
     }
@@ -108,10 +124,13 @@ function checkCodexList(key, project) {
     panel.bar.firstChild.textContent = t("close");
     if (canOpenCodex(report, project)) {
       panel.bar.lastChild.className = "secondary";
-      panel.bar.append(codexOpenButton(panel, key, project, render));
+      panel.bar.append(codexOpenButton(panel, key, project, render, scope));
     }
   }
-  inspect(false);
+  if (initial) {
+    render(initial);
+    if (canOpenCodex(initial, project)) panel.error.textContent = codexLaunchError();
+  } else inspect(false);
 }
 
 function codexMessages() {
@@ -212,7 +231,7 @@ function codexBatchButton(button, rows, project) {
 }
 
 // Bind the selected IDs to the folder shown when the dialog opened.
-function checkCodexBatch(rows, project) {
+function checkCodexBatch(rows, project, runId) {
   const panel = sheet(t("checkCodex"));
   panel.d.classList.add("codex-batch");
   const summary = el("p", "index-summary");
@@ -359,7 +378,8 @@ function checkCodexBatch(rows, project) {
             reports.set(row.key, report);
             render();
           };
-          line.append(codexOpenButton(panel, row.key, project, update, name.textContent));
+          const scope = runId ? { id: runId, call: row.call } : null;
+          line.append(codexOpenButton(panel, row.key, project, update, scope, name.textContent));
         }
         group.append(line);
       }
@@ -409,7 +429,9 @@ function checkCodexBatch(rows, project) {
       : txt("正在查询 Codex CLI…", "Checking Codex CLI…");
     let data;
     try {
-      data = await desk({ op: "codex_check_many", keys, project, refresh });
+      data = await (runId
+        ? teamRequest("codex-check", { id: runId, keys, project, refresh })
+        : desk({ op: "codex_check_many", keys, project, refresh }));
     } catch {
       data = null;
     }

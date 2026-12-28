@@ -116,10 +116,11 @@ async function main() {
       }));
       let searches = 0, previews = 0, lists = 0, changed = "", release;
       await page.exposeFunction("bridge", async (cmd, args) => {
-        if (cmd === "desk_request" && args.req.op === "codex_check") {
-          assert.equal(args.req.key, "codex:" + threadId);
+        if (cmd === "desk_request" && args.req.action === "codex-check") {
+          assert.deepEqual(args.req.keys, ["codex:" + threadId]);
+          assert.equal(args.req.project, team.workspace);
           assert.equal(args.req.refresh, false);
-          return {status:"listed"};
+          return { ["codex:" + threadId]: {status:"listed", custom_home:false} };
         }
         if (cmd === "desk_request" && args.req.op === "teams") {
           const { action, id } = args.req;

@@ -54,6 +54,19 @@ if(process.argv[2]!=="app-server"){
     if(url!=="missing")providers.turnraft={base_url:url==="pinned"?"https://studio.example/v1":url,experimental_bearer_token:"private-key"};
     return ok({config:{model_provider:url.startsWith("https:")?"turnraft":"other",model_providers:providers}});
   }
+  const row=id=>({id,cwd:home+"/bookstore",path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl"});
+  if(req.method==="thread/list"){
+    const hidden=fs.existsSync(home+"/pending");
+    const ids=req.params.includedThreadIds;
+    if(!req.params.useStateDbOnly || !ids)process.exit(6);
+    return ok({data:ids.filter(key=>!hidden || key===id).map(row)});
+  }
+  if(req.method==="thread/read"){
+    const key=req.params.threadId;
+    if(req.params.includeTurns!==false || key!=="4320d7b7-e287-4839-b46c-20817d6e25b8")process.exit(7);
+    fs.unlinkSync(home+"/pending");
+    return ok({thread:row(key)});
+  }
   if(req.method.startsWith("thread/")){
     record(req.method);
     worker=req.method==="thread/start" && fs.readFileSync(home+"/route","utf8")==="pinned";
@@ -141,14 +154,17 @@ if(process.argv[2]!=="app-server"){
   page.setDefaultTimeout(9000);
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return { sessions: [], unreadable: 0 };
-    if (cmd === "desk_request" && args.req.op === "codex_check") {
-      checked.push(args.req.key);
-      return {status:"listed"};
-    }
     if (cmd !== "desk_request" || args.req.op !== "teams") return {};
+    if (args.req.action === "codex-check") {
+      const {id, keys, refresh, project: workspace} = args.req;
+      assert.equal(workspace, "/work/bookstore");
+      checked.push({keys, refresh});
+      return cli("codex-check", id, ...keys.flatMap(key => ["--only", key]), ...(refresh ? ["--refresh"] : []));
+    }
     if (args.req.action === "open-codex") {
       opened.push(args.req);
-      return null;
+      const status = opened.length === 2 ? "account_filtered" : "listed";
+      return {report:{status, custom_home:false}, sent:status === "listed"};
     }
     const { action, id, version, task, confirm_destination } = args.req;
     if (action === "member-history")
@@ -319,13 +335,64 @@ if(process.argv[2]!=="app-server"){
   assert((await badge.getAttribute("title")).includes(member));
   assert((await page.locator(".team-overview .team-thread").getAttribute("title")).includes(thread));
   const actionsBefore = calls();
+  assert.deepEqual(checked, []);
+  assert.deepEqual(opened, []);
+  // A non-Codex lead can assign multiple tasks to the same Codex member.
+  const repeated = await page.evaluate(() => teamCodexRows({
+    team: { lead: "claude" },
+    chat: {
+      events: [
+        { type:"delegate", to:"codex:2", call:1, task:"Run tests" },
+        { type:"delegate", to:"claude:2", call:2 },
+        { type:"delegate", to:"codex:2", call:3, task:"Review results" },
+        { type:"delegate", to:"codex:2", call:4 },
+      ],
+      codex_threads: {1:"first",3:"second"},
+    },
+  }));
+  assert.deepEqual(repeated.map(x=>[x.key,x.call]),[["codex:first",1],["codex:second",3]]);
+  assert.match(repeated[1].title,/Review results/);
   await links.locator(".check-codex").click();
   await page.locator('.codex-list[data-status="listed"]').waitFor();
-  assert.deepEqual(checked,["codex:"+member]);
+  const memberKey = "codex:" + member, leadKey = "codex:" + thread;
+  assert.deepEqual(checked,[{keys:[memberKey],refresh:false}]);
   await page.keyboard.press("Escape");
   await links.locator(".team-open-member").click();
   await links.locator(".team-open-member:enabled").waitFor();
-  assert.deepEqual(opened,[{op:"teams",action:"open-codex",id:job.id,call:1}]);
+  const common = {op:"teams",action:"open-codex",id:job.id,project:"/work/bookstore"};
+  const memberRequest = {...common, key:memberKey, call:1};
+  assert.deepEqual(opened,[memberRequest]);
+  const header = page.locator(".team-overview");
+  await header.getByText(en ? "Open in Codex" : "在 Codex 中打开", {exact:true}).click();
+  const filtered = page.locator('.codex-list[data-status="account_filtered"]');
+  await filtered.waitFor();
+  assert.equal(await filtered.locator(".thread-key").innerText(), thread);
+  assert.equal(await filtered.locator(".codex-open").count(), 0);
+  assert.deepEqual(opened[1], {...common, key:leadKey, call:null});
+  await page.keyboard.press("Escape");
+  const beforeIndex = cli("show",job.id);
+  fs.writeFileSync(join(home,"pending"),"");
+  await header.locator(".check-codex").click();
+  const batch = page.locator(".codex-batch[open]");
+  const pending = batch.locator('[data-state="unindexed"] .index-item');
+  await pending.waitFor();
+  assert.equal(await pending.locator("input").getAttribute("value"),memberKey);
+  assert((await pending.innerText()).includes("Codex 2"));
+  assert.deepEqual(checked[1],{keys:[leadKey,memberKey],refresh:false});
+  assert.equal(await batch.locator(".codex-open").count(),1);
+  await batch.locator("button.primary").click();
+  await batch.locator(".codex-open").nth(1).waitFor();
+  assert.deepEqual(checked[2],{keys:[memberKey],refresh:true});
+  assert(await batch.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().bottom<=innerHeight));
+  if (process.env.MEMBER_SCREENSHOTS) {
+    await page.locator("#item-status:empty").waitFor({state:"attached"});
+    await page.screenshot({path:resolve("target/team-index-"+(en?"en":"zh")+".png"),animations:"disabled"});
+  }
+  await batch.locator(".codex-open").nth(1).click();
+  await batch.locator(".codex-open:enabled").nth(1).waitFor();
+  assert.deepEqual(opened[2],memberRequest);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(cli("show",job.id),beforeIndex);
   assert.deepEqual(calls(),actionsBefore);
   assert(await links.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   if (process.env.MEMBER_SCREENSHOTS) {

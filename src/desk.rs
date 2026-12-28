@@ -255,13 +255,7 @@ pub fn run(req: Value) -> Result<Value> {
             )?)?)
         }
         #[cfg(target_os = "macos")]
-        "codex_open" => {
-            let key = s("key")?;
-            let report =
-                Library::local()?.check_codex_at(key, Some(Path::new(s("project")?)), false)?;
-            let sent = report.dispatch(key, crate::teams::open_thread)?;
-            Ok(json!({"report":report,"sent":sent}))
-        }
+        "codex_open" => Library::local()?.open_codex_at(s("key")?, Path::new(s("project")?)),
         "teams" => crate::teams::run(&req),
         "plugins" => crate::skills::plugins::run(&req),
         "install" => crate::skills::install(&req),

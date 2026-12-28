@@ -6,11 +6,10 @@ mod destination;
 mod followups;
 mod runner;
 mod summary;
+mod thread_links;
 mod visibility;
 use crate::config::{private_dir, write_file};
 use anyhow::{bail, ensure, Context, Result};
-#[cfg(target_os = "macos")]
-pub(crate) use codex::open_thread;
 pub use followups::claude_resume;
 pub(crate) use runner::cli_available;
 pub use runner::shutdown;
@@ -588,17 +587,36 @@ pub fn run(req: &Value) -> Result<Value> {
             }
             .execute(Action::Start, req["auto"] == true, None, None)
         }
+        "codex-check" => {
+            let id = param("id")?;
+            let refresh = req["refresh"] == true;
+            let _guard = refresh.then(|| acquire(file(id, "active")?)).transpose()?;
+            let job = read_job(id)?;
+            if req.get("project").is_some() {
+                ensure!(
+                    Path::new(param("project")?) == job.team.workspace,
+                    "Team workspace changed"
+                );
+            }
+            let keys = req
+                .get("keys")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?;
+            job.check_codex_links(keys, refresh)
+        }
         #[cfg(target_os = "macos")]
         "open-codex" => {
-            let call = req
-                .get("call")
-                .map(|v| {
-                    let n = v.as_u64().context("Invalid member call")?;
-                    Ok::<_, anyhow::Error>(usize::try_from(n)?)
-                })
-                .transpose()?;
-            read_job(param("id")?)?.open_codex(call)?;
-            Ok(Value::Null)
+            let id = param("id")?;
+            let _guard = acquire(file(id, "active")?)?;
+            let job = read_job(id)?;
+            ensure!(
+                Path::new(param("project")?) == job.team.workspace,
+                "Team workspace changed"
+            );
+            let call: Option<usize> = serde_json::from_value(req["call"].clone())?;
+            let key = param("key")?;
+            job.verify_codex_link(key, call)?;
+            crate::Library::local()?.open_codex_at(key, &job.team.workspace)
         }
         "member-history" => {
             let number = |v: &Value| -> Result<usize> {

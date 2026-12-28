@@ -219,15 +219,61 @@ function removeTeam(team) {
   });
 }
 
-function appendThreadLinks(meta, id, label, project, codex = true) {
+// Only use IDs explicitly recorded by this run. Members may no longer
+// be in the current roster, or may have been assigned more than once.
+function teamCodexRows(job) {
+  const rows = [];
+  if (job.codex?.id && teamClient(job.team.lead) === "codex") {
+    rows.push({
+      key: "codex:" + job.codex.id,
+      call: null,
+      title: instanceName(job.team.lead) + " · " + txt("主会话", "Lead thread"),
+    });
+  }
+  for (const event of job.chat?.events || []) {
+    if (event.type !== "delegate" || teamClient(event.to) !== "codex") continue;
+    const id = job.chat.codex_threads?.[event.call];
+    if (!id) continue;
+    rows.push({
+      key: "codex:" + id,
+      call: event.call,
+      title: instanceName(event.to) + " · " + txt("指派 #", "Assignment #") + event.call +
+        (event.task ? " · " + event.task.trim().replace(/\s+/g, " ").slice(0, 100) : ""),
+    });
+  }
+  return rows;
+}
+
+function openTeamThread(job, id, call = null) {
+  const project = job.team.workspace;
+  const scope = { id: job.id, call };
+  const key = "codex:" + id;
+  return button(t("openCodex"), async (e) => {
+    const control = e.currentTarget;
+    const result = await requestCodexOpen(key, project, scope);
+    if (!control.isConnected) return;
+    if (result?.sent) feedback(txt("已发送打开请求", "Open request sent"));
+    else checkCodexList(key, project, scope, result?.report || {status: "unavailable"});
+  });
+}
+
+function appendThreadLinks(meta, id, label) {
   const thread = action(label, "team-path team-thread", () => copyValue(id));
   thread.append(el("code", "", id.slice(0, 8)), icon("duplicate"));
   thread.title = txt("复制会话 ID", "Copy thread ID") + " · " + id;
   thread.setAttribute("aria-label", label + " · " + thread.title);
   meta.append(thread);
-  if (!codex) return;
-  const check = action(t("checkCodex"), "team-path check-codex", () =>
-    checkCodexList("codex:" + id, project),
+}
+
+function appendTeamCheck(meta, job, rows) {
+  if (!rows.length || teamBusy(job.state)) return;
+  const project = job.team.workspace;
+  const check = action(
+    t("checkCodex") + (rows.length > 1 ? " · " + rows.length : ""),
+    "team-path check-codex",
+    () => rows.length > 1
+      ? checkCodexBatch(rows, project, job.id)
+      : checkCodexList(rows[0].key, project, { id: job.id, call: rows[0].call }),
   );
   check.prepend(icon("refresh"));
   meta.append(check);
@@ -378,15 +424,15 @@ function resumeClaudeMember(job, call, member) {
 function memberThreadLinks(job, call, id, member, canOpen) {
   const meta = el("div", "team-meta team-member-links");
   const codex = teamClient(member) === "codex";
-  appendThreadLinks(meta, id, txt("成员会话", "Member thread"), job.team.workspace, codex);
+  appendThreadLinks(meta, id, txt("成员会话", "Member thread"));
+  if (codex) appendTeamCheck(meta, job, [{ key: "codex:" + id, call }]);
   if (canOpen) meta.append(action(
     txt("查看后续对话", "View follow-ups"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
-  if (canOpen && /Mac/.test(navigator.platform)) {
+  if (canOpen && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
     const open = codex
-      ? button(t("openCodex"), () =>
-          teamRequest("open-codex", { id: job.id, call }))
+      ? openTeamThread(job, id, call)
       : button(txt("在终端继续", "Continue in Terminal"), () =>
           resumeClaudeMember(job, call, member));
     open.className = "team-path team-open-member";
@@ -432,8 +478,9 @@ function teamOverview(team, actions, job) {
         copy: txt("Codex 副本", "Codex copy"),
         resumed_copy: txt("Codex 副本已接续", "Resumed Codex copy"),
       }[job.codex_origin] || txt("Codex 会话", "Codex thread");
-    appendThreadLinks(meta, id, label, job.team.workspace);
+    appendThreadLinks(meta, id, label);
   }
+  if (job) appendTeamCheck(meta, job, teamCodexRows(job));
   root.append(heading(team.name, actions), meta, lineup);
   return root;
 }
@@ -863,13 +910,8 @@ function codexControls(job, controls, main) {
       }),
     );
   }
-  if (job.codex && /Mac/.test(navigator.platform)) {
-    controls.append(
-      button(t("openCodex"), () =>
-        teamRequest("open-codex", { id: job.id }),
-      ),
-    );
-  }
+  if (job.codex && !teamBusy(job.state) && /Mac/.test(navigator.platform))
+    controls.append(openTeamThread(job, job.codex.id));
 }
 function memberRecovery(job, team) {
   const bar = el("div", "team-reassign");
