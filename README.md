@@ -78,6 +78,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 **复制后在 Codex 找不到会话？** 在完成窗口点「检查 Codex 列表」，也可以右键 Codex 会话或从协作组进入。若提示尚未收录，点「刷新索引」后再核对同一 ID。macOS 使用默认数据目录时，已收录的会话可以点「在 Codex 中打开」。复制整个项目时，可以[批量检查成功的副本](docs/guide.md#批量检查-codex-会话)，只刷新勾选的会话。[查看检查结果和处理方式](docs/guide.md#检查-codex-列表)
 
+在会话上右键选[「在终端继续」](docs/guide.md#在终端继续)，核对项目、会话存储和启动程序。命令行运行 `turnraft resume codex:UUID` 也能先看这三项。适用于 Codex、Claude Code、Qoder CLI 和 OpenCode。
+
 ## 会话支持范围
 
 | 工具 | 命令行标识 | 读取 | 写入 | 使用说明 |

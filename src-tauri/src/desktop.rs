@@ -132,20 +132,6 @@ pub async fn pick_skill() -> Result<Option<PathBuf>, String> {
     work(|| Ok(rfd::FileDialog::new().pick_folder())).await
 }
 #[tauri::command]
-pub async fn resume_session(key: String) -> Result<(), String> {
-    work(move||{
-        let p=Library::local().and_then(|l|l.preview(&key)).map_err(|e|e.to_string())?;
-        if !p.chat.project.is_absolute() || !p.chat.project.is_dir(){return Err("Project unavailable".into())}
-        let (app,id)=key.split_once(':').ok_or("Invalid session")?;
-        if id.is_empty() || !id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_') || id.starts_with('-'){return Err("Invalid ID".into())}
-        let cmd=match app{"codex"=>"codex resume","claude"=>"claude --resume","qoder-cli"=>"qodercli --resume","opencode"=>"opencode --session",_=>return Err("No supported launcher".into())};
-        let path=p.chat.project.to_str().ok_or("Invalid folder")?;
-        if path.chars().any(char::is_control){return Err("Invalid project".into())}
-        let script="on run argv\n tell application \"Terminal\"\n activate\n do script \"cd -- \" & quoted form of (item 1 of argv) & \" && \" & (item 2 of argv) & \" \" & quoted form of (item 3 of argv)\n end tell\nend run";
-        osa(script,&[path,cmd,id])
-    }).await
-}
-#[tauri::command]
 pub async fn resume_claude_member(
     window: WebviewWindow,
     run: String,

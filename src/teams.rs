@@ -11,8 +11,8 @@ mod visibility;
 use crate::config::{private_dir, write_file};
 use anyhow::{bail, ensure, Context, Result};
 pub use followups::claude_resume;
-pub(crate) use runner::cli_available;
 pub use runner::shutdown;
+pub(crate) use runner::{cli_available, locate};
 pub use visibility::{CodexCheck, CodexStatus};
 
 pub(crate) fn native_chat_default() -> bool {

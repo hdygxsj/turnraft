@@ -349,21 +349,76 @@ function sheet(title) {
 }
 function launchChat(r) {
   const x = sheet(t("resumeChat"));
-  x.body.append(
-    row(names[r.app], r.project),
-    el(
-      "p",
-      "",
-      txt(
-        "将打开 macOS 终端，并在此目录启动对应 CLI。请确认你信任此项目。",
-        "Launch the CLI in macOS Terminal. Only continue with trusted projects.",
-      ),
-    ),
-  );
-  x.actions(t("resumeChat"), async () => {
-    await invoke("resume_session", { key: r.key });
-    x.close();
-  });
+  x.d.classList.add("resume-review");
+  x.d.setAttribute("aria-label", t("resumeChat"));
+  x.error.setAttribute("role", "alert");
+  const header = el("div", "resume-source");
+  header.append(badge(r.app), el("strong", "", r.title || t("untitled")));
+  const retry = txt("重新核对", "Check again");
+  function problem(error) {
+    if (!x.d.open) return;
+    const reason = String(error);
+    x.body.replaceChildren(header);
+    x.actions(retry, check);
+    if (reason.includes("not found in PATH"))
+      x.error.textContent = txt(
+        "找不到 " + names[r.app] + " 的命令行程序。请检查安装位置或打开「环境诊断」。",
+        "Cannot find the " + names[r.app] + " CLI. Check its installation or open Diagnostics.",
+      );
+    else if (reason.includes("OpenCode storage"))
+      x.error.textContent = txt(
+        "OpenCode 的会话库与本机 CLI 不一致。请核对数据库位置和服务器设置后再试。",
+        "This database does not match the local OpenCode CLI. Check the storage and server settings.",
+      );
+    else if (reason.includes("Project unavailable"))
+      x.error.textContent = txt("找不到原项目目录，请检查文件夹。", "The original project folder is unavailable.");
+    else if (reason.includes("Could not open Terminal"))
+      x.error.textContent = txt(
+        "无法打开终端。请检查 macOS「隐私与安全性」中的自动化权限。",
+        "Could not open Terminal. Check Automation permissions in macOS Privacy & Security.",
+      );
+    else if (reason.includes("absolute path") || reason.includes("terminal path"))
+      x.error.textContent = txt(
+        "启动路径无效，请检查环境变量和项目目录。",
+        "Invalid launch path. Check the environment variables and project folder.",
+      );
+    else x.error.textContent = txt(
+      "会话、项目或程序已变化或不可用，请重新核对。",
+      "The session, project or program changed or is unavailable. Check again.",
+    );
+  }
+  async function check() {
+    x.error.textContent = "";
+    x.body.replaceChildren(header, el("span", "desk-path", txt("正在核对…", "Checking…")));
+    try {
+      const plan = await invoke("review_resume", { key: r.key });
+      if (!x.d.open) return;
+      if (!plan?.token || !plan.project || !plan.storage || !plan.program)
+        throw Error("Incomplete review");
+      const locations = el("dl", "resume-paths");
+      for (const [label, value] of [
+        [txt("项目目录", "Project"), plan.project],
+        [txt("会话存储", "Session storage"), plan.storage],
+        [txt("启动程序", "Program"), plan.program],
+      ]) {
+        const path = el("dd", "", value);
+        path.dir = "auto";
+        locations.append(el("dt", "", label), path);
+      }
+      x.body.replaceChildren(header, locations, el("p", "resume-notice", txt(
+        "仅在信任此项目和程序时继续。终端的服务商设置可能不同，发送消息前请先核对。",
+        "Continue only if you trust this project and program. Check the provider in Terminal before sending a message.",
+      )));
+      x.actions(t("resumeChat"), async () => {
+        try {
+          await invoke("resume_session", { key: r.key, token: plan.token });
+          x.close();
+        } catch (error) { problem(error); }
+      });
+    } catch (error) { problem(error); }
+    if (x.d.open) x.bar.querySelector("button").focus({ preventScroll: true });
+  }
+  check();
 }
 function drawInbox() {
   const a = area();

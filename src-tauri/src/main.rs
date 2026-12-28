@@ -278,6 +278,7 @@ mod batch;
 mod companions;
 mod desktop;
 mod stroll;
+mod terminal;
 fn main() {
     tauri::Builder::default()
         .manage(batch::Queue::default())
@@ -308,7 +309,8 @@ fn main() {
             desktop::review_export,
             desktop::inspect_export,
             desktop::export_session,
-            desktop::resume_session,
+            terminal::review_resume,
+            terminal::resume_session,
             desktop::resume_claude_member,
             desktop::pick_skill,
             desktop::export_plugin,

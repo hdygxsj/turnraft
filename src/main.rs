@@ -332,6 +332,13 @@ enum Command {
         #[arg(long)]
         require_intact: bool,
     },
+    /// Review a native terminal session. Only --review launches the interactive client
+    Resume {
+        session: String,
+        /// Confirm the current session, project, storage and CLI from the preview
+        #[arg(long, value_name = "TOKEN", conflicts_with = "json")]
+        review: Option<String>,
+    },
     /// Check local threads against the installed Codex CLI's indexed list
     CodexCheck {
         /// One or more session keys (codex:UUID)
@@ -444,6 +451,29 @@ fn main() -> Result<()> {
                     )),
                     "Could not confirm every copy. No session was modified."
                 );
+            }
+        }
+        Command::Resume { session, review } => {
+            if let Some(token) = review {
+                let mut client = lib.resume_command(&session, &token)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    return Err(client.exec().into());
+                }
+                #[cfg(not(unix))]
+                ensure!(client.status()?.success(), "Native client failed");
+            } else {
+                let plan = lib.review_resume(&session)?;
+                if args.json {
+                    println!("{}", serde_json::to_string(&plan)?);
+                } else {
+                    println!("Project: {}", plan.project.display());
+                    println!("Storage: {}", plan.storage.display());
+                    println!("Client: {}", plan.program.display());
+                    println!("Only continue in trusted projects. Check the client's provider before sending.");
+                    println!("turnraft resume {session} --review {}", plan.token);
+                }
             }
         }
         Command::CodexCheck {

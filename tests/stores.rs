@@ -10,11 +10,7 @@ use tempfile::TempDir;
 use url::Url;
 use uuid::Uuid;
 
-const OPEN_CODE:&str="
-CREATE TABLE project(id TEXT PRIMARY KEY,worktree,time_created,time_updated,sandboxes);
-CREATE TABLE session(id TEXT PRIMARY KEY,project_id,slug,title,directory,version,time_created,time_updated,parent_id,time_archived,revert);
-CREATE TABLE message(id TEXT PRIMARY KEY,session_id,time_created,time_updated,data);
-CREATE TABLE part(id TEXT PRIMARY KEY,session_id,message_id,time_created,time_updated,data);";
+const OPEN_CODE: &str = include_str!("fixtures/opencode.sql");
 const NEW_QODER:&str="
 CREATE TABLE workspaces(workspace_id PRIMARY KEY,name,workspace_source,root_paths_json,product_mode,created_at,updated_at,archived,deleted_at);
 CREATE TABLE chat_sessions(session_id PRIMARY KEY,title,cwd,workspace_id,product_mode,execution_kind,model,permission_mode,extra_json,created_at,updated_at,execution_target_json,message_envelope_version,deleted_at,archived,session_kind);

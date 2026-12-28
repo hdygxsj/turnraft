@@ -90,3 +90,20 @@ impl Library {
         !self.homes.contains_key(agent) && self.overrides.contains_key(agent)
     }
 }
+
+pub(super) const OPENCODE_OVERRIDES: [&str; 3] =
+    ["OPENCODE_DB", "OPENCODE_DATABASE", "OPENCODE_SERVER_URL"];
+
+impl Library {
+    // Turnraft can read arbitrary imported databases. A native CLI launched
+    // against its own storage cannot safely resume a session from one of them.
+    pub(super) fn native_opencode_data(&self) -> Result<Option<PathBuf>> {
+        let home = dirs::home_dir().context("Missing home")?;
+        let data = xdg_root("XDG_DATA_HOME", home.join(".local/share"));
+        let local = self.session_home("opencode")? == data.join("opencode/opencode.db")
+            && OPENCODE_OVERRIDES
+                .iter()
+                .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()));
+        Ok(local.then_some(data))
+    }
+}

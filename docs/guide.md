@@ -387,8 +387,31 @@ turnraft teams remove TEAM_ID
 
 如果同一个 Agent 下存在重复会话 ID，Turnraft 会将有冲突的条目计入不可读数量，避免把不同文件中的标题和内容混在一起。请先核对来源和备份，再将重复文件移出扫描目录。
 
-- 在 Codex、Claude Code、Qoder CLI 和 OpenCode 会话上右键选「在终端继续」。macOS 可能要求允许控制终端，需要先安装对应 CLI 并信任项目。
-- 「存储」按正文和工具文本大小排序，标出疑似重复和 90 天未更新的会话。JSONL 另列文件大小。数据库会话只统计文本量。归档只改变 Turnraft 中的显示，不释放磁盘空间。
+「存储」按正文和工具文本大小排序，标出疑似重复和 90 天未更新的会话。JSONL 另列文件大小。数据库会话只统计文本量。归档只改变 Turnraft 中的显示，不释放磁盘空间。
+
+### 在终端继续
+
+右键会话，选择「在终端继续」。核对项目目录、会话存储和启动程序后，再点「在终端继续」。macOS 首次启动可能要求允许 Turnraft 控制终端。只在信任这个项目和程序时继续。打开原生客户端后，先核对账号、模型和服务商。发送新消息时可能会把历史内容发送给该服务商。
+
+![在终端继续前核对 Codex 的自定义会话目录和程序，使用隔离目录中的示例数据](resume-zh.png)
+
+| Agent | 启动时指定的位置 |
+| --- | --- |
+| Codex | 用 `CODEX_HOME` 指定选中会话所在的 Codex 目录 |
+| Claude Code | 用 `CLAUDE_CONFIG_DIR` 指定该账户目录 |
+| Qoder CLI | 将 Turnraft 选中的目录传给 `QODER_CONFIG_DIR`，包括通过 `TURNRAFT_QODER_HOME` 指定的目录 |
+| OpenCode | 用 `XDG_DATA_HOME` 指定本地数据目录，数据库必须是其下的 `opencode/opencode.db` |
+
+OpenCode 使用其他导入库，或当前 Turnraft 环境设置了 `OPENCODE_DB`、`OPENCODE_DATABASE`、`OPENCODE_SERVER_URL` 时，此入口不可用。先核对客户端实际使用的位置。终端中这三个变量不会传给新启动的本地 OpenCode 进程。其他终端配置仍可能影响客户端行为。
+
+从命令行操作时，用 `turnraft list` 第一列的会话键替换 `codex:UUID`。第一条命令只检查并展示路径。确认无误后，用输出中的 `token` 替换 `TOKEN`，再运行第二条。希望查看可直接执行的确认命令时，第一条可省略 `--json`。
+
+```sh
+turnraft resume codex:UUID --json
+turnraft resume codex:UUID --review TOKEN
+```
+
+检查时不会启动客户端。若会话、目录或程序在确认前发生变化，请点「重新核对」或重新运行第一条命令。Turnraft 只负责发出启动请求，不会自动发送消息。CLI 能否显示这条会话仍取决于客户端版本、索引和账号。
 
 ### 导出会话
 

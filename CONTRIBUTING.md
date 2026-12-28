@@ -25,6 +25,10 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 OpenCode MCP 兼容性用 `cargo test --locked --test workbench opencode` 和 `cargo test --locked --test mcp` 检查。安装 OpenCode 1.3.3 后可另运行 `cargo test --locked --test workbench native_opencode_mcp -- --ignored --exact`。测试通过临时主目录把 Claude Code 服务复制给 OpenCode，调用本机 `opencode mcp list` 连接临时 stdio 脚本，检查停用期间没有启动脚本，重新启用后能读到目标变量。分组格式测试要求使用独立的断网 Linux 容器，提供 OpenCode 2.6.7、Rust 和离线依赖，在容器内运行 `TURNRAFT_ISOLATED_CONTAINER=1 cargo test --locked --test workbench native_opencode_v2_mcp -- --ignored --exact`。该测试会停止容器内的 OpenCode 后台服务，不能在日常工作环境运行。浏览器脚本 `scripts/check_mcp.cjs` 验证文件选择、刷新、格式选择、取消及自动沿用。
 
+运行 `cargo test --locked --test resume` 可用临时目录中的替身客户端核对四种续聊命令和失效确认。macOS 上的桌面单元测试通过 AppleScript 生成命令，交给隔离的 zsh 核对参数，不控制终端窗口。`node scripts/check_resume.cjs target/release/turnraft` 检查中英文右键入口、取消、目录缺失和重新核对。
+
+可选的 `python3 scripts/check_resume_terminal.py target/release/turnraft` 需要安装 Codex CLI。它创建临时主目录和自定义会话目录，复制示例记录到 Claude Code 再复制回 Codex，通过伪终端打开新副本并核对两轮文本。只响应光标位置查询，不回答登录或权限提示。若客户端要求交互，测试会超时退出。
+
 ## 源码打包
 
 在 Git 仓库根目录用 Python 3.11 或更高版本运行。默认打包当前提交。若要在提交前验证已暂存的文件，先检查 `git diff --cached`，再用 `python3 scripts/package_source.py --index`。两种模式都只读取选定 Git 树的文件内容，输出在 `target/dist/`。同版本的源码包会被替换。
@@ -132,6 +136,7 @@ npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 node scripts/check_reader.cjs target/release/turnraft
 node scripts/check_brand.cjs target/release/turnraft
 node scripts/check_discovery.cjs target/release/turnraft
+node scripts/check_resume.cjs target/release/turnraft
 node scripts/check_images.cjs target/release/turnraft  # 逐图选择、恢复、切换目标及写入回读
 node scripts/check_teams.cjs target/release/turnraft
 node scripts/check_team_history.cjs

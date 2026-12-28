@@ -31,7 +31,7 @@ fn client(id: &str) -> Result<&str> {
     Ok(agent)
 }
 
-pub(super) fn locate(agent: &str) -> Result<(PathBuf, OsString)> {
+pub(crate) fn locate(agent: &str) -> Result<(PathBuf, OsString)> {
     // Native commands can start in a different workspace than Turnraft.
     // Do not let relative home overrides select a different client profile.
     let variables: &[&str] = match agent {

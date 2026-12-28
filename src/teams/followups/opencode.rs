@@ -138,7 +138,7 @@ pub(super) fn history(
             if team.workspace == job.team.workspace
                 && team.members.iter().any(|m| m == member)
                 && (!link.write || team.writers.iter().any(|m| m == member))
-                && native_location()?
+                && Library::local()?.native_opencode_data()?.is_some()
             {
                 let Ok(settings) = Review::capture(&job.team.workspace, snapshot.v2) else {
                     result["member_destination"] = json!({"state":"unreadable"});
@@ -171,17 +171,6 @@ pub(super) fn history(
         }
     }
     Ok(result)
-}
-
-// A custom Turnraft database can be browsed but may not be the one the
-// executable would open. Never create a new session there by accident.
-fn native_location() -> Result<bool> {
-    let home = dirs::home_dir().context(UNAVAILABLE)?;
-    Ok(Library::local()?.session_home("opencode")?
-        == crate::xdg_root("XDG_DATA_HOME", home.join(".local/share")).join("opencode/opencode.db")
-        && ["OPENCODE_DB", "OPENCODE_DATABASE", "OPENCODE_SERVER_URL"]
-            .iter()
-            .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty())))
 }
 
 struct Exchange {
