@@ -46,7 +46,27 @@ python3 scripts/package_source.py
 
 脚本检查归档中的文件名、内容、执行权限和文档链接。固定 ZIP 元数据后，同一个 Git 树可生成相同的源码包。未跟踪的文件不会打包。符号链接、子模块、Git LFS 指针和常见的私有数据文件会使打包失败。仍需人工核对已纳入版本控制的代码、图片和示例，避免泄露真实数据。
 
-手动运行 GitHub Actions 的 Package 工作流会先生成源码包，再由 macOS 与 Linux 任务各自校验并解压同一份源码完成构建。三个任务均只上传工作流产物。校验文件可以检查下载是否完整，请从可信来源取得校验值。
+从 0.109 开始，在 Git 仓库根目录运行 `python3 scripts/package_source.py --native`，可用同一份源码生成源码包和本机安装包。默认使用当前提交。要验证暂存版本，先检查 `git diff --cached`，再加 `--index`。脚本会在独立目录内还原选定版本的文件内容和执行权限，未暂存的界面文件不会进入应用。根目录的 `BUILD.json` 保留给打包脚本生成。请在可信的仓库和构建环境中运行，脚本仍会使用本机工具链和 Cargo 缓存。
+
+手动运行 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 后，源码任务先计算源码包 SHA-256。macOS 和 Linux 任务各自从同一提交还原源码，确认生成的源码包与第一步逐字节一致后再构建。工作流只上传构建产物。它不会创建标签或发布 Release。
+
+## 核对安装包
+
+1. 选中可信的 Package 运行记录，核对提交、平台和架构。运行 `uname -m` 查看本机架构。macOS 产物包含应用和命令行，Linux 产物只有命令行。没有可用构建时请按下方步骤自行打包。
+2. 解开 Actions 下载的外层 ZIP，在包含安装包和校验文件的独立目录运行下面对应的命令。将输出与运行摘要中的校验值核对。校验文件只帮助发现传输损坏，单凭同一下载中的文件无法验证发布者身份。文件名或校验值不一致时不要运行。
+
+```sh
+# macOS
+shasum -a 256 Turnraft-*-macos-*.zip
+shasum -a 256 -c Turnraft-*-macos-*.zip.sha256
+
+# Linux
+sha256sum Turnraft-*-linux-*.tar.gz
+sha256sum -c Turnraft-*-linux-*.tar.gz.sha256
+```
+
+3. 解压已核对的安装包。在解压目录中查看 `BUILD.json`，其中 `sha256` 对应 **源码 ZIP**。在同一提交的 Git 仓库中，`git rev-parse 'HEAD^{tree}'` 应与 `git_tree` 一致。运行 `python3 scripts/package_source.py --expect-sha256 SHA256` 可重新生成并核对源码 ZIP，把 `SHA256` 换成源码校验值。源码一致并不保证不同工具链生成的二进制逐字节相同。
+4. 进入解压目录，运行 `./turnraft demo --language zh` 做离线验证。macOS 的 `Turnraft.app` 使用临时签名。如果系统阻止启动，请从可信源码本地构建。
 
 ## 升级检查
 
@@ -58,7 +78,7 @@ cargo test --locked -p turnraft --test upgrade
 
 ## Linux 命令行
 
-使用 Rust stable、C 编译工具链、Bash、GNU tar 和 coreutils。在仓库根目录运行以下命令。CI 在 Ubuntu 上检查命令行，测试数据来自临时目录。桌面版和实际客户端的验证仍在 macOS 上进行。
+使用 Git、Python 3.11 或更高版本、Rust stable、C 编译工具链、Bash、GNU tar 和 coreutils。在仓库根目录运行以下命令。CI 在 Ubuntu 上检查命令行，测试数据来自临时目录。桌面版和实际客户端的验证仍在 macOS 上进行。
 
 ```sh
 cargo test --locked -p turnraft
@@ -67,7 +87,7 @@ bash scripts/package_linux.sh
 (cd target/dist && sha256sum -c Turnraft-*.tar.gz.sha256)
 ```
 
-脚本为当前 Linux 架构构建 CLI，打包后用空主目录运行诊断，检查版本和 SHA-256。默认输出目录为 `target/dist/`。自定义构建目录可设置 `CARGO_TARGET_DIR`。请在与目标系统兼容的 glibc 环境构建。
+脚本在 Git 仓库中默认打包当前提交。打包后用空主目录运行诊断，检查版本和 SHA-256。默认输出目录为 `target/dist/`。设置 `CARGO_TARGET_DIR` 后，原生安装包写入其 `dist/`，源码包仍放在仓库的 `target/dist/`。请在与目标系统兼容的 glibc 环境构建。从解压后的源码而非 Git 仓库直接运行平台脚本时，使用解压目录中的文件，包内不附带 Git 来源记录。
 
 ## macOS 打包
 

@@ -3,6 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Linux ]] || { echo "Packaging requires Linux" >&2; exit 1; }
+if [[ -e .git ]]; then
+  exec python3 -B scripts/package_source.py --native "$@"
+fi
+if [[ $# == 1 && $1 == --prepared ]]; then
+  [[ -f BUILD.json && ! -L BUILD.json ]] || { echo "Missing build metadata" >&2; exit 1; }
+elif [[ $# != 0 ]]; then
+  echo "Expected an extracted source tree or Git checkout" >&2
+  exit 1
+fi
 sep=$'\x1f'
 if [[ -z ${CARGO_ENCODED_RUSTFLAGS:-} && -n ${RUSTFLAGS:-} ]]; then
   read -ra flags <<< "$RUSTFLAGS"
@@ -22,12 +31,19 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/$name" "$stage/check" "$stage/home"
 install -m 755 "$bin" "$stage/$name/turnraft"
 install -m 644 LICENSE pricing.json "$stage/$name/"
+if [[ ${1:-} == --prepared ]]; then
+  install -m 644 BUILD.json "$stage/$name/"
+  stamp="$PWD/BUILD.json"
+fi
 install -m 644 docs/linux.md "$stage/$name/README.md"
 (
   cd "$stage"
   tar -czf "$name.tar.gz" "$name"
   tar -xzf "$name.tar.gz" -C check
   cli="check/$name/turnraft"
+  if [[ ${1:-} == --prepared ]]; then
+    cmp "$stamp" "check/$name/BUILD.json"
+  fi
   if LC_ALL=C grep -aFq -- "$HOME/" "$cli"; then
     echo "Builder home directory in binary" >&2
     exit 1

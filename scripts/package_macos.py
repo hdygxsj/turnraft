@@ -7,6 +7,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -33,7 +34,7 @@ def compiler_env():
     return env
 
 
-def build():
+def build(prepared=False):
     if platform.system() != "Darwin":
         raise SystemExit("Packaging requires macOS")
     version = validate()
@@ -65,6 +66,14 @@ def build():
         run("ditto", release / "bundle/macos/Turnraft.app", app)
         run("codesign", "--force", "--sign", "-", app)
         shutil.copy2(release / "turnraft", folder)
+        if prepared:
+            stamp = ROOT / "BUILD.json"
+            if (
+                stamp.is_symlink()
+                or json.loads(stamp.read_text())["version"] != version
+            ):
+                raise ValueError("Unexpected build metadata")
+            shutil.copyfile(stamp, folder / "BUILD.json")
         for file in [
             "LICENSE",
             "SECURITY.md",
@@ -78,7 +87,13 @@ def build():
         # Only distribute documented assets. Do not sweep logs, draft screenshots
         # or local pet imports into a release.
         files = set()
-        for doc in ["docs/guide.md", "docs/bridge.md", "docs/linux.md", "README.md", "README.en.md"]:
+        for doc in [
+            "docs/guide.md",
+            "docs/bridge.md",
+            "docs/linux.md",
+            "README.md",
+            "README.en.md",
+        ]:
             source = ROOT / doc
             files.add(source)
             for ref in re.findall(r"\]\(([^)\s]+\.png)\)", source.read_text()):
@@ -107,6 +122,8 @@ def build():
         extracted = stage / "unpacked"
         run("ditto", "-x", "-k", archive, extracted)
         unpacked = extracted / name
+        if prepared and (unpacked / "BUILD.json").read_bytes() != stamp.read_bytes():
+            raise ValueError("Packaged source information changed")
         packaged = unpacked / "Turnraft.app"
         run("codesign", "--verify", "--deep", "--strict", packaged)
         check_docs(unpacked)
@@ -153,4 +170,17 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    if (ROOT / ".git").exists():
+        os.execv(
+            sys.executable,
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / "scripts/package_source.py"),
+                "--native",
+                *sys.argv[1:],
+            ],
+        )
+    if sys.argv[1:] not in ([], ["--prepared"]):
+        raise SystemExit("Expected an extracted source tree or Git checkout")
+    build(prepared=bool(sys.argv[1:]))

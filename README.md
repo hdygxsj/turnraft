@@ -12,6 +12,8 @@
 
 ## 快速开始
 
+**已有安装包？** 在 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 找到对应提交的成功构建，核对系统、架构和校验值。没有可用产物时，请用下方的源码构建步骤。[如何核对安装包](CONTRIBUTING.md#核对安装包)
+
 **先试一次离线复制。** 不需要安装任何 Agent，也不用 API 密钥。安装 Rust stable 和本机编译工具链（macOS 需要 Xcode 命令行工具），在仓库根目录运行以下命令。首次构建需要下载依赖。
 
 ```sh

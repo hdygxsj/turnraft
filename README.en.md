@@ -12,6 +12,8 @@ Copy coding conversations between agents, or talk to one lead agent and let it d
 
 ## Start with a read-only check
 
+**Have a build artifact?** Check the commit and platform in the [Package workflow](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml). If no matching build is available, use the source instructions below. For builds from 0.109 onward, compare the inner archive's SHA-256 with the trusted run summary before extracting it. Run `shasum -a 256 -c Turnraft-*-macos-*.zip.sha256` on macOS or `sha256sum -c Turnraft-*-linux-*.tar.gz.sha256` on Linux from the artifact directory. Inside the package, `BUILD.json` identifies the source archive, its SHA-256 and the Git tree. The macOS build is ad-hoc signed. If macOS blocks it, build locally. Run `./turnraft demo` from the extracted folder to try an offline copy.
+
 **Try an offline copy.** Install stable Rust and a C build toolchain (Xcode command line tools on macOS). Run these commands in the repository root. The first build downloads dependencies. The demo runs without an agent installation or API key.
 
 ```sh

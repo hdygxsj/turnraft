@@ -27,10 +27,10 @@ To inspect masked records locally, substitute `--inspect-records TOKEN` for `--d
 To preview a copy, replace `codex:UUID` with an ID from the first column of the list. Initialize the destination client first.
 
 ```sh
-./turnraft copy codex:UUID --to claude --dry-run
+./turnraft copy codex:UUID --to claude --if-new --skip-sensitive --dry-run
 ```
 
-Review the preview locally. Removing `--dry-run` creates a separate session. Tool output and conversation text can contain secrets. Continuing the copy in another client can send the history to its model provider. Back up any experimental database before writing.
+Review the preview locally. If it says `would skip`, check the reason. To create the reviewed copy, keep all copy options and replace `--dry-run` with the displayed `--review TOKEN`. Direct copies without a token can still write immediately. Tool output and conversation text can contain secrets. Continuing the copy in another client can send the history to its model provider. Back up any experimental database before writing.
 
 When a Claude Code transcript includes structured results, the JSON dry run groups them by kind under `review.preservation.structured_results`. Each entry has a count and the zero-based index of the first affected record. These counts overlap the native pairs and text fallback totals. Review links, page text, execution output and MCP images before continuing a copy.
 
