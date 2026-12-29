@@ -147,14 +147,33 @@ async function check(browser, en) {
   assert.equal(attempts.length, 0);
   await open();
   if (en) {
-    // Simulate the delayed scroll event of a small dialog with long paths.
-    await choose.evaluate((field) => {
+    // Reproduce opening a fixed-position menu during the entry animation,
+    // then receiving a late scroll event without moving the scroll container.
+    const anchored = await choose.evaluate((field) => {
       const body = field.closest(".desk-body");
       body.style.maxHeight = "165px";
       body.scrollTop = 10;
+      const modal = field.closest("dialog");
+      modal.style.animation = "none";
+      void modal.offsetHeight;
+      modal.style.animation = "";
+      const entry = modal.getAnimations().find((a) => a.animationName === "present");
+      entry?.pause();
+      if (entry) entry.currentTime = 20;
       field.click();
+      const popup = modal.querySelector('[role="listbox"]');
+      const anchor = field.getBoundingClientRect();
+      const menu = popup.getBoundingClientRect();
+      if (entry) entry.currentTime = 100;
       body.dispatchEvent(new Event("scroll"));
+      entry?.finish();
+      return {
+        aligned: Math.abs(anchor.left - menu.left) < 1,
+        adjacent: Math.abs(anchor.bottom + 5 - menu.top) < 1,
+        open: popup.isConnected,
+      };
     });
+    assert.deepEqual(anchored, { aligned: true, adjacent: true, open: true });
     await dialog.getByRole("option", { name: "office.config.toml" }).waitFor();
     await choose.evaluate((field) => {
       const body = field.closest(".desk-body");
