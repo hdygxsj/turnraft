@@ -55,7 +55,7 @@ pub enum TeamCommand {
     },
     /// Review assignments, progress or the final answer
     Show { run: String },
-    /// Send one private follow-up to a Claude Code or OpenCode member using the reviewed member_version
+    /// Send one private follow-up to a Codex, Claude Code or OpenCode member using the reviewed member_version
     MemberSay {
         /// Acknowledge the interrupted request is still in the model's context
         #[arg(long)]
@@ -75,6 +75,9 @@ pub enum TeamCommand {
         run: String,
         #[arg(long)]
         call: usize,
+        /// Start the local Codex app-server to review a member destination and obtain member_version. No model turn.
+        #[arg(long, conflicts_with = "before")]
+        review_settings: bool,
         /// Get up to ten earlier turns, excluding this follow-up number
         #[arg(long)]
         before: Option<usize>,
@@ -193,8 +196,13 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         } => {
             json!({"action":"member-say","after_stop":after_stop,"confirm_settings":confirm_settings,"id":run,"call":call,"task":message,"version":version})
         }
-        MemberHistory { run, call, before } => {
-            json!({"action":"member-history","id":run,"call":call,"before":before})
+        MemberHistory {
+            run,
+            call,
+            before,
+            review_settings,
+        } => {
+            json!({"action":"member-history","review_settings":review_settings,"id":run,"call":call,"before":before})
         }
         Reassign { run, to, version } => {
             json!({"action":"reassign","id":run,"to":to,"version":version})

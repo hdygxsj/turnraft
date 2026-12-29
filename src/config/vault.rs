@@ -163,7 +163,7 @@ pub(super) fn apply(
 ) -> Result<()> {
     // Keep previews, unrelated agents and profile editing available while a
     // member is running. Only native settings replacements for that agent contend.
-    let _settings = (matches!(c.app.as_str(), "opencode" | "claude")
+    let _settings = (matches!(c.app.as_str(), "opencode" | "claude" | "codex")
         && c.path.extension().is_none_or(|s| s != "md"))
     .then(|| member_use::write_guard(c))
     .transpose()?;

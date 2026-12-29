@@ -651,7 +651,14 @@ pub fn run(req: &Value) -> Result<Value> {
                 .filter(|v| !v.is_null())
                 .map(number)
                 .transpose()?;
-            read_job(param("id")?)?.member_history(number(&req["call"])?, before)
+            let job = read_job(param("id")?)?;
+            let call = number(&req["call"])?;
+            if req["review_settings"] == true {
+                ensure!(before.is_none(), "Review the latest page only");
+                job.review_codex_member(call)
+            } else {
+                job.member_history(call, before)
+            }
         }
         "codex" => {
             let id = param("id")?;

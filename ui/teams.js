@@ -298,16 +298,17 @@ function memberComposer(x, job, call, member, link, status, reload) {
   panel.append(box, toolbar);
   x.body.append(panel);
   panel.hidden = true;
-  let page;
+  let page, checking = false;
+  const canAsk = data => client === "codex" ? data?.review_revision : data?.member_version;
   const enable = () => {
-    send.disabled = !page?.member_version || !box.value.trim();
+    send.disabled = checking || !canAsk(page) || !box.value.trim();
   };
   box.oninput = () => {
     if (box.value) teamPage.drafts.set(key, box.value);
     else teamPage.drafts.delete(key);
     enable();
   };
-  function review() {
+  async function review() {
     if (send.disabled) return;
     const task = box.value.trim();
     if (new TextEncoder().encode(task).length > 32768) {
@@ -315,20 +316,45 @@ function memberComposer(x, job, call, member, link, status, reload) {
       return;
     }
     x.error.textContent = "";
-    const reviewedTotal = page.total;
-    const pageSettings = page.settings_revision;
-    const afterStop = page.after_stop === true;
-    const destination = page.member_destination;
+    let reviewed = page;
+    if (client === "codex") {
+      checking = true;
+      enable();
+      const baseline = page;
+      const previous = status.textContent;
+      status.textContent = txt("正在核对 Codex 设置…", "Checking Codex settings…");
+      try {
+        reviewed = await teamRequest("member-history", { id: job.id, call, review_settings: true });
+        if (!x.d.open || page !== baseline || box.value.trim() !== task) return;
+        if (!reviewed.member_version || baseline.review_revision !== reviewed.review_revision)
+          throw new Error("Refresh first");
+      } catch (err) {
+        if (!x.d.open || page !== baseline) return;
+        await reload();
+        x.error.textContent = /Refresh first|Another team/.test(String(err))
+          ? txt("会话已变化或工作区正忙。请核对后再试。", "Session changed or workspace busy. Check before retrying.")
+          : txt("无法核对 Codex 的模型或服务商。请检查原会话的服务配置。", "Check the model and original provider in Codex settings.");
+        return;
+      } finally {
+        if (page === baseline) status.textContent = previous;
+        checking = false;
+        enable();
+      }
+    }
+    const reviewedTotal = reviewed.total;
+    const pageSettings = reviewed.settings_revision;
+    const afterStop = reviewed.after_stop === true;
+    const destination = reviewed.member_destination;
     const changed = destination?.state === "changed";
     const reviewSettings = changed || destination?.state === "unknown";
-    const args = { id: job.id, call, version: page.member_version };
+    const args = { id: job.id, call, version: reviewed.member_version };
     const confirm = sheet(txt("单独发送给 ", "Message ") + target);
     confirm.d.classList.add("member-confirm");
     const route = el("dl", "member-route");
     for (const [name, value] of [
-      [client === "claude" ? txt("配置中的模型", "Configured model") : destination?.session_model ? txt("会话指定模型", "Session model") : txt("上次使用的模型", "Last model"),
+      [client === "codex" ? txt("本次模型", "Model for this message") : client === "claude" ? txt("配置中的模型", "Configured model") : destination?.session_model ? txt("会话指定模型", "Session model") : txt("上次使用的模型", "Last model"),
         destination?.configured_model || destination?.session_model || destination?.last_model || txt("无法确定", "Unknown")],
-      [txt("配置中的地址", "Configured origin"), destination?.origin || txt("无法确定，请在 " + app + " 中核对", "Unknown. Check " + app + " settings.")],
+      [destination?.pinned ? txt("原会话的地址", "Thread origin") : txt("配置中的地址", "Configured origin"), destination?.origin || txt("无法确定，请在 " + app + " 中核对", "Unknown. Check " + app + " settings.")],
     ]) route.append(el("dt", "", name), el("dd", "", value));
     confirm.body.append(
       row(permissions.textContent, job.team.workspace),
@@ -402,7 +428,7 @@ function memberComposer(x, job, call, member, link, status, reload) {
   }
   return (data) => {
     page = data;
-    panel.hidden = !data?.member_version || data.busy;
+    panel.hidden = !canAsk(data) || data.busy;
     permissions.textContent = target + " · " + (data?.write
       ? txt("可编辑文件", "Can edit files") : txt("只读", "Read only"));
     enable();
@@ -411,11 +437,11 @@ function memberComposer(x, job, call, member, link, status, reload) {
 
 function viewMemberHistory(job, call, id, member) {
   const app = names[teamClient(member)];
-  const link = teamClient(member) === "claude"
-    ? job.chat.claude_threads?.[call]
-    : job.chat.opencode_threads?.[call];
-  const direct = !!link;
-  const x = sheet(direct ? txt("与成员对话", "Chat with member") : txt("成员后续对话", "Member follow-ups"));
+  const client = teamClient(member);
+  const link = client === "codex"
+    ? { id, write: job.chat.codex_permissions?.[call] }
+    : client === "claude" ? job.chat.claude_threads[call] : job.chat.opencode_threads[call];
+  const x = sheet(txt("与成员对话", "Chat with member"));
   x.d.classList.add("member-history");
   const meta = group(instanceBadge(member),
     el("span", "desk-meta", txt("指派 #", "Assignment #") + call),
@@ -431,18 +457,11 @@ function viewMemberHistory(job, call, id, member) {
   earlier.hidden = true;
   const nav = group(status, earlier, newer);
   nav.classList.add("member-nav");
-  const note = el("p", "team-note", direct ? "" : txt(
-    "仅在本机查看。引用会追加到主对话草稿，不会自动发送。",
-    "Viewed locally. Quotes go to the lead draft and stay unsent.",
-  ));
-  if (direct) {
-    x.d.classList.add("direct-member");
-    nav.prepend(meta);
-    x.body.append(nav, list, note);
-  } else {
-    x.body.append(meta, nav, list, note);
-  }
-  const update = direct ? memberComposer(x, job, call, member, link, status, () => load()) : null;
+  const note = el("p", "team-note");
+  x.d.classList.add("direct-member");
+  nav.prepend(meta);
+  x.body.append(nav, list, note);
+  const update = memberComposer(x, job, call, member, link, status, () => load());
   let cursor, task;
   function render(turn) {
     const item = el("article", "member-turn");
@@ -476,25 +495,25 @@ function viewMemberHistory(job, call, id, member) {
       if (!x.d.open || request !== task) return;
       if (data?.thread_id !== id || data.call !== call || data.member !== member)
         throw new Error("Member changed");
-      if (direct && data.write !== link.write)
+      if (link.write != null && data.write !== link.write && (client !== "codex" || data.review_revision))
         throw new Error("Permissions changed");
       if (!before) {
         update?.(data);
-        if (direct && data.busy)
+        if (data.busy)
           note.textContent = txt("上轮尚未结束或无法确认已停止。请在 " + app + " 核对后刷新。", "The last turn is unfinished or its stop could not be verified. Check " + app + ", then refresh.");
-        else if (direct && data.project_folder === "misplaced")
+        else if (data.project_folder === "misplaced")
           note.textContent = projectFolderNotice(data.project_folder);
-        else if (direct && data.member_destination?.state === "unreadable")
+        else if (data.member_destination?.state === "unreadable")
           note.textContent = txt("无法核对 " + app + " 配置。请检查客户端安装、配置文件路径、权限和 JSON 格式，然后刷新。", "Can't verify " + app + " settings. Check the installation, file paths, permissions and JSON syntax, then refresh.");
-        else if (direct && !data.member_version)
+        else if (!data.member_version && !data.review_revision)
           note.textContent = txt("仅可查看。请检查当前组成员、写权限和本机 " + app + " 数据目录。", "Viewing only. Check the current roster, write access and local " + app + " data directory.");
-        else if (direct && data.after_stop)
+        else if (data.after_stop)
           note.textContent = txt("上轮已中止。请先检查文件改动，再发送新消息。", "Last turn interrupted. Check file changes before sending a new message.");
-        else if (direct)
+        else
           note.textContent = txt("仅手动引用的内容会加入主对话草稿。", "Only replies you quote are added to the lead draft.");
       }
       const rows = data.turns.map(render);
-      if (direct && !before && !data.total) {
+      if (!before && !data.total) {
         const index = job.chat.events.findIndex(e => e.type === "delegate" && e.call === call);
         const assignment = job.chat.events[index];
         const report = job.chat.events[index + 1];
@@ -526,7 +545,7 @@ function viewMemberHistory(job, call, id, member) {
       status.textContent = (data.total
         ? txt(data.total + " 轮后续对话", data.total + (data.total === 1 ? " follow-up" : " follow-ups"))
         : txt("暂无后续对话", "No follow-ups yet")) +
-        (data.busy ? (direct ? txt(" · 未完成", " · Unfinished") : txt(" · 正在回复", " · In progress")) : "");
+        (data.busy ? txt(" · 未完成", " · Unfinished") : "");
       list.scrollTop = before ? top + list.scrollHeight - height : data.total ? list.scrollHeight : 0;
       return data;
     } catch (error) {
@@ -578,7 +597,7 @@ function memberThreadLinks(job, call, id, member, canOpen) {
   appendThreadLinks(meta, id, txt("成员会话", "Member thread"));
   if (codex) appendTeamCheck(meta, job, [{ key: "codex:" + id, call }]);
   if (canOpen) meta.append(action(
-    !codex ? txt("与成员对话", "Chat with member") : txt("查看后续对话", "View follow-ups"), "team-path member-followups",
+    txt("与成员对话", "Chat with member"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
   if (canOpen && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {

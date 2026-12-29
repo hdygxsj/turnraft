@@ -37,7 +37,7 @@ async function check(browser, en) {
 const fs=require("node:fs");
 const home=process.env.HOME;
 let id="bd5c85e5-bf7b-4be0-886d-9cf41a52fed4";
-let worker=false;
+let worker=false, followup=false;
 const en=process.env.TEST_LANGUAGE==="en";
 const assignment=en?"Run the checkout tests.":"运行结算测试，检查优惠券和会员折扣的计算顺序。";
 function record(op) {fs.appendFileSync(home+"/log",op+"\n")}
@@ -50,9 +50,9 @@ if(process.argv[2]!=="app-server"){
   if(req.method==="initialize")return ok({});
   if(req.method==="config/read"){
     const url=fs.readFileSync(home+"/route","utf8");
-    const providers={other:{base_url:"https://new.example/v1"}};
+    const providers={other:{base_url:fs.existsSync(home+"/route-changed")?"https://new.example/private-path/v1":"https://new.example/v1"}};
     if(url!=="missing")providers.turnraft={base_url:url==="pinned"?"https://studio.example/v1":url,experimental_bearer_token:"private-key"};
-    return ok({config:{model_provider:url.startsWith("https:")?"turnraft":"other",model_providers:providers}});
+    return ok({config:{model:"gpt-5.4",model_provider:url.startsWith("https:")?"turnraft":"other",model_providers:providers}});
   }
   const row=id=>({id,cwd:home+"/bookstore",path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl"});
   if(req.method==="thread/list"){
@@ -70,6 +70,11 @@ if(process.argv[2]!=="app-server"){
   if(req.method.startsWith("thread/")){
     record(req.method);
     worker=req.method==="thread/start" && fs.readFileSync(home+"/route","utf8")==="pinned";
+    followup=req.method==="thread/resume" && req.params.threadId==="4320d7b7-e287-4839-b46c-20817d6e25b8";
+    if(followup) {
+      if(req.params.config || req.params.approvalPolicy!=="never" || req.params.sandbox!=="read-only" || !req.params.excludeTurns)process.exit(8);
+      id=req.params.threadId;
+    }
     if(worker) {
       if(req.params.config || req.params.approvalPolicy!=="never" || req.params.sandbox!=="read-only" || req.params.threadSource!=="user")process.exit(4);
       id="4320d7b7-e287-4839-b46c-20817d6e25b8";
@@ -79,25 +84,27 @@ if(process.argv[2]!=="app-server"){
       if(selected.experimental_bearer_token!=="private-key-research" || selected.base_url!=="https://studio.example/v1")process.exit(3);
       record("temporary");
     }
-    return ok({approvalPolicy:"never",sandbox:{type:"readOnly"},modelProvider:worker?"other":"turnraft",model:req.params.model,thread:{cwd:process.cwd(),id,path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",status:{type:"idle"}}});
+    return ok({approvalPolicy:"never",sandbox:{type:"readOnly"},modelProvider:(worker||followup)?"other":"turnraft",model:req.params.model,thread:{cwd:process.cwd(),id,path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",status:{type:"idle"}}});
   }
   if(req.method!=="turn/start")process.exit(2);
   if(worker && (req.params.threadId!==id || req.params.input[0].text!==assignment || !req.params.additionalContext["turnraft-assignment"]))process.exit(5);
-  record(worker?"member":"turn");
+  record(followup?"private":worker?"member":"turn");
   const count=fs.readFileSync(home+"/log","utf8").split("turn\n").length-1;
-  const turn="lead-"+count;
-  const text=worker?(en?"Tests passed.":"12 项测试全部通过。先计算会员折扣，再抵扣优惠券。"):
+  const turn=followup?"private-turn":"lead-"+count;
+  const text=followup?(en?"The balance stays at zero.":"应付金额最低为零。"):worker?(en?"Tests passed.":"12 项测试全部通过。先计算会员折扣，再抵扣优惠券。"):
     count===2?JSON.stringify({protocol:"turnraft/v1",type:"delegate",to:"codex:2",task:assignment}):
     count===1?(en?"Ready.":"好的，先检查折扣顺序和应付金额。"):(en?"All checks passed.":"结算顺序符合预期，所有测试均已通过。");
-  if(worker){
-    const rows = [{type:"session_meta",payload:{id,cwd:process.cwd()}}];
+  if(worker||followup){
+    const rows = followup?[]:[{type:"session_meta",payload:{id,cwd:process.cwd(),model_provider:"other"}}];
+    rows.push({type:"event_msg",payload:{type:"task_started",turn_id:turn}},
+      {type:"turn_context",payload:{turn_id:turn,cwd:process.cwd(),model:"gpt-5.4",
+          approval_policy:"never",sandbox_policy:{type:"read-only"}}});
     for(const payload of [
-      {type:"task_started",turn_id:turn},
-      {type:"user_message",message:assignment},
+      {type:"user_message",message:req.params.input[0].text},
       {type:"agent_message",phase:"final_answer",message:text},
       {type:"task_complete",turn_id:turn}
     ]) rows.push({type:"event_msg",payload});
-    fs.writeFileSync(home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",rows.map(r=>JSON.stringify(r)+"\n").join(""));
+    fs.appendFileSync(home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",rows.map(r=>JSON.stringify(r)+"\n").join(""));
   }else{
     const records = ["task_started","task_complete"].map(type => JSON.stringify({
       type:"event_msg",payload:{type,turn_id:turn},
@@ -169,7 +176,11 @@ if(process.argv[2]!=="app-server"){
     const { action, id, version, task, confirm_destination } = args.req;
     if (action === "member-history")
       return cli(action, id, "--call", String(args.req.call),
-        ...(args.req.before ? ["--before", String(args.req.before)] : []));
+        ...(args.req.before ? ["--before", String(args.req.before)] : []),
+        ...(args.req.review_settings ? ["--review-settings"] : []));
+    if (action === "member-say")
+      return cli(action, id, "--call", String(args.req.call), task, "--version",version,
+        ...(args.req.confirm_settings ? ["--confirm-settings"] : []));
     // Keep temporary host paths out of documentation screenshots.
     if (action === "list" || action === "show") {
       const data = action === "list" ? cli("list") : cli("show", id);
@@ -201,7 +212,7 @@ if(process.argv[2]!=="app-server"){
     ? "Ask Codex 2 to run the tests."
     : "让 Codex 2 跑一下测试。";
   await input.fill(draft);
-  const send = page.locator(".team-compose .primary");
+  const send = page.locator(".team-chat .team-compose .primary");
   const dialog = page.locator(".team-destination[open]");
   const confirm = dialog.locator("button.primary");
   const initialCalls = calls();
@@ -408,8 +419,8 @@ if(process.argv[2]!=="app-server"){
   const history = page.locator(".member-history[open]");
   const view = links.locator(".member-followups");
   const reply = en
-    ? "The totals still match. I added a test for a discount larger than the subtotal."
-    : "总额和预期一致。我补了一条优惠券金额超过商品小计的测试。";
+    ? "The totals match. The existing test covers a discount larger than the subtotal."
+    : "总额和预期一致。现有测试覆盖了优惠券金额超过商品小计的情况。";
   const ask = en ? "What happens if the coupon exceeds the subtotal?" : "如果优惠券金额比小计还大呢？";
   const appendTurn = (n, message, text) => {
     const turn_id = "later-" + n;
@@ -433,6 +444,7 @@ if(process.argv[2]!=="app-server"){
   if (process.env.MEMBER_SCREENSHOTS)
     await page.screenshot({path:resolve("target/team-followups-"+(en?"en":"zh")+".png"),animations:"disabled"});
   await page.keyboard.press("Escape");
+  await history.waitFor({state:"hidden"});
   assert.equal(await input.inputValue(),"");
   await input.fill(followup);
   await auto.check();
@@ -462,9 +474,38 @@ if(process.argv[2]!=="app-server"){
   await reload.click();
   await history.locator('[data-number="12"]').waitFor();
   await page.keyboard.press("Escape");
+  await history.waitFor({state:"hidden"});
   assert.equal(await input.inputValue(),quoted);
   assert.deepEqual(calls(),actionsBefore);
   console.log(en?"en":"zh","member history pagination, local quote, missing file and refresh passed");
+  await view.click();
+  const box = history.locator(".member-input");
+  const submit = history.locator(".member-compose .primary");
+  const memberConfirm = page.locator(".member-confirm[open]");
+  const question = en ? "Can the balance turn negative?" : "应付金额会变成负数吗？";
+  await box.fill(question);
+  await submit.click();
+  await memberConfirm.waitFor();
+  assert.deepEqual(await memberConfirm.locator(".member-route dd").allTextContents(), ["gpt-5.4","https://new.example"]);
+  assert.doesNotMatch(await memberConfirm.innerText(), /private-key|private-path/);
+  assert.deepEqual(calls(),actionsBefore);
+  if (process.env.MEMBER_SCREENSHOTS)
+    await page.screenshot({path:resolve("target/codex-review-"+(en?"en":"zh")+".png"),animations:"disabled"});
+  fs.writeFileSync(join(home,"route-changed"),"");
+  await memberConfirm.locator(".primary").click();
+  await history.locator(".desk-error:not(:empty)").waitFor();
+  assert.equal(await box.inputValue(),question);
+  assert.deepEqual(calls(),actionsBefore);
+  await submit.click();
+  await memberConfirm.locator(".primary").click();
+  await history.getByText(en?"The balance stays at zero.":"应付金额最低为零。").waitFor();
+  assert.equal(await box.inputValue(),"");
+  assert.deepEqual(calls().slice(actionsBefore.length),["thread/resume","private"]);
+  assert.deepEqual(cli("show",job.id),jobBefore);
+  await page.keyboard.press("Escape");
+  await history.waitFor({state:"hidden"});
+  assert.equal(await input.inputValue(),quoted);
+  console.log(en?"en":"zh","Codex member review, stale path, private native continuation and lead draft passed");
   const store = join(home, ".turnraft/codex.json");
   const profiles = ["Studio", "Research", "Other"].map((name, i) => ({
     profile: {

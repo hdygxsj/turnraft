@@ -350,6 +350,38 @@ print("Member follow-up read on demand by approved call, no extra model request 
 assert len(requests) == before + 1
 print("Both Codex threads listed, assignment resumed by native ID, no member follow-up leaked to the lead")
 
+# A local read cannot launch a turn. Explicit review resolves the pinned
+# provider and binds the version to this member's current transcript.
+query = ("member-history", run_id, "--call", "1", "--review-settings")
+assert "member_version" not in member_view and "review_revision" in member_view
+reviewed = run(*query)
+assert reviewed["review_revision"] == member_view["review_revision"]
+assert reviewed["member_destination"] == dict(
+    state="unknown", configured_model="gpt-5.4", pinned=False,
+    origin=f"http://127.0.0.1:{srv.server_port}",
+)
+send_private = ["member-say", run_id, "--call", "1", "private tax question", "--version", reviewed["member_version"]]
+assert command(*send_private).returncode
+settings = codex / "config.toml"
+original = settings.read_text()
+settings.write_text(original.replace("/v1", "/private-route/v1"))
+stale = command(*send_private, "--confirm-settings")
+assert stale.returncode and "Refresh first" in stale.stderr
+assert "private-route" not in str(run(*query))
+settings.write_text(original)
+assert len(requests) == before + 1
+replies.append("tax verified")
+sent = run(*send_private, "--confirm-settings")
+assert sent["thread_id"] == member_id and sent["total"] == 2
+assert sent["turns"][-1]["messages"] == [
+    dict(type="user",text="private tax question"),dict(type="reply",text="tax verified")
+]
+assert all(s in str(requests[-1]["input"]) for s in ("sample check","member sample","private follow-up","private tax question"))
+assert command(*send_private, "--confirm-settings").returncode
+assert run(*query)["member_destination"]["state"] == "same"
+assert run("show",run_id) == view and len(requests) == before+2
+print("Codex member resumed with private history, stale path and stale send rejected")
+
 replies.append(
     json.dumps(dict(protocol="turnraft/v1", type="reply", text="old answer"))
 )
@@ -419,6 +451,22 @@ assert result["chat"]["codex_threads"]["2"] not in [tid, member_id, result["code
 assert "delegate review" not in str(requests[-2]["input"])
 print("Reassigned a failed member, verified approval, isolation and same native thread")
 
+write_query = ["member-history", failed["id"], "--call", "2"]
+write_review = run(*write_query, "--review-settings")
+assert write_review["write"] and result["chat"]["codex_permissions"] == {"2":True}
+write_send = ["member-say", failed["id"], "--call", "2", "private review", "--version",
+              write_review["member_version"], "--confirm-settings"]
+roster = home / ".turnraft" / "teams" / (recovery["id"] + ".team")
+saved = roster.read_text()
+roster.write_text(json.dumps(dict(json.loads(saved), writers=[])))
+assert "review_revision" not in run(*write_query)
+assert command(*write_send).returncode and len(requests) == start+3
+roster.write_text(saved)
+replies.append("member write reply")
+assert run(*write_send)["thread_id"] == result["chat"]["codex_threads"]["2"]
+assert len(requests) == start+4
+print("Original member write permission checked at review and send")
+
 # A cancelled request must leave a resumable thread and no replayed turn.
 before = len(requests)
 replies.append(None)
@@ -444,6 +492,7 @@ assert cancelled["desktop"]["busy"] is False, "Codex still busy after cancel"
 assert len(requests) == before + 1
 replies.append("resumed after cancel")
 again = run("say", run_id, "new request", "--version", cancelled["version"])
+assert "private tax question" not in str(requests[-1]["input"])
 assert again["summary"] == "resumed after cancel" and again["codex"]["id"] == tid
 assert len(requests) == before + 2
 print("Cancelled an in-flight request and resumed the same thread without replay")
@@ -505,6 +554,8 @@ alternate = changed.replace("loopback", "alternate")
 settings.write_text(alternate)
 say = ["say", run_id, "continue after provider rename", "--version", unchanged["version"]]
 before = len(requests)
+unavailable = command(*query)
+assert unavailable.returncode and "provider unavailable" in unavailable.stderr
 missing = command(*say)
 assert missing.returncode and "thread provider unavailable" in missing.stderr
 assert len(requests) == before and run("show", run_id)["version"] == unchanged["version"]
@@ -529,6 +580,20 @@ links = delegated["chat"]["codex_threads"]
 assert links["1"] == member_id and len(set(links.values())) == len(links) >= 2
 assert "private follow-up" not in str(requests[-2:])
 print("Separate Codex member used the new default, only the pinned lead received earlier chat history")
+
+settings.write_text(settings.read_text().replace('model="gpt-5.4"','model="another-model"'))
+pinned = run(*query)
+assert pinned["member_destination"]["pinned"] and pinned["member_destination"]["state"]=="changed"
+assert pinned["member_destination"]["origin"] == f"http://127.0.0.1:{srv.server_port}"
+ask_original = ["member-say",run_id,"--call","1","follow up on tax","--version",pinned["member_version"]]
+assert command(*ask_original).returncode
+replies.append("original provider verified")
+same_member = run(*ask_original,"--confirm-settings")
+assert same_member["thread_id"]==member_id and ports[-1]==srv.server_port
+assert "tax verified" in str(requests[-1]["input"]) and requests[-1]["model"]=="gpt-5.4"
+assert "pinned lead finished" not in str(requests[-1]["input"])
+assert run("show",run_id)==delegated
+print("Codex member kept the original provider and ID after the default changed")
 
 # A Turnraft-authored provider disappears on a normal API restore. Reattach
 # a matching saved profile only to the resumed lead for one explicit action.
@@ -636,6 +701,39 @@ finally:
     p.wait()
 print("In-flight Codex member cancellation retained the interrupted thread without replay")
 assert "summary_reports" not in aborted
+query = ["member-history", aborted["id"], "--call", "1", "--review-settings"]
+stopped = run(*query)
+assert stopped["after_stop"] and not stopped["busy"]
+follow = ["member-say",aborted["id"],"--call","1","interrupted private question",
+          "--version",stopped["member_version"],"--confirm-settings"]
+assert command(*follow).returncode and len(requests)==before+2
+pending.clear()
+release.clear()
+replies.append(None)
+with sp.Popen([cli, "teams", *follow, "--after-stop"], cwd=work, env=env,
+              stdout=sp.PIPE, stderr=sp.PIPE, text=True) as child:
+    try:
+        assert pending.wait(10)
+        assert "Another team" in command(*follow,"--after-stop").stderr
+        child.send_signal(signal.SIGINT)
+        out, err = child.communicate(timeout=8)
+        assert child.returncode and not out and "interrupted private question" not in err
+    finally:
+        release.set()
+        if child.poll() is None:
+            child.kill()
+again = run(*query)
+assert again["after_stop"] and again["turns"][-1]["aborted"]
+assert again["member_version"] != stopped["member_version"]
+ask = ["member-say",aborted["id"],"--call","1","continue after interruption",
+       "--version",again["member_version"],"--confirm-settings"]
+assert command(*ask).returncode and len(requests)==before+3
+replies.append("continued")
+recovered = run(*ask,"--after-stop")
+assert not recovered["after_stop"] and recovered["total"] == 2
+assert recovered["thread_id"] == worker and len(requests)==before+4
+assert run("show",aborted["id"]) == aborted
+print("Cancelled member and private Ctrl+C both continued on the same native thread")
 # A malformed final answer must leave saved reports available, even after
 # restarting. The recovery itself cannot grant permission for another call.
 summary_team = run("create", "summaries", "--workspace", str(work), "--lead",

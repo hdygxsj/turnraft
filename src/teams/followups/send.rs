@@ -35,6 +35,20 @@ impl Job {
             STALE
         );
         let _guard = lock(workspace)?;
+        if self
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.codex_threads.contains_key(&call))
+        {
+            let _settings = crate::config::member_use::read_guard("codex")?;
+            if stop.exists() {
+                fs::remove_file(&stop)?;
+            }
+            let result =
+                self.send_codex_member(call, version, task, after_stop, confirm_settings, &stop);
+            let _ = fs::remove_file(&stop);
+            return result;
+        }
         let claude = self
             .chat
             .as_ref()

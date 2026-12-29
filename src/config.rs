@@ -163,7 +163,7 @@ pub(crate) fn write_file(p: &Path, bytes: &[u8], guard: Option<&str>) -> Result<
     File::open(dir)?.sync_all()?;
     Ok(())
 }
-fn configured_origin(raw: &str) -> Option<String> {
+pub(crate) fn configured_origin(raw: &str) -> Option<String> {
     if raw.contains(['{', '}', '$', '\\']) || raw.chars().any(char::is_control) {
         return None;
     }
@@ -175,7 +175,7 @@ fn configured_origin(raw: &str) -> Option<String> {
     .then(|| url.origin().ascii_serialization())
 }
 
-fn model_id(id: &str) -> bool {
+pub(crate) fn model_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id

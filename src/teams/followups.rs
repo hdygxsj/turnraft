@@ -8,6 +8,7 @@ use std::{
 };
 
 mod claude;
+mod native;
 mod opencode;
 mod send;
 pub(super) use claude::bind_claude;
@@ -33,7 +34,7 @@ fn destination_file(job: &Job, call: usize) -> Result<PathBuf> {
 }
 
 impl Job {
-    pub(super) fn member_history(&self, call: usize, before: Option<usize>) -> Result<Value> {
+    fn assignment(&self, call: usize) -> Result<(&str, &str)> {
         let chat = self.chat.as_ref().context("Not a conversation")?;
         let (member, task) = chat
             .events
@@ -53,11 +54,19 @@ impl Job {
                 == 1,
             "Ambiguous assignment"
         );
+        Ok((member, task))
+    }
+
+    pub(super) fn member_history(&self, call: usize, before: Option<usize>) -> Result<Value> {
+        let chat = self.chat.as_ref().context("Not a conversation")?;
+        if chat.codex_threads.contains_key(&call) {
+            return Ok(native::history(self, call, before)?.page);
+        }
+        let (member, _) = self.assignment(call)?;
         let origin = chat.member_turns.get(&call).map(String::as_str);
         if let Some(link) = chat.opencode_threads.get(&call) {
             ensure!(
                 member.split(':').next() == Some("opencode")
-                    && !chat.codex_threads.contains_key(&call)
                     && !chat.claude_threads.contains_key(&call)
                     && chat
                         .opencode_threads
@@ -76,30 +85,8 @@ impl Job {
                 before,
             );
         }
-        let (id, page) = match (
-            member.split(':').next(),
-            chat.codex_threads.get(&call),
-            chat.claude_threads.get(&call),
-        ) {
-            (Some("codex"), Some(&id), None) => {
-                ensure!(
-                    !id.is_nil()
-                        && self.codex.as_ref().is_none_or(|lead| lead.id != id)
-                        && chat
-                            .codex_threads
-                            .values()
-                            .filter(|&&value| value == id)
-                            .count()
-                            == 1,
-                    "Ambiguous Codex member thread"
-                );
-                let (file, meta, _) = open_member("codex", id)?;
-                (
-                    id,
-                    read_page(&file, &meta, &self.team.workspace, id, origin, task, before)?,
-                )
-            }
-            (Some("claude"), None, Some(link)) => {
+        match (member.split(':').next(), chat.claude_threads.get(&call)) {
+            (Some("claude"), Some(link)) => {
                 ensure!(
                     !link.id.is_nil()
                         && chat
@@ -110,26 +97,17 @@ impl Job {
                             == 1,
                     "Ambiguous Claude Code member thread"
                 );
-                return claude::history(
+                claude::history(
                     self,
                     call,
                     member,
                     link,
                     origin.context("Missing assignment fingerprint")?,
                     before,
-                );
+                )
             }
             _ => bail!("No native member session for this call"),
-        };
-        Ok(json!({
-            "call": call,
-            "member": member,
-            "thread_id": id,
-            "turns": page.turns,
-            "total": page.total,
-            "before": page.turns.front().map(|t|t.number).filter(|&n| n>1),
-            "busy": page.busy,
-        }))
+        }
     }
 }
 
@@ -228,122 +206,6 @@ impl Page {
     }
 }
 
-fn read_page(
-    file: &File,
-    meta: &fs::Metadata,
-    workspace: &Path,
-    id: Uuid,
-    assigned: Option<&str>,
-    task: &str,
-    before: Option<usize>,
-) -> Result<Page> {
-    let mut reader = BufReader::new(file.take(meta.len()));
-    let mut line = String::new();
-    let mut started = HashSet::new();
-    let mut current = None;
-    let mut first_user = false;
-    let mut origin_complete = false;
-    let mut header = false;
-    let mut partial = false;
-    let mut page = Page::default();
-    let mut bytes = 0;
-    let mut turn = Turn::new(0);
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        if !line.ends_with('\n') {
-            partial = true;
-            break;
-        }
-        let row: Value = serde_json::from_str(&line).context(CHANGED)?;
-        let p = &row["payload"];
-        if !header {
-            ensure!(
-                row["type"] == "session_meta"
-                    && p["id"] == id.to_string()
-                    && p["cwd"] == json!(workspace),
-                CHANGED
-            );
-            header = true;
-            continue;
-        }
-        ensure!(row["type"] != "session_meta", CHANGED);
-        if row["type"] == "turn_context" && p.get("cwd").is_some() {
-            ensure!(p["cwd"] == json!(workspace), CHANGED);
-        }
-        if row["type"] != "event_msg" {
-            continue;
-        }
-        match p["type"].as_str() {
-            Some("thread_rolled_back") => bail!(CHANGED),
-            Some("task_started") => {
-                let tid = p["turn_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .context(CHANGED)?;
-                ensure!(current.is_none() && started.insert(tid.to_owned()), CHANGED);
-                if !origin_complete {
-                    ensure!(assigned.is_none_or(|expected| expected == tid), CHANGED);
-                }
-                current = Some(tid.to_owned());
-                turn = Turn::new(page.total + 1);
-                bytes = 0;
-            }
-            Some(kind @ ("task_complete" | "turn_aborted")) => {
-                let tid = current.take().context(CHANGED)?;
-                ensure!(p["turn_id"] == tid, CHANGED);
-                if !origin_complete {
-                    // Legacy jobs lack a turn ID. Only accept the exact first user task.
-                    ensure!(assigned.is_some() || first_user, CHANGED);
-                    origin_complete = true;
-                    continue;
-                }
-                page.total += 1;
-                turn.aborted = kind == "turn_aborted";
-                page.include(turn, before);
-                turn = Turn::new(0);
-            }
-            Some(kind @ ("user_message" | "agent_message")) if current.is_some() => {
-                if kind == "agent_message"
-                    && !matches!(p["phase"].as_str(), None | Some("final_answer"))
-                {
-                    continue;
-                }
-                let Some(text) = p["message"].as_str().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if !origin_complete {
-                    if kind == "user_message" && !first_user {
-                        ensure!(assigned.is_some() || text == task, CHANGED);
-                        first_user = true;
-                    }
-                    continue;
-                }
-                if before.is_some_and(|end| turn.number >= end) {
-                    continue;
-                }
-                if bytes + text.len() > MAX_TEXT || turn.messages.len() >= 128 {
-                    turn.omitted += 1;
-                    continue;
-                }
-                bytes += text.len();
-                turn.messages
-                    .push(json!({"type":if kind=="user_message"{"user"}else{"reply"},"text":text}));
-            }
-            _ => {}
-        }
-    }
-    let after = file.metadata()?;
-    ensure!(
-        header && after.len() == meta.len() && after.modified()? == meta.modified()?,
-        CHANGED
-    );
-    page.busy = partial || current.is_some();
-    Ok(page)
-}
-
 impl Turn {
     fn new(number: usize) -> Self {
         Self {
@@ -353,4 +215,23 @@ impl Turn {
             omitted: 0,
         }
     }
+}
+
+fn verified_prefix(agent: &str, before: &Value, after: &Value) -> Result<bool> {
+    const INVALID: &str = "Cannot verify the original member history";
+    let id = Uuid::parse_str(before["thread_id"].as_str().context(INVALID)?)?;
+    let (mut file, meta, _) = open_member(agent, id)?;
+    let prior = before["history_bytes"].as_u64().context(INVALID)?;
+    ensure!(
+        prior < meta.len() && after["history_bytes"] == meta.len(),
+        INVALID
+    );
+    let mut hash = Sha256::new();
+    std::io::copy(&mut (&mut file).take(prior), &mut hash)?;
+    ensure!(
+        before["history_revision"] == format!("{:x}", hash.clone().finalize()),
+        INVALID
+    );
+    std::io::copy(&mut file.take(meta.len() - prior), &mut hash)?;
+    Ok(after["history_revision"] == format!("{:x}", hash.finalize()))
 }

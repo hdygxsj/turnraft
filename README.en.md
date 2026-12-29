@@ -267,7 +267,11 @@ Press **⌘ F** or **Ctrl F** inside a team chat to find messages, assignments a
 
 Use **Quote in draft** on a report or a member follow-up. Select text within it first to quote just that excerpt. Quotes append to the existing draft, identify the member and assignment, and turn off auto-approval. Review before sending. The draft limit is 32 KiB.
 
-Expand a Codex assignment to copy the **Member thread** ID or check the Codex list. On macOS, **Open in Codex** inside the assignment opens that member’s thread. The button at the top opens the lead. Conversation mode starts a fresh native Codex thread for each assignment by default. Follow-ups made directly in a member’s thread stay there. Other team members can still see changes to shared files.
+Expand a Codex assignment and select [Chat with member](docs/team-followups-en.png). [Check the model, provider and file permissions](docs/codex-review-en.png) before sending. Codex resumes the original thread and may send its history to the provider, incurring charges. If the workspace default has changed, the thread keeps its original provider and uses its last recorded model. Restore missing provider settings before continuing. The screenshots use a simulated client.
+
+For the CLI, run `turnraft teams member-history RUN_ID --call 1 --review-settings`. This starts the local Codex app-server to read settings without starting a model turn. Use the returned `member_version` in `turnraft teams member-say RUN_ID --call 1 "Your question" --version MEMBER_VERSION --confirm-settings`. The second command sends immediately. Review again before each message. When `after_stop` is true, inspect the interrupted task and file changes before adding `--after-stop`. A busy thread or an unverified assignment stays read-only.
+
+You can also copy the **Member thread** ID or check the Codex list. On macOS, **Open in Codex** inside the assignment opens that member’s thread. The button at the top opens the lead. Conversation mode starts a fresh native Codex thread for each assignment by default. Follow-ups made directly in a member’s thread stay there. Other team members can still see changes to shared files.
 
 ![Member thread controls with a simulated Codex client](docs/team-member-en.png)
 
@@ -285,7 +289,7 @@ For the CLI, run `turnraft teams member-history RUN_ID --call 1`. Use the latest
 
 ![Opening a retained Claude Code session after a simulated model error](docs/claude-recovery-en.png)
 
-**View follow-ups** for Codex and **Chat with member** for Claude Code and OpenCode show the ten most recent follow-ups. **Quote in draft** appends one reply to the lead draft and clears auto-approval. Check the text before sending it. Neither action contacts a model or modifies the original report.
+**Chat with member** shows the ten most recent follow-ups. **Quote in draft** appends one reply to the lead draft and clears auto-approval. Check the text before sending it. Neither action contacts a model or modifies the original report.
 
 ![Reading later member turns with a synthetic thread](docs/team-followups-en.png)
 

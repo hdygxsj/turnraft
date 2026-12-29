@@ -5,6 +5,7 @@ const INVALID: &str = "Invalid member settings lock";
 // Native writes through Turnraft fail promptly instead of blocking the UI.
 fn lease(directory: &Path, agent: &str, write: bool) -> Result<File> {
     let name = match agent {
+        "codex" => "Codex",
         "opencode" => "OpenCode",
         "claude" => "Claude Code",
         _ => bail!("Unsupported member settings"),

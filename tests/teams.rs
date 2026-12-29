@@ -1049,6 +1049,7 @@ case "$mode" in
   permission) sandbox=dangerFullAccess;;
   provider) provider=other;;
   active) state=active;;
+  wrong_id) id="1320d7b7-e287-4839-b46c-20817d6e25b8";;
 esac
 IFS= read -r init
 echo '{"id":1,"result":{}}'
@@ -1056,7 +1057,7 @@ IFS= read -r config
 echo '{"id":2,"result":{"config":{"model_provider":"local","model_providers":{"local":{"base_url":"https://example.invalid/one"}}}}}'
 IFS= read -r start
 echo "$start" > "$HOME/thread-start"
-printf '{"id":3,"result":{"approvalPolicy":"never","sandbox":{"type":"%s"},"modelProvider":"%s","thread":{"id":"%s","path":"%s","cwd":"%s","status":{"type":"%s"}}}}\n' "$sandbox" "$provider" "$id" "$path" "$cwd" "$state"
+printf '{"id":3,"result":{"model":"gpt-5.4","approvalPolicy":"never","sandbox":{"type":"%s"},"modelProvider":"%s","thread":{"id":"%s","path":"%s","cwd":"%s","status":{"type":"%s"}}}}\n' "$sandbox" "$provider" "$id" "$path" "$cwd" "$state"
 IFS= read -r config
 route=one
 if test "$mode" = changed; then route=two; fi
@@ -1401,6 +1402,88 @@ fn followup_fixture() -> (Fixture, String, PathBuf, String) {
         body += &(serde_json::json!({"type":"event_msg","payload":payload}).to_string() + "\n");
     }
     (f, run, path, body)
+}
+
+#[test]
+fn codex_member_review_rechecks_original_scope_and_resume_before_sending() {
+    use serde_json::json;
+    let (f, run, path, body) = followup_fixture();
+    let mut lines = body
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    lines[0]["payload"]["model_provider"] = json!("local");
+    lines.insert(
+        2,
+        json!({"type":"turn_context","payload":{
+            "turn_id":"member-turn","cwd":f.project,"model":"gpt-5.4","approval_policy":"never",
+            "sandbox_policy":{"type":"workspace-write"}
+        }}),
+    );
+    let transcript = lines.iter().map(|v| format!("{v}\n")).collect::<String>();
+    fs::write(&path, &transcript).unwrap();
+    let query = ["member-history", &run, "--call", "1"];
+    let history = f.call(&query);
+    assert!(history["review_revision"].is_string());
+    assert!(history.get("member_version").is_none());
+    let mut review = query.to_vec();
+    review.push("--review-settings");
+    let page = f.call(&review);
+    assert_eq!(page["write"], true);
+    let version = page["member_version"].as_str().unwrap();
+    let sent = fs::read(f.home.join("turns")).unwrap();
+    let reject = || {
+        let result = f
+            .cmd()
+            .args([
+                "member-say",
+                &run,
+                "--call",
+                "1",
+                "private question",
+                "--version",
+                version,
+                "--confirm-settings",
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("private question"));
+        assert_eq!(fs::read(f.home.join("turns")).unwrap(), sent);
+    };
+    for mode in [
+        "path",
+        "cwd",
+        "permission",
+        "provider",
+        "active",
+        "wrong_id",
+        "changed",
+    ] {
+        fs::write(f.home.join("mode"), mode).unwrap();
+        reject();
+        let rpc: Value =
+            serde_json::from_slice(&fs::read(f.home.join("thread-start")).unwrap()).unwrap();
+        assert_eq!(rpc["method"], "thread/resume");
+        assert_eq!(rpc["params"]["sandbox"], "workspace-write");
+        assert_eq!(rpc["params"]["model"], "gpt-5.4");
+    }
+    fs::write(f.home.join("mode"), "normal").unwrap();
+    let log = fs::read(f.home.join("log")).unwrap();
+    for bad in [
+        transcript.replace("inspect locally", "modified request"),
+        transcript.replace("checked", "different report"),
+        transcript.replace("workspace-write", "read-only"),
+        transcript.replace("never", "on-request"),
+        transcript.clone() + "{",
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert!(f.call(&query).get("review_revision").is_none());
+        assert!(!f.cmd().args(&review).output().unwrap().status.success());
+        reject();
+    }
+    assert_eq!(fs::read(f.home.join("log")).unwrap(), log);
 }
 
 #[test]

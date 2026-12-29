@@ -10,7 +10,7 @@ pub(super) struct Destination {
     // separately so we can match its complete URL after the default changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lead_stamp: Option<String>,
-    origin: Option<String>,
+    pub(super) origin: Option<String>,
     configured: bool,
     pub(super) pinned: bool,
     default_origin: Option<String>,

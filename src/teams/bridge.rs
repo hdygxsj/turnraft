@@ -25,6 +25,10 @@ pub(super) struct Conversation {
     // Local links only. They never form part of the protocol or model input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codex_threads: BTreeMap<usize, Uuid>,
+    // A later lead turn may update the team. Never infer the original
+    // permissions from that mutable roster.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_permissions: BTreeMap<usize, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claude_threads: BTreeMap<usize, ClaudeLink>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

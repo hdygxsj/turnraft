@@ -176,23 +176,10 @@ pub(super) fn history(
 // completion before the next user message. Compare exact byte prefixes,
 // including non-message rows, rather than guessing the previous boundary.
 pub(super) fn verified_append(before: &Value, after: &Value) -> Result<bool> {
-    let id = Uuid::parse_str(before["thread_id"].as_str().context(INVALID)?)?;
-    let (mut file, meta, _) = open_member("claude", id)?;
-    let prior = before["history_bytes"].as_u64().context(INVALID)?;
-    ensure!(
-        prior < meta.len()
-            && after["history_bytes"] == meta.len()
-            && after["questions"].as_u64() == before["questions"].as_u64().map(|n| n + 1),
-        INVALID
-    );
-    let mut hash = Sha256::new();
-    std::io::copy(&mut (&mut file).take(prior), &mut hash)?;
-    ensure!(
-        before["history_revision"] == format!("{:x}", hash.clone().finalize()),
-        INVALID
-    );
-    std::io::copy(&mut file.take(meta.len() - prior), &mut hash)?;
-    Ok(after["history_revision"] == format!("{:x}", hash.finalize()))
+    Ok(
+        after["questions"].as_u64() == before["questions"].as_u64().map(|n| n + 1)
+            && verified_prefix("claude", before, after)?,
+    )
 }
 
 fn stopped_digest(id: Uuid, hash: &Sha256) -> String {

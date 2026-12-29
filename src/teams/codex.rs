@@ -602,6 +602,7 @@ impl Job {
             .filter(|turn| !turn.is_empty())
             .context("Missing Codex member turn")?;
         chat.codex_threads.insert(call, id);
+        chat.codex_permissions.insert(call, write);
         chat.member_turns.insert(call, turn.into());
         if let Err(error) = self.persist() {
             server.interrupt(id, turn);

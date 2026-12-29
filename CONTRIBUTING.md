@@ -121,7 +121,7 @@ python3 scripts/package_macos.py
 
 要验证协作对话中成员耗时较长时的续聊，运行 `python3 scripts/check_codex_chat.py target/release/turnraft --slow-member`。本机模型将成员答复延迟 31 秒。脚本会检查主 Agent 能否在原线程总结一次、成员 ID 是否已进入项目列表、独立续聊是否隔离，以及中途取消后能否读到中断状态。
 
-另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，独立 Codex 成员使用新的默认服务。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。
+另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，新指派使用新的默认服务，旧成员追问仍沿用原服务和线程。脚本还会检查成员写权限撤销、路径变化、并发发送、Ctrl+C 后继续和主对话隔离。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。
 
 ### 验证 New Qoder 并行调用
 
