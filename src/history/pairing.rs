@@ -151,8 +151,10 @@ impl Chat {
                 }
                 continue;
             }
-            for pair in records.chunks_exact(2) {
-                let (i, j) = (pair[0].index, pair[1].index);
+            let (pairs, remainder) = records.as_chunks::<2>();
+            debug_assert!(remainder.is_empty(), "ambiguous rejects unpaired records");
+            for [call, result] in pairs {
+                let (i, j) = (call.index, result.index);
                 let issue = call_issue(id, &self.messages[i], &self.messages[j]);
                 if issue.is_none() {
                     partners[j] = Some(i);
