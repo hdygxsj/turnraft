@@ -50,6 +50,8 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 | TRAE | `trae` | 工作区缓存 | — | 读取工作区缓存中的已完成消息及可识别的内容块，可能缺少部分历史 |
 | Cursor | `cursor` | 本地记录 | — | 读取主对话 JSONL。无法唯一匹配项目路径时仅可预览 |
 
+项目路径较长时，Claude Code 和 Qoder CLI 可能需要先[核对项目目录](docs/guide.md#核对长路径项目)。Qoder CLI 用户可在该目录运行 `qodercli --list-sessions` 后刷新。
+
 OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对项目](docs/guide.md#复制到-opencode-2)，核对目录后退出 OpenCode，在 Turnraft 刷新再试。
 
 已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。

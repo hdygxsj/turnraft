@@ -837,19 +837,20 @@ dialog::backdrop {
 .target .badge.claude svg {
   color: var(--claude);
 }
-#opencode-project { margin-top: 5px; }
-#opencode-project summary::-webkit-details-marker { display: none; }
-#opencode-project summary > span:last-child {
+.project-required { margin-top: 5px; }
+.project-required code { display: block; margin-top: 5px; color: var(--ink); user-select: all; }
+.project-required summary::-webkit-details-marker { display: none; }
+.project-required summary > span:last-child {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--muted);
   font-size: 12px;
 }
-#opencode-project summary svg { width: 15px; height: 15px; }
-#opencode-project[open] { background: var(--wash); border-radius: 8px; }
-#opencode-project[open] summary svg { transform: rotate(180deg); }
-#confirm #opencode-project p { padding: 0 14px 12px; margin: 0; }
+.project-required summary svg { width: 15px; height: 15px; }
+.project-required[open] { background: var(--wash); border-radius: 8px; }
+.project-required[open] summary svg { transform: rotate(180deg); }
+#confirm .project-required p { padding: 0 14px 12px; margin: 0; }
 .target input {
   appearance: none;
   width: 16px;

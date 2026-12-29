@@ -119,7 +119,7 @@ async function copySession(row) {
   const plan = state.plan;
   if (toolPage || state.busy || !plan || plan.key !== row.key) return;
   if (plan.targets.length) review(row, plan);
-  else feedback(t(plan.blocked || "unavailable"));
+  else feedback(projectHelp(projectRequirements([plan])) || t(plan.blocked || "unavailable"));
 }
 
 let menuTrigger;

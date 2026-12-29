@@ -78,9 +78,11 @@ def inspect_tui(args, home, env, agent):
             os.waitpid(child, 0)
 
 
-def check(cli, root, agent):
-    home, project, profile = root / "home", root / "book store 中文", root / "work profile"
-    project.mkdir()
+def check(cli, root, agent, long_project=False):
+    home, profile = root / "home", root / "work profile"
+    parent = root / ("nested-" * 18) / ("shelf-" * 17) if long_project else root
+    project = parent / "book store 中文 🚤"
+    project.mkdir(parents=True)
     home.mkdir()
     claude = root / "claude profile"
     claude.mkdir()
@@ -110,7 +112,7 @@ def check(cli, root, agent):
     original = source.read_bytes()
     (profile / "config.toml").write_text(
         'model="gpt-5.4"\nmodel_provider="loopback"\ncheck_for_update_on_startup=false\n'
-        f'[projects.{json.dumps(str(project))}]\ntrust_level="trusted"\n'
+        f'[projects.{json.dumps(str(project), ensure_ascii=False)}]\ntrust_level="trusted"\n'
         '[model_providers.loopback]\nname="Local"\nwire_api="responses"\n'
         'base_url="http://127.0.0.1:1/v1"\n',
         encoding="utf8",
@@ -211,7 +213,11 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     clients = ("codex", "claude", "opencode")
     parser.add_argument("--agent", choices=(*clients, "all"), default="codex")
+    parser.add_argument("--long-project", action="store_true",
+                        help="Exercise Claude Code npm project shortening beyond 200 UTF-16 units")
     options = parser.parse_args()
+    if options.long_project and options.agent != "claude":
+        parser.error("--long-project requires --agent claude")
     for agent in clients if options.agent == "all" else (options.agent,):
         with tempfile.TemporaryDirectory() as tmp:
-            check(options.cli.resolve(), Path(tmp).resolve(), agent)
+            check(options.cli.resolve(), Path(tmp).resolve(), agent, options.long_project)

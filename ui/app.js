@@ -114,6 +114,14 @@ const labels = {
     "原项目目录不存在或不可用",
     "Original project directory unavailable",
   ],
+  qoderProject: [
+    "请在该项目中使用相同的 Qoder CLI 配置运行以下命令，然后刷新。",
+    "Run this command in the project with the same Qoder CLI profile, then refresh.",
+  ],
+  claudeProject: [
+    "无法确定 Claude Code 的项目目录。请在该项目中用相同配置创建一条 Claude Code 会话，然后刷新。",
+    "Could not identify the Claude Code project. Start a Claude Code chat in this folder using the same profile, then refresh.",
+  ],
   openCodeProject: [
     "未找到唯一对应的 OpenCode 项目。请在 OpenCode 中打开此目录，核对项目后退出并刷新。",
     "No unique OpenCode project found. Open this folder in OpenCode, verify the project, then quit OpenCode and refresh.",
@@ -501,7 +509,7 @@ function renderReader(row, p, jump = -1) {
   const msgs = p.chat.messages;
   $("amount").textContent = msgs.filter((m) => !m.detail).length + t("text");
   renderStream(msgs, row.app, jump);
-  $("scope").textContent = p.blocked ? t(p.opencode_project_required ? "openCodeProject" : p.blocked) : "";
+  $("scope").textContent = p.blocked ? projectHelp(projectRequirements([p])) || t(p.blocked) : "";
   const detail = skips(p);
   $("skips").textContent = [historyCounts(msgs), detail === t("source") ? "" : detail]
     .filter(Boolean).join("\n");
@@ -628,7 +636,7 @@ async function review(row, plan) {
   }
   destinationPicker(
     plan.targets,
-    plan.opencode_project_required,
+    projectRequirements([plan]),
     choose,
     async (target, route) => {
       if (!check.token()) return;
@@ -696,15 +704,37 @@ async function review(row, plan) {
 function codexChoice(route) {
   return route ? { codexTarget: { profile: route.profile, token: route.token } } : {};
 }
-function destinationPicker(targets, needsOpenCodeProject, onChoice, onWrite) {
-  const note = $("opencode-project");
-  note.hidden = !needsOpenCodeProject;
-  note.open = false;
-  if (needsOpenCodeProject) {
+const projectHints = {
+  opencode: "openCodeProject",
+  "qoder-cli": "qoderProject",
+  claude: "claudeProject",
+};
+function projectRequirements(plans, only) {
+  return Object.keys(projectHints).filter((app) =>
+    (!only || only === app) && plans.some((p) =>
+      app === "opencode" ? p.opencode_project_required : p.project_required?.includes(app),
+    ),
+  );
+}
+const listQoderSessions = "qodercli --list-sessions";
+function projectHelp(agents) {
+  return agents.map((agent) => [
+    t(projectHints[agent]),
+    ...(agent === "qoder-cli" ? [listQoderSessions] : []),
+  ].join(" ")).join(" ");
+}
+function destinationPicker(targets, required, onChoice, onWrite) {
+  for (const agent of Object.keys(projectHints)) {
+    const note = $(agent + "-project");
+    note.hidden = !required.includes(agent);
+    note.open = false;
+    if (note.hidden) continue;
     const status = el("span", "", txt("核对项目", "Check project"));
     status.append(icon("chevron"));
-    note.querySelector("summary").replaceChildren(badge("opencode"), status);
-    note.querySelector("p").textContent = t("openCodeProject");
+    note.querySelector("summary").replaceChildren(badge(agent), status);
+    const hint = note.querySelector("p");
+    hint.textContent = t(projectHints[agent]);
+    if (agent === "qoder-cli") hint.append(el("code", "", listQoderSessions));
   }
   const modal = $("confirm");
   modal.copyRequest = null;

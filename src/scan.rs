@@ -100,8 +100,9 @@ pub(super) struct Scan<'a> {
     store_projects: HashMap<&'static str, HashMap<String, PathBuf>>,
     originals: HashMap<&'static str, HashMap<[u8; 32], String>>,
     readers: HashMap<&'static str, stores::BatchReader>,
-    // Only database compatibility is shared within a preview. Each chat
-    // still has its own eligibility rules, and writes reopen the database.
+    // Reuse project mappings and database checks only within a preview.
+    // Every write resolves both again.
+    folders: HashMap<(&'static str, PathBuf), Option<PathBuf>>,
     writer_checks: HashMap<(&'static str, PathBuf), stores::Availability>,
 }
 
@@ -113,6 +114,7 @@ impl<'a> Scan<'a> {
             store_projects: HashMap::new(),
             originals: HashMap::new(),
             readers: HashMap::new(),
+            folders: HashMap::new(),
             writer_checks: HashMap::new(),
         }
     }
@@ -248,9 +250,16 @@ impl<'a> Scan<'a> {
         let (chat, version) = self.source(key, fresh)?;
         if fresh {
             self.writer_checks.clear();
+            self.folders.clear();
         }
-        self.lib
-            .plan(key, app, chat, version, &mut self.writer_checks)
+        self.lib.plan(
+            key,
+            app,
+            chat,
+            version,
+            &mut self.writer_checks,
+            &mut self.folders,
+        )
     }
 
     // Inspecting an embedded image needs the exact source snapshot, but must
@@ -281,14 +290,19 @@ impl<'a> Scan<'a> {
 }
 
 pub(crate) fn check_directories(path: &Path, base: &Path) -> Result<()> {
-    let relative = path.strip_prefix(base)?;
-    for parent in relative
-        .ancestors()
-        .skip(1)
-        .filter(|p| !p.as_os_str().is_empty())
-    {
+    check_directory_chain(path.parent().context("Missing directory")?, base)
+}
+
+pub(crate) fn check_directory_chain(dir: &Path, base: &Path) -> Result<()> {
+    let mut parent = base.to_path_buf();
+    for component in dir.strip_prefix(base)?.components() {
         ensure!(
-            base.join(parent).symlink_metadata()?.is_dir(),
+            matches!(component, std::path::Component::Normal(_)),
+            "Invalid session directory"
+        );
+        parent.push(component);
+        ensure!(
+            parent.symlink_metadata()?.is_dir(),
             "Session directory changed"
         );
     }

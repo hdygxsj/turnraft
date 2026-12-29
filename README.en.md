@@ -48,6 +48,8 @@ If the [first launch](docs/first-launch-en.png) shows no sessions, choose [Diagn
 | TRAE | `trae` | Cached messages | No |
 | Cursor | `cursor` | Local transcripts | No |
 
+For deep projects, Turnraft may ask you to verify the destination folder. Run `qodercli --list-sessions` in the project or start a Claude Code chat there, using the same profile as Turnraft. Refresh before copying. Existing copies stay in place.
+
 ## Preview a copy
 
 Initialize the destination client first. Replace `codex:UUID` with a full session ID from the first column of the list.

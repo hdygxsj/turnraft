@@ -78,14 +78,6 @@ impl Adapter for Claude {
     fn reader(&self) -> Box<dyn Reader> {
         Box::<ClaudeReader>::default()
     }
-    fn relative_path(&self, cwd: &Path, id: Uuid, _: DateTime<Utc>) -> PathBuf {
-        let project: String = cwd
-            .to_string_lossy()
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-            .collect();
-        PathBuf::from(project).join(format!("{id}.jsonl"))
-    }
     fn encode(
         &self,
         out: &mut dyn Write,

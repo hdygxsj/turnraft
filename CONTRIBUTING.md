@@ -31,6 +31,8 @@ OpenCode MCP 兼容性用 `cargo test --locked --test workbench opencode` 和 `c
 
 运行 `cargo test --locked --test resume` 可用临时目录中的替身客户端核对四种续聊命令和失效确认。macOS 上的桌面单元测试通过 AppleScript 生成命令，交给隔离的 zsh 核对参数，不控制终端窗口。`node scripts/check_resume.cjs target/release/turnraft` 检查中英文右键入口、取消、目录缺失和重新核对。OpenCode 用临时 SQLite 库验证会话指定模型和默认模型的区别、配置脱敏、同主机路径变更、配置不可读和模型未知。用 `RESUME_SCREENSHOTS=1` 可生成 `target/resume-opencode-*.png`。
 
+长路径兼容性可用 `python3 scripts/check_resume_terminal.py target/release/turnraft --agent claude --long-project` 检查 Claude Code npm 版的终端回显。另可运行 `python3 scripts/check_qoder_list.py target/release/turnraft`，使用临时配置核对 Qoder CLI 的会话列表、符号链接、表情和 200、201、260 个 UTF-16 单元的路径。后者会调用已安装的 `qodercli --list-sessions`，不发送提示词，也不验证在线续聊。
+
 可选的 `python3 scripts/check_resume_terminal.py target/release/turnraft --agent all` 需要安装 Codex CLI、Claude Code 和 OpenCode 1.x。只检查一个客户端时可用 `--agent codex`（默认）、`--agent claude` 或 `--agent opencode`。脚本为每个客户端创建独立的临时主目录、自定义会话目录和带空格的中文项目路径，复制示例记录后通过伪终端核对两轮问答。Codex 还会切换临时目录中的默认服务商，通过命名配置打开同一副本。只响应光标位置查询，不输入消息或回答登录、权限提示。若客户端要求交互，测试会超时退出。另运行 `python3 scripts/check_clients.py target/release/turnraft`，用两个本机模拟服务验证 Codex 0.177.4 仅向选定服务发送历史和追问。
 
 运行 `python3 scripts/check_opencode.py target/release/turnraft` 可用本机模拟服务检查续聊请求中的问答、图片和工具结果。脚本不给客户端传入模型参数，OpenCode 1.x 还会在空数据库里验证首个副本使用项目默认模型。OpenCode 2.6.7 测试请在独立的断网容器内运行。

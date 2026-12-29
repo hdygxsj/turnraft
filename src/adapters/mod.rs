@@ -3,6 +3,7 @@ mod claude;
 mod codex;
 pub(crate) use codex::{fold_codex, header as codex_header};
 mod hosted;
+mod project_folder;
 mod qoder;
 
 use crate::{Chat, Detail, Format, Message, Role, Skipped, Tools};
@@ -22,7 +23,12 @@ pub(crate) trait Adapter: Sync {
     fn root(&self) -> &'static str;
     fn matches(&self, relative: &Path) -> bool;
     fn reader(&self) -> Box<dyn Reader>;
-    fn relative_path(&self, project: &Path, id: Uuid, now: DateTime<Utc>) -> PathBuf;
+    fn project_folder(&self, home: &Path, project: &Path) -> Option<PathBuf> {
+        project_folder::resolve(self.name(), home, project)
+    }
+    fn relative_path(&self, folder: &Path, id: Uuid, _: DateTime<Utc>) -> PathBuf {
+        folder.join(format!("{id}.jsonl"))
+    }
     fn encode(
         &self,
         output: &mut dyn Write,

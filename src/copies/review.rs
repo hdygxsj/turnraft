@@ -181,7 +181,8 @@ impl Route {
         let token = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
-                "single-v3",
+                "single-v4",
+                plan.folders.get(app),
                 &plan.version,
                 &plan.preservation[app],
                 &gain,

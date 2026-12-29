@@ -133,6 +133,10 @@ pub struct Preview {
     pub targets: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_project_required: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_required: Vec<&'static str>,
+    #[serde(skip)]
+    folders: HashMap<&'static str, PathBuf>,
     pub blocked: Option<&'static str>,
 }
 #[derive(Serialize)]
@@ -310,7 +314,10 @@ impl Library {
         chat: Chat,
         version: String,
         writer_checks: &mut HashMap<(&'static str, PathBuf), stores::Availability>,
+        folder_checks: &mut HashMap<(&'static str, PathBuf), Option<PathBuf>>,
     ) -> Result<Preview> {
+        let mut folders = HashMap::new();
+        let mut project_required = Vec::new();
         let mut targets = Vec::new();
         let mut opencode_project_required = None;
         let mut preservation = std::collections::BTreeMap::new();
@@ -332,12 +339,24 @@ impl Library {
                 let Some(home) = self.homes.get(dest.name()) else {
                     continue;
                 };
+                if !home.is_dir() {
+                    continue;
+                }
+                let Some(folder) = folder_checks
+                    .entry((dest.name(), chat.project.clone()))
+                    .or_insert_with(|| dest.project_folder(home, &chat.project))
+                    .as_ref()
+                else {
+                    project_required.push(dest.name());
+                    continue;
+                };
                 let rel = PathBuf::from(dest.root()).join(dest.relative_path(
-                    &chat.project,
+                    folder,
                     Uuid::nil(),
                     Utc::now(),
                 ));
                 if checked_directory(home, &rel, false).is_ok() {
+                    folders.insert(dest.name(), folder.clone());
                     targets.push(dest.name());
                     preservation.insert(dest.name(), chat.preservation(dest.format(), &[], &modes));
                 }
@@ -385,6 +404,8 @@ impl Library {
             chat,
             targets,
             opencode_project_required,
+            folders,
+            project_required,
             blocked,
         })
     }
@@ -440,8 +461,11 @@ impl Library {
         let home = self.session_home(to)?;
         let now = Utc::now();
         let id = Uuid::new_v4();
-        let relative =
-            PathBuf::from(dest.root()).join(dest.relative_path(&plan.chat.project, id, now));
+        let relative = PathBuf::from(dest.root()).join(dest.relative_path(
+            plan.folders.get(to).context("Missing destination folder")?,
+            id,
+            now,
+        ));
         let dir = checked_directory(home, &relative, true)?;
         let path = dir.join(relative.file_name().context("Invalid destination")?);
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;

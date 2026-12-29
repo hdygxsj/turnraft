@@ -29,9 +29,6 @@ impl Adapter for QoderCli {
     fn reader(&self) -> Box<dyn Reader> {
         Claude.reader()
     }
-    fn relative_path(&self, cwd: &Path, id: Uuid, now: DateTime<Utc>) -> PathBuf {
-        Claude.relative_path(&cwd.canonicalize().unwrap_or_else(|_| cwd.into()), id, now)
-    }
     fn encode(
         &self,
         out: &mut dyn Write,

@@ -166,6 +166,11 @@ impl CopyArgs {
             lib.preview_filtered(session, &options.exclude_image, options.hide_sensitive)?
         };
         ensure!(
+            !plan.project_required.contains(&to.as_str()),
+            "{}",
+            super::project_hint(to)
+        );
+        ensure!(
             to != "opencode" || plan.opencode_project_required.is_none(),
             "No unique OpenCode project. Open this directory in OpenCode and verify its project mapping first."
         );

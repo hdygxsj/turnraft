@@ -767,6 +767,17 @@ claude plugin install review-kit@turnraft-review-kit
 
 已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。
 
+## 核对长路径项目
+
+从 0.112 起，复制到 Claude Code 和 Qoder CLI 时，Turnraft 使用项目的实际目录定位副本，保留会话中原有的项目路径。表情符号按客户端使用的 UTF-16 规则计数。此前写出的副本不会移动。如果客户端看不到旧副本，请先核对项目，再明确选择创建独立副本。升级前生成的复制确认令牌需要重新预览。
+
+项目路径超过 200 个 UTF-16 单元时，各客户端缩短目录名的规则不同。如果「复制到」显示「核对项目」，请展开提示。
+
+- **Qoder CLI**　进入该项目运行 `qodercli --list-sessions`。如果设置了 `TURNRAFT_QODER_HOME`，请确保 Qoder CLI 的 `QODER_CONFIG_DIR` 指向同一位置。
+- **Claude Code**　在该项目中使用相同配置创建一条会话。能识别 npm 版 `cli.js` 时，Turnraft 可直接计算目录名。
+
+回到 Turnraft 刷新，再打开复制窗口。Turnraft 不会代你运行客户端。缺少可核实的记录或匹配到多个目录时，该目标会暂时不可用。其他可选目标仍能使用。命令行的 `preview --json` 和项目预览会在 `project_required` 中列出需要核对的 Claude Code 或 Qoder CLI。
+
 ## 复制到 Codex 时选择服务商
 
 如果你经常用 `codex --profile office` 启动 Codex，复制时也可以选这个配置。单条会话和项目批量复制共用同一个入口。

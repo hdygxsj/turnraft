@@ -95,10 +95,13 @@ fn run(
     let source = adapter(from)?;
     let id = Uuid::new_v4();
     let now = Utc::now();
-    let path = library
-        .session_home(from)?
+    let home = library.session_home(from)?;
+    let folder = source
+        .project_folder(home, &chat.project)
+        .context("Missing demo folder")?;
+    let path = home
         .join(source.root())
-        .join(source.relative_path(&chat.project, id, now));
+        .join(source.relative_path(&folder, id, now));
     fs::create_dir_all(path.parent().context("Invalid demo path")?)?;
     let mut original = Vec::new();
     source.encode(&mut original, Some("openai"), id, &chat, now)?;

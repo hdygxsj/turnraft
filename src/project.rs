@@ -51,6 +51,8 @@ pub struct ProjectItem {
     pub targets: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_project_required: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_required: Vec<&'static str>,
     pub count: usize,
     pub skipped: Skipped,
     pub privacy: crate::Privacy,
@@ -251,6 +253,7 @@ impl Library {
                     version: p.version,
                     targets: p.targets,
                     opencode_project_required: p.opencode_project_required,
+                    project_required: p.project_required,
                     count: p.chat.text_count(),
                     preservation: p.preservation,
                     skipped: p.chat.skipped,
@@ -271,6 +274,7 @@ impl Library {
                 version: String::new(),
                 targets: vec![],
                 opencode_project_required: None,
+                project_required: Vec::new(),
                 count: 0,
                 preservation: Default::default(),
                 skipped: Skipped::default(),

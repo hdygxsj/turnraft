@@ -249,7 +249,9 @@ impl ProjectArgs {
                     item.privacy.records
                 );
             }
-            let status = if improved_only
+            let status = if item.project_required.contains(&to.as_str()) {
+                super::project_hint(to)
+            } else if improved_only
                 && item.targets.contains(&to.as_str())
                 && !item.improvements.contains_key(to.as_str())
             {

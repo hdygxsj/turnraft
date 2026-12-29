@@ -18,6 +18,14 @@ use anyhow::{ensure, Result};
 use clap::{Parser, Subcommand};
 use turnraft::{Detail, Library, Preservation, Skipped, ToolIdChange, ToolIssue};
 
+fn project_hint(agent: &str) -> &'static str {
+    match agent {
+        "qoder-cli" => "No unique Qoder CLI project folder. Run qodercli --list-sessions in this project using the same QODER_CONFIG_DIR, then refresh.",
+        "claude" => "No unique Claude Code project folder. Start a Claude Code conversation in this project using the same profile, then refresh.",
+        _ => "Check the project in the destination client, then refresh.",
+    }
+}
+
 fn copy_destination(
     lib: &mut Library,
     to: &str,
@@ -883,6 +891,9 @@ fn main() -> Result<()> {
                         p.targets.join(", ")
                     }
                 );
+                for agent in &p.project_required {
+                    println!("{}", project_hint(agent));
+                }
                 if p.opencode_project_required.is_some() {
                     println!("OpenCode: open this directory in OpenCode and verify its project mapping first.");
                 }

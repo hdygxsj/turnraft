@@ -3209,3 +3209,112 @@ fn claude_failed_image_only_results_stay_visible_without_duplicating_notes() {
     }
     assert_eq!(fs::read(path).unwrap(), original);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_project_folder_resolves_alias_and_counts_utf16_units() {
+    let s = Store::new();
+    let root = s.root.path().canonicalize().unwrap();
+    fs::create_dir(root.join(".qoder")).unwrap();
+    let physical = root.join("书 🚤.test_abc");
+    let alias = root.join("alias");
+    fs::create_dir(&physical).unwrap();
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
+    let (key, _) = s.add(
+        "codex",
+        vec![
+            json!({"type":"session_meta","payload":{"cwd":alias}}),
+            item("user", "Sample"),
+        ],
+    );
+    for agent in ["claude", "qoder-cli"] {
+        let copy = batch_result(&mut single_cli(&s, &key, agent));
+        assert_eq!(copy["project"], json!(alias));
+        let path = PathBuf::from(copy["path"].as_str().unwrap());
+        assert!(
+            path.parent()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("------test-abc"),
+            "{path:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn long_qoder_folder_requires_unique_evidence_and_fresh_review() {
+    let s = Store::new();
+    let root = s.root.path().canonicalize().unwrap();
+    let home = root.join(".qoder");
+    fs::create_dir(&home).unwrap();
+    let project = root.join("shelf".repeat(24)).join("room".repeat(30));
+    fs::create_dir_all(&project).unwrap();
+    let (key, source) = s.add(
+        "codex",
+        vec![
+            json!({"type":"session_meta","payload":{"cwd":project}}),
+            item("user", "Sample"),
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    let cmd = || single_cli(&s, &key, "qoder-cli");
+    let blocked = || {
+        let result = cmd().arg("--dry-run").output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--list-sessions"));
+        assert!(!home.join("projects").exists());
+    };
+    blocked();
+    let prefix: String = project
+        .to_str()
+        .unwrap()
+        .encode_utf16()
+        .take(200)
+        .map(|u| {
+            char::from_u32(u.into())
+                .filter(char::is_ascii_alphanumeric)
+                .unwrap_or('-')
+        })
+        .collect();
+    let logs = home.join("logs/sessions");
+    let header = |suffix: &str| logs.join(format!("{prefix}-{suffix}/id/segments/first.jsonl"));
+    let first = header("one");
+    let second = header("two");
+    let evidence =
+        json!({"type":"session.config.loaded","data":{"project_root":project}}).to_string();
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::write(
+        &first,
+        evidence.replace("session.config.loaded", "unrelated"),
+    )
+    .unwrap();
+    fs::write(&second, evidence.replace("room", "hall")).unwrap();
+    blocked();
+    let outside = root.join("outside");
+    fs::write(&outside, &evidence).unwrap();
+    std::os::unix::fs::symlink(&outside, first.with_file_name("link.jsonl")).unwrap();
+    blocked();
+    fs::write(&first, &evidence).unwrap();
+    let plan = batch_result(cmd().arg("--dry-run"));
+    let token = plan["review"]["token"].as_str().unwrap();
+    fs::write(&second, &evidence).unwrap();
+    blocked();
+    fs::remove_file(first).unwrap();
+    let stale = cmd().args(["--review", token]).output().unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("preview expired"));
+    assert!(!home.join("projects").exists());
+    let fresh = batch_result(cmd().arg("--dry-run"));
+    let copy = batch_result(cmd().args(["--review", fresh["review"]["token"].as_str().unwrap()]));
+    let expected = home.join(format!("projects/{prefix}-two"));
+    assert_eq!(
+        PathBuf::from(copy["path"].as_str().unwrap()).parent(),
+        Some(expected.as_path())
+    );
+    fs::remove_dir_all(logs).unwrap();
+    assert_eq!(batch_result(cmd().arg("--dry-run"))["would_create"], true);
+    assert_eq!(fs::read(&source).unwrap(), original);
+}

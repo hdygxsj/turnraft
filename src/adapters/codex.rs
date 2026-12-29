@@ -48,6 +48,9 @@ impl Adapter for Codex {
     fn reader(&self) -> Box<dyn Reader> {
         Box::<CodexReader>::default()
     }
+    fn project_folder(&self, _: &Path, _: &Path) -> Option<PathBuf> {
+        Some(PathBuf::new())
+    }
     fn relative_path(&self, _: &Path, id: Uuid, now: DateTime<Utc>) -> PathBuf {
         PathBuf::from(now.format("%Y/%m/%d").to_string()).join(format!(
             "rollout-{}-{id}.jsonl",

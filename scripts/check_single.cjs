@@ -21,11 +21,11 @@ async function check(browser, en) {
     join(home, ".qoder"),
   ])
     fs.mkdirSync(path, { recursive: true });
-  function make(title, tool = false) {
+  function make(title, tool = false, cwd = project) {
     const id = randomUUID();
     const file = join(dir, "rollout-sample-" + id + ".jsonl");
     const records = [
-      { type: "session_meta", payload: { id, cwd: project } },
+      { type: "session_meta", payload: { id, cwd } },
       { type: "event_msg", payload: { type: "user_message", message: title } },
       { type: "event_msg", payload: { type: "agent_message", message: "OK" } },
     ];
@@ -341,6 +341,39 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.waitForSelector("#done[open]");
   assert.equal(written.app, "opencode");
   assert.equal(cli("copy-check", "opencode:" + written.id)[0].status, "match");
+  const deep = join(home, "library".repeat(18), "shelf".repeat(22));
+  fs.mkdirSync(deep, { recursive: true });
+  v2("INSERT INTO project(id,worktree) VALUES('deep','" + deep.replaceAll("'", "''") + "')");
+  const title = en ? "Recount the warehouse stock" : "复核仓库库存";
+  const deepKey = make(title, false, deep);
+  async function selectDeep() {
+    await page.reload();
+    await page.fill("#search", title);
+    await page.locator('.session-row[data-key="' + deepKey + '"]').click();
+    await selected(deepKey);
+    await page.click("#choices button");
+  }
+  await selectDeep();
+  const hint = page.locator("#qoder-cli-project");
+  await hint.locator("summary").click();
+  assert.match(await hint.locator("p").innerText(), /qodercli --list-sessions/);
+  assert.equal(await page.locator('#targets input[value="qoder-cli"]').count(), 0);
+  await screenshot("long-project");
+  await page.keyboard.press("Escape");
+  const folder = deep.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200) + "-sample";
+  const logs = join(home, ".qoder/logs/sessions", folder, randomUUID(), "segments");
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(join(logs, "events.jsonl"), JSON.stringify({
+    type: "session.config.loaded", data: { project_root: deep },
+  }));
+  await selectDeep();
+  await choose("qoder-cli");
+  assert(await hint.isHidden());
+  await page.waitForSelector("#write:enabled");
+  await write.click();
+  await page.waitForSelector("#done[open]");
+  assert.equal(written.app, "qoder-cli");
+  assert.equal(written.path, join(home, ".qoder/projects", folder, written.id + ".jsonl"));
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
