@@ -1,6 +1,10 @@
 use super::work;
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Command};
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use turnraft::{desk, Library};
 
@@ -173,7 +177,28 @@ pub(super) fn osa(script: &str, args: &[&str]) -> Result<(), String> {
         Err(String::from_utf8_lossy(&out.stderr).into_owned())
     }
 }
-fn focus(app: &AppHandle, page: &str) {
+#[derive(Default)]
+pub struct Resident(AtomicBool);
+
+impl Resident {
+    pub fn enabled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[tauri::command]
+pub fn keep_running(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    window
+        .state::<Resident>()
+        .0
+        .store(enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+pub fn focus(app: &AppHandle, page: &str) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
@@ -259,7 +284,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = win.eval("window.trayPage(\"pet\")");
                 }
             } else {
-                focus(app, id)
+                focus(app, if id == "home" { "" } else { id })
             }
         });
     if let Some(icon) = app.default_window_icon() {

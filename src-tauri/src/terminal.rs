@@ -21,8 +21,30 @@ pub fn bundled_cli_demo(window: WebviewWindow, chinese: bool) -> Option<String> 
     }
 }
 
+// Only a verified helper path is exposed. The UI supplies fixed examples,
+// never interpolates the name or content of an incoming notification.
+#[tauri::command]
+pub fn bundled_notify_cli(window: WebviewWindow) -> Option<String> {
+    if window.label() != "main" {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    return quoted_helper(&std::env::current_exe().ok()?);
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 #[cfg(target_os = "macos")]
 fn demo_command(exe: &Path, chinese: bool) -> Option<String> {
+    let language = if chinese { "zh" } else { "en" };
+    Some(format!(
+        "{} demo --language {language}",
+        quoted_helper(exe)?
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn quoted_helper(exe: &Path) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     if !exe.is_absolute() || !exe.ends_with("Contents/MacOS/turnraft-desktop") {
         return None;
@@ -47,11 +69,7 @@ fn demo_command(exe: &Path, chinese: bool) -> Option<String> {
     {
         return None;
     }
-    let language = if chinese { "zh" } else { "en" };
-    Some(format!(
-        "'{}' demo --language {language}",
-        path.replace('\'', "'\\''")
-    ))
+    Some(format!("'{}'", path.replace('\'', "'\\''")))
 }
 
 #[tauri::command]

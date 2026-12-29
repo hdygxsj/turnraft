@@ -255,7 +255,13 @@ Use `turnraft backups list codex` to inspect snapshots and `turnraft backups cle
 
 In **Inbox → Alert settings**, select the apps to watch. Turnraft checks local records every 15 seconds while running. Codex, Claude Code, Qoder CLI, New Qoder, TRAE and OpenCode need recognizable completion events. Cursor alerts only report new timestamped assistant text. Missing timestamps, delayed writes, large log tails or client format changes can cause missed alerts. A fresh install watches no apps. Choose **All alerts** for macOS notifications. Quiet hours suppress desktop and pet alerts while retaining the inbox history. Open a reply in Turnraft from its inbox entry.
 
+In **Inbox → Other apps → Connect apps**, copy a command for an editor hook, script or macOS Shortcut. Try `turnraft notify --app Build --level success --title 'Build complete'` or pipe a single line to `turnraft notify --app Shortcuts`. The command queues up to 100 local messages for up to seven days. The desktop checks every five seconds and on focus. Turnraft does not read Notification Center. Labels come from the sender and cannot prove its identity. Keep secrets out of labels and messages.
+
+New sources start in **Inbox only**. After the first message, choose **Allow alerts** or **Ignore** per source. Alerts show only the source or a count. Messages older than a minute or sent during quiet hours stay silent. Enable **Keep running after closing the window** in alert settings to stay in the menu bar. Quitting stops delivery until the next launch.
+
 In **Pets → Care**, play the daily favorite, then feed, bathe or play a different game. Collect a finished activity to complete the set in any order. Free games and a lesson are enough. Open **Stamps** to see the last seven days and wear a charm. Each pet unlocks charms at 1, 3 and 7 stamped days, with no streak requirement. Finished activities prompt you once, even after a restart. Rewards require collection. Low-needs alerts are optional and limited to once per local day for the selected desktop pet.
+
+Open [Catch stars](docs/star-catch-en.png) in the pet room or garden. Click the lit lane or press 1, 2 or 3. Catch six of nine stars to complete today's favorite game once. Each pet has separate timed and untimed records. Leaving the window pauses the round.
 
 ## Privacy
 

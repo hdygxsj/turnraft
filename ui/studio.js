@@ -603,7 +603,7 @@ async function showStudio(request) {
       play(key, timeout);
       if (!document.hidden) stage.scrollIntoView({ block: "nearest" });
     },stage);
-    stage.append(message);
+    stage.append(message, starButton(item, stage));
     profile.append(stage, attributes);
     const line = group(el("strong", "", txt("动作预览", "Preview")), motion);
     line.classList.add("pet-preview-line");

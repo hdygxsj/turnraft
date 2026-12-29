@@ -5,55 +5,71 @@ let inboxFilter = "all",
   skippedApps = [];
 const watchedApps = () =>
   preferences.replyApps ?? (preferences.watch ? ["codex", "claude", "qoder-cli"] : []);
-const replyCursor = new Map(watchedApps().map((app) => [app, Date.now()]));
+const watchingSince = new Map(watchedApps().map((app) => [app, Date.now()]));
+const replyCursor = new Map(watchingSince);
+const replyTimes = new Map();
+
 const alertGroup = (m) =>
-  m.kind === "warn" ? "warn" : m.petId ? "pet" : m.key ? "reply" : "other";
+  m.localApp ? "local" : m.kind === "warn" ? "warn" : m.petId ? "pet" : m.key ? "reply" : "other";
 function quietNow(hour = new Date().getHours()) {
   if (!preferences.quiet) return false;
   const from = preferences.quietFrom ?? 22,
     to = preferences.quietTo ?? 8;
   return from < to ? hour >= from && hour < to : hour >= from || hour < to;
 }
+function inSection(m, filter = inboxFilter) {
+  return filter === "all" || alertGroup(m) === filter || (filter === "warn" && m.kind === "warn");
+}
 function inboxVisible(m) {
   return (
     toolPage === "inbox" &&
     !document.hidden &&
     document.hasFocus() &&
-    (inboxFilter === "all" || alertGroup(m) === inboxFilter)
+    !document.querySelector("dialog[open]") &&
+    inSection(m)
   );
 }
 function publishNotices(items) {
-  if (!items.length) return;
+  if (!items.length) return true;
   const time = Date.now();
-  const fresh = items.map((m) => ({ ...m, time, unread: !inboxVisible(m) }));
-  alerts = [...fresh, ...alerts].slice(0, 100);
-  persistAlerts();
+  const fresh = items.map((m) => ({ time, ...m, unread: !inboxVisible(m) }));
+  // Evict by arrival order. A late event still needs an inbox slot before ack.
+  const next = [...fresh, ...alerts].slice(0, 100);
+  if (!persistAlerts(next)) return false;
   if (toolPage === "inbox") {
-    if (inboxFilter === "prefs") inboxCounts();
+    if (inboxFilter === "prefs" || !fresh.some((m) => inSection(m))) inboxCounts();
     else drawInbox();
   }
-  if (quietNow()) {
+  // A delayed poll must not wake a user for an event from quiet hours.
+  const audible = quietNow() ? [] : fresh.filter((m) => !quietNow(new Date(m.time).getHours()));
+  const delivery = audible[0]?.localApp ? appDelivery(audible, time) : audible[0];
+  if (!delivery) {
     updateAvatar().catch(() => {});
-    return;
+    return true;
   }
-  const { kind } = items[0];
+  const { kind } = delivery;
   const text =
-    items.length === 1
-      ? items[0].text
-      : items.length +
+    audible.length === 1 || audible[0].localApp
+      ? delivery.text
+      : audible.length +
         (kind === "reply"
           ? txt(" 个会话有新消息", " chats have updates")
           : txt(" 条桌宠提醒", " pet updates"));
-  const route = items.length === 1 && items[0].petId === installedPet() ? "attributes" : "focus";
+  const route =
+    audible.length === 1 && audible[0].petId === installedPet() ? "attributes" : "focus";
   petNotice(text, kind === "warn" ? "error" : kind === "reply" ? "reply" : "success", route);
   if (preferences.notify === "all" || (preferences.notify === "errors" && kind === "warn"))
     native("notify", text).catch((e) => feedback(String(e)));
+  return true;
 }
 async function poll() {
   if (watching) return;
   const agents = watchedApps();
   if (!agents.length) return;
   watching = true;
+  const initial = new Map(replyCursor);
+  const cursors = new Map(),
+    seen = new Map();
   try {
     // Newly enabled apps start now. A locked database keeps its own cursor,
     // without replaying notifications from other clients on the next poll.
@@ -81,20 +97,34 @@ async function poll() {
         const failed = data.unavailable?.includes(app);
         if (failed) skippedApps.push(app);
         const keys = [...received].filter((k) => k.startsWith(app + ":"));
-        replyCursor.set(
-          app,
-          failed && !keys.length ? Math.max(since, data.until - 300000) : data.until,
-        );
+        // An incomplete database write can become visible on the next scan.
+        // Only retry an overlapping window when the backend supplies timestamps.
+        const overlap = data.times ? (failed ? 300000 : 30000) : 0;
+        cursors.set(app, Math.max(watchingSince.get(app), data.until - overlap));
         for (const key of keys) {
+          const time = data.times?.[key];
+          if (Number.isSafeInteger(time)) {
+            if (time <= (replyTimes.get(key) || watchingSince.get(app))) continue;
+            seen.set(key, time);
+          }
           const label =
             app === "cursor"
               ? txt(" 有新消息", " has a new message")
               : txt(" 已完成回复", " reply complete");
-          items.push({ key, kind: "reply", text: names[app] + label });
+          items.push({ key, kind: "reply", text: names[app] + label, time: time || Date.now() });
         }
       }
     }
-    publishNotices(items);
+    // A user can toggle a source while another group is still being scanned.
+    const active = new Set(agents.filter((app) => initial.get(app) === replyCursor.get(app)));
+    if (publishNotices(items.filter((m) => active.has(m.key.split(":")[0])))) {
+      for (const [app, since] of cursors) if (active.has(app)) replyCursor.set(app, since);
+      for (const [key, time] of seen) if (active.has(key.split(":")[0])) replyTimes.set(key, time);
+      for (const [key, time] of replyTimes) {
+        if (time < Date.now() - 330000 || !replyCursor.has(key.split(":")[0]))
+          replyTimes.delete(key);
+      }
+    }
   } catch {
     skippedApps = agents;
   } finally {
@@ -120,8 +150,13 @@ function replySettings() {
   const set = (apps) => {
     const now = Date.now();
     for (const app of Object.keys(names)) {
-      if (!apps.includes(app)) replyCursor.delete(app);
-      else if (!replyCursor.has(app)) replyCursor.set(app, now);
+      if (!apps.includes(app)) {
+        replyCursor.delete(app);
+        watchingSince.delete(app);
+      } else if (!replyCursor.has(app)) {
+        replyCursor.set(app, now);
+        watchingSince.set(app, now);
+      }
     }
     preferences.replyApps = apps;
     delete preferences.watch;
@@ -199,21 +234,14 @@ function quietSettings() {
 function inboxCounts() {
   for (const b of side().querySelectorAll("[data-inbox]")) {
     const filter = b.dataset.inbox;
-    const n = alerts.filter(
-      (m) => m.unread && (filter === "all" || alertGroup(m) === filter),
-    ).length;
+    const n = alerts.filter((m) => m.unread && inSection(m, filter)).length;
     b.lastChild.textContent = n || "";
   }
 }
 function readVisible() {
-  let changed = false;
-  for (const m of alerts)
-    if (m.unread && inboxVisible(m)) {
-      m.unread = false;
-      changed = true;
-    }
-  if (changed) {
-    persistAlerts();
+  if (toolPage !== "inbox" || !alerts.some((m) => m.unread && inboxVisible(m))) return;
+  const read = alerts.map((m) => (m.unread && inboxVisible(m) ? { ...m, unread: false } : m));
+  if (persistAlerts(read)) {
     updateAvatar().catch(() => {});
     inboxCounts();
   }
@@ -224,6 +252,7 @@ function drawInbox() {
   for (const [key, label, symbol] of [
     ["all", txt("全部消息", "All messages"), "inbox"],
     ["reply", txt("应用回复", "App replies"), "agents"],
+    ["local", txt("其他应用", "Other apps"), "desktop"],
     ["pet", txt("桌宠", "Pets"), "pets"],
     ["warn", txt("需要留意", "Needs attention"), "warning"],
     ["prefs", txt("提醒设置", "Alert settings"), "settings"],
@@ -247,11 +276,14 @@ function drawInbox() {
     return;
   }
   const events = el("section", "inbox-events");
-  for (const m of alerts) {
-    if (inboxFilter !== "all" && alertGroup(m) !== inboxFilter) continue;
+  for (const m of [...alerts].sort((a, b) => b.time - a.time)) {
+    if (!inSection(m)) continue;
     const app = m.key?.split(":")[0];
     const tools = [];
-    if (m.key) tools.push(button(txt("查看会话", "Open chat"), () => jumpTo(m.key)));
+    if (m.key)
+      tools.push(
+        button(txt("查看会话", "Open chat"), (e) => openNoticeSession(m.key, e.currentTarget)),
+      );
     if (m.petId)
       tools.push(
         button(txt("去看看", "Visit"), () => {
@@ -263,22 +295,60 @@ function drawInbox() {
     const session = m.key && state.catalog.find((s) => s.key === m.key);
     const line = row(
       m.text,
-      session?.title ? date + " · " + session.title.slice(0, 64) : date,
+      m.localApp
+        ? txt("本机应用 · ", "Local app · ") + m.localApp + " · " + date
+        : session?.title
+          ? date + " · " + session.title.slice(0, 64)
+          : date,
       ...tools,
     );
-    line.prepend(icon(app || (m.petId ? "pets" : m.kind === "warn" ? "warning" : "check")));
+    line.prepend(
+      icon(
+        app ||
+          (m.petId ? "pets" : m.kind === "warn" ? "warning" : m.localApp ? "desktop" : "check"),
+      ),
+    );
     line.dataset.kind = alertGroup(m);
+    if (m.kind === "warn") line.classList.add("attention");
     events.append(line);
   }
   const clear = button(txt("清空当前列表", "Clear list"), () => {
-    alerts = alerts.filter((m) => inboxFilter !== "all" && alertGroup(m) !== inboxFilter);
-    persistAlerts();
+    if (!persistAlerts(alerts.filter((m) => !inSection(m)))) return;
     updateAvatar().catch(() => {});
     drawInbox();
   });
   clear.disabled = !events.children.length;
-  if (clear.disabled) events.append(el("p", "blank", txt("暂无消息", "No notifications")));
-  a.replaceChildren(heading(txt("消息中心", "Inbox"), clear), events);
+  const local = inboxFilter === "local";
+  const connect = button(txt("接入应用", "Connect apps"), connectApps, true);
+  if (clear.disabled)
+    events.append(
+      el(
+        "p",
+        "blank",
+        local
+          ? txt(
+              "接入脚本或快捷指令后，收到的消息会显示在这里。",
+              "Connect a script or shortcut to receive messages here.",
+            )
+          : txt("暂无消息", "No notifications"),
+      ),
+    );
+  const controls = local ? group(clear, connect) : clear;
+  const error = el(
+    "p",
+    "problem",
+    txt(
+      "暂时无法接收本机消息，稍后将自动重试。",
+      "Local messages unavailable. Retrying automatically.",
+    ),
+  );
+  error.id = "app-notice-error";
+  error.hidden = !appUnavailable;
+  a.replaceChildren(
+    heading(local ? txt("其他应用", "Other apps") : txt("消息中心", "Inbox"), controls),
+    ...(local ? [error] : []),
+    events,
+  );
 }
 
 let reminderTimer;
@@ -299,14 +369,13 @@ function checkPetReminders() {
   const book = ledger();
   const result = PetCare.reminders(book, installedPet(), preferences);
   if (result.book !== book) {
-    writeLedger(result.book);
     const needs = {
       food: txt("饿了", "Hungry"),
       clean: txt("想洗澡", "Needs a bath"),
       mood: txt("想玩耍", "Wants to play"),
     };
-    publishNotices(
-      result.events.map(({ id, kind, low, key }) => {
+    const entries = result.events
+      .map(({ id, kind, low, key }) => {
         const pet =
           id === "cat"
             ? txt("纸船猫", "Paper Cat")
@@ -319,11 +388,33 @@ function checkPetReminders() {
             ? low.map((k) => needs[k]).join(" · ")
             : (title ? txt(...title) : txt("活动", "Activity")) +
               txt("完成，去看看吧", " complete");
-        return { petId: id, kind: "pet", text: pet + " · " + text };
-      }),
-    );
+        const eventId = JSON.stringify([
+          id,
+          kind,
+          kind === "low" ? result.book.lowDays[id] : book.routines[id].task.start,
+          key,
+        ]);
+        return {
+          petId: id,
+          eventId,
+          kind: "pet",
+          time: kind === "ready" ? book.routines[id].task.end : Date.now(),
+          text: pet + " · " + text,
+        };
+      })
+      .filter((entry) => !alerts.some((m) => m.eventId === entry.eventId));
+    try {
+      if (!publishNotices(entries)) return retryPetReminders();
+      writeLedger(result.book);
+    } catch {
+      return retryPetReminders();
+    }
   }
   schedulePetReminders();
+}
+function retryPetReminders() {
+  clearTimeout(reminderTimer);
+  reminderTimer = setTimeout(checkPetReminders, 60000);
 }
 function initPetReminders() {
   window.addEventListener("pet-care", schedulePetReminders);
@@ -333,4 +424,54 @@ function initPetReminders() {
   } catch {
     feedback(t("localError"));
   }
+}
+
+// A stale inbox entry must not trigger projectList's default first-session fallback.
+async function openNoticeSession(key, button) {
+  const request = toolRequest;
+  const current = () =>
+    request === toolRequest &&
+    button.isConnected &&
+    !state.busy &&
+    !document.querySelector("dialog[open]");
+  let catalog, plan;
+  try {
+    catalog = await invoke("sessions");
+    if (!current()) return;
+    if (catalog.sessions.some((row) => row.key === key)) plan = await invoke("preview", { key });
+  } catch {
+    plan = null;
+  }
+  if (!current()) return;
+  const matches = (row) =>
+    row.key === key && row.project === plan?.chat.project && row.app === key.split(":")[0];
+  if (plan?.key !== key || !catalog.sessions.some(matches)) {
+    const desc = button.closest(".desk-row").querySelector(".desk-desc");
+    if (!desc.querySelector("[role=alert]")) {
+      const stale = el(
+        "span",
+        "problem",
+        txt("原会话已移动或无法读取。", "The original chat has moved or cannot be read."),
+      );
+      stale.setAttribute("role", "alert");
+      desc.append(stale);
+    }
+    return;
+  }
+  setTool(null);
+  ++state.scan;
+  ++state.epoch;
+  $("reload").disabled = false;
+  setCatalog(catalog);
+  state.archived = !!metadata.get(key)?.archived;
+  state.filter = "all";
+  state.folder = null;
+  batchMode = false;
+  $("search").value = "";
+  refreshLibrary();
+  state.key = key;
+  state.plan = plan;
+  renderReader(state.rows.find(matches), plan);
+  renderList(key);
+  $("list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
 }

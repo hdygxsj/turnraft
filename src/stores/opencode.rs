@@ -12,44 +12,60 @@ impl Store for OpenCode {
     fn writer(&self) -> Option<&dyn Writer> {
         Some(self)
     }
-    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+    fn replies(
+        &self,
+        path: &Path,
+        window: crate::desk::Window,
+        issues: &mut ScanIssues,
+    ) -> Result<ReplyTimes> {
         let db = open(path, false)?;
-        let mut ids = vec![];
+        let mut times = ReplyTimes::new();
         let modern = v2::present(&db)?;
-        let mut query = |sql: &str| -> Result<()> {
+        let mut query = |sql: &str, old: bool, issues: &mut ScanIssues| -> Result<()> {
             let mut stmt = db.prepare(sql)?;
             let mut rows = stmt.query([window.since])?;
             while let Some(row) = rows.next()? {
-                let Ok(data) =
-                    serde_json::from_str::<Value>(row.get_ref(1)?.as_str().unwrap_or(""))
-                else {
+                let Ok((id, data)) = reply_data(row) else {
+                    issues.record("opencode", "transcript");
+                    continue;
+                };
+                if old && data["role"] != "assistant" {
+                    continue;
+                }
+                let Some(time) = window.event_time(data["time"]["completed"].as_i64()) else {
                     continue;
                 };
                 if data["finish"] == "stop"
                     && data["error"].is_null()
                     && data["providerID"] != "turnraft"
                     && data["model"]["providerID"] != "turnraft"
-                    && window.contains(data["time"]["completed"].as_i64())
                 {
-                    ids.push(row.get::<_, String>(0)?);
+                    times
+                        .entry(id)
+                        .and_modify(|t| *t = (*t).max(time))
+                        .or_insert(time);
                 }
             }
             Ok(())
         };
         if modern {
-            query("SELECT m.session_id,m.data FROM session_message m JOIN session_v2 s ON m.session_id=s.id
-                WHERE m.time_updated>?1 AND m.type='assistant' AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL")?;
+            let sql="SELECT m.session_id,m.data FROM session_message m JOIN session_v2 s ON m.session_id=s.id
+                WHERE m.time_updated>?1 AND m.type='assistant' AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL";
+            if query(sql, false, issues).is_err() {
+                issues.record("opencode", "store");
+            }
         }
         if !modern || legacy(&db)? {
             let mut sql=String::from("SELECT m.session_id,m.data FROM message m JOIN session s ON m.session_id=s.id
-                WHERE m.time_updated>?1 AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL
-                AND CASE WHEN json_valid(m.data) THEN json_extract(m.data,'$.role')='assistant' END");
+                WHERE m.time_updated>?1 AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL");
             if modern {
                 sql.push_str(" AND NOT EXISTS(SELECT 1 FROM session_v2 n WHERE n.id=s.id)");
             }
-            query(&sql)?;
+            if query(&sql, true, issues).is_err() {
+                issues.record("opencode", "store");
+            }
         }
-        Ok(ids)
+        Ok(times)
     }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let db = open(path, false)?;

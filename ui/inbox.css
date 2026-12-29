@@ -55,3 +55,70 @@
 .inbox-events [data-kind="warn"] > svg {
   color: var(--claude);
 }
+.inbox-events .attention > svg {
+  color: var(--claude);
+}
+.inbox-events .desk-desc .problem {
+  color: var(--claude);
+}
+.inbox-events [data-kind="local"] strong {
+  user-select: text;
+}
+.connect-apps .desk-body p {
+  margin: 0;
+  line-height: 1.55;
+}
+.connect-apps .notice-examples {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.connect-apps .segments {
+  justify-self: start;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.notice-sample {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px;
+  background: var(--code);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+.notice-sample code {
+  flex: 1;
+  min-width: 0;
+  user-select: text;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font:
+    12px/1.65 ui-monospace,
+    monospace;
+}
+.notice-sample button {
+  flex: none;
+  font-size: 13px;
+  min-height: 32px;
+  padding: 0 10px;
+}
+.source-settings h3 {
+  margin: 10px 0 5px;
+  font-size: 15px;
+}
+.source-settings .desk-row {
+  padding: 10px 0;
+}
+.source-settings .desk-picker {
+  flex: none;
+  width: auto;
+  min-width: 145px;
+}
+.connect-apps .source-settings .desk-desc {
+  font-size: 13px;
+}
+.connect-apps .source-settings .desk-row:last-child {
+  border-bottom: 0;
+}

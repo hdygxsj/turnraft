@@ -1,0 +1,307 @@
+.star-launch {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #fff9e8;
+  color: #573517;
+  box-shadow: 0 2px 6px #6b341824;
+  border: 1px solid #ffe1a7;
+  border-radius: 10px;
+  font-weight: 650;
+  padding: 5px 9px 5px 6px;
+  font-size: 12px;
+}
+.pet-stage:not([data-place="home"]) .star-launch {
+  display: none;
+}
+.star-launch:hover {
+  background: #ffecb7;
+}
+.star-launch i,
+.star-drop,
+.star-trail i.caught {
+  display: block;
+  width: 19px;
+  height: 19px;
+  background: url(habitat/charms.svg) left center/300% auto no-repeat;
+}
+.star-catch {
+  width: min(570px, 92vw);
+  padding: 12px;
+  overflow: auto;
+  max-height: 96vh;
+}
+.star-catch header,
+.star-footer,
+.star-trail,
+.star-trail > div,
+.star-exit {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.star-catch header {
+  padding: 0 3px 10px 6px;
+}
+.star-catch header strong {
+  font-size: 17px;
+}
+.star-name,
+.star-best {
+  font-size: 13px;
+  color: var(--muted);
+}
+.star-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.star-exit {
+  padding: 6px;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.star-exit:hover {
+  background: var(--wash);
+}
+.star-field {
+  height: clamp(260px, 56vh, 345px);
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 14px;
+  background: #203046;
+}
+.star-field::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url(habitat/places.jpg) center top / 100% 201%;
+  filter: saturate(0.7);
+  opacity: 0.54;
+}
+.star-field[data-place="garden"]::before {
+  background-position: center bottom;
+}
+.star-field::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(#192e50be, #18407326 53%, #264b5d00);
+}
+.star-trail {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #fff7cd;
+  gap: 17px;
+  background: #142e41d9;
+  border: 1px solid #fff3;
+  padding: 8px 16px;
+  border-radius: 25px;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.star-trail i {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+}
+.star-trail i:not(.caught):before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid #b8e4ea77;
+  background: #fff2;
+}
+.star-trail i.missed:before {
+  content: "×";
+  color: #ffb899;
+  border: none;
+  background: none;
+  line-height: 9px;
+  font-weight: bold;
+}
+.star-lane {
+  flex: 1;
+  position: relative;
+  margin: 59px 0 0;
+  cursor: default;
+  color: white;
+}
+.star-lane + .star-lane {
+  border-left: 1px dashed #fff4;
+}
+.star-catch[data-step="fall"] .star-lane {
+  cursor: pointer;
+}
+.star-catch .star-lane:focus-visible {
+  outline: none;
+}
+.star-lane:focus-visible kbd {
+  outline: 2px solid white;
+  outline-offset: 3px;
+}
+.star-lane[data-lit] kbd {
+  color: #4c310d;
+  background: #ffe290;
+}
+.star-lane kbd {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  font: 600 14px system-ui;
+  background: #102e3cc9;
+  box-shadow: 0 3px 0 #142933b8;
+  border-radius: 9px;
+  width: 35px;
+  height: 28px;
+  border: 1px solid #fff8;
+}
+.star-drop {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  transform: translateX(-50%);
+  width: 58px;
+  height: 58px;
+  opacity: 0;
+  filter: drop-shadow(0 0 10px #ffd768ad);
+}
+.star-catch[data-step="ready"] .star-drop,
+.star-lane[data-lit] .star-drop {
+  opacity: 1;
+}
+.star-lane[data-lit] {
+  background: linear-gradient(transparent, #ffeb8259);
+}
+.star-lane[data-lit] .star-drop::before,
+.star-lane[data-lit] .star-drop::after {
+  content: "✦";
+  position: absolute;
+  color: #ffe69c;
+  left: -18px;
+  top: 4px;
+  font-size: 22px;
+}
+.star-lane[data-lit] .star-drop::after {
+  left: auto;
+  right: -12px;
+  top: 34px;
+  font-size: 16px;
+}
+.star-actor {
+  position: absolute;
+  bottom: 48px;
+  width: 124px;
+  height: 108px;
+  pointer-events: none;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 7px 4px #0f193768);
+}
+.star-actor .pixel {
+  image-rendering: pixelated;
+}
+.star-actor .pet-sprite {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+.star-footer {
+  padding: 12px 4px 2px;
+  min-height: 53px;
+}
+.star-status {
+  flex: 1;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.star-footer .primary,
+.star-footer .secondary {
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .star-catch[data-pace="timed"] .star-lane[data-lit] .star-drop {
+    animation: star-descend var(--fall-time) cubic-bezier(0.3, 0, 0.7, 0.6) both;
+  }
+  .star-actor {
+    transition: left 0.24s ease-out;
+  }
+  .star-catch[data-step="settle"] .star-actor[data-result="hit"]::before {
+    content: "✦";
+    pointer-events: none;
+    position: absolute;
+    left: 50%;
+    top: 5px;
+    font-size: 24px;
+    color: #fffac6;
+    text-shadow:
+      -34px 14px 0 #fbda53,
+      31px 8px 0 #fbda53;
+    animation: star-burst 0.4s ease-out both;
+  }
+  .star-actor[data-result="hit"] .pet-sprite {
+    animation: star-leap 0.39s ease-out;
+  }
+  .star-actor[data-result="miss"] .pet-sprite {
+    animation: star-fumble 0.33s ease-out;
+  }
+}
+@keyframes star-descend {
+  from {
+    top: 0;
+    transform: translateX(-50%) rotate(-12deg);
+  }
+  to {
+    top: calc(100% - 110px);
+    transform: translateX(-50%) rotate(12deg);
+  }
+}
+@keyframes star-burst {
+  from {
+    transform: translate(-50%, -10px) scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -54px) scale(1.2);
+  }
+}
+@keyframes star-leap {
+  50% {
+    transform: translateY(-27px) rotate(6deg);
+  }
+}
+@keyframes star-fumble {
+  30% {
+    transform: rotate(-7deg);
+  }
+  70% {
+    transform: rotate(7deg);
+  }
+}
+@media (forced-colors: active) {
+  .star-lane[data-lit] {
+    outline: 3px solid Highlight;
+  }
+  .star-trail i.caught::before,
+  .star-drop::before {
+    content: "★";
+  }
+}

@@ -65,6 +65,7 @@ async function check(browser, home, en) {
     }
     if (cmd !== "desk_request") return {};
     const req = args.req;
+    if (req.op === "app_notices" && req.action === "list") return { items: [] };
     if (req.app === "opencode") {
       if (req.op === "mcp_files") {
         const files = [{ file: "opencode.jsonc", count: layout ? 2 : 0, exists: true, layout }];

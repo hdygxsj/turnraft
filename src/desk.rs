@@ -84,6 +84,8 @@ impl Library {
     }
 }
 
+mod notices;
+pub use notices::{post_notice, NoticeLevel, NoticeReceipt};
 mod replies;
 pub(crate) use replies::Window;
 
@@ -106,6 +108,7 @@ pub fn run(req: Value) -> Result<Value> {
             )
         }
         "activity" => Library::local()?.activity(),
+        "app_notices" => notices::run(&req),
         "storage" => Library::local()?.explore(None),
         "completed" => Library::local()?.reply_events(
             req["since"].as_u64().context("Missing time")?,

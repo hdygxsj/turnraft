@@ -10,35 +10,45 @@ impl Store for NewQoder {
     fn writer(&self) -> Option<&dyn Writer> {
         Some(self)
     }
-    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+    fn replies(
+        &self,
+        path: &Path,
+        window: crate::desk::Window,
+        issues: &mut ScanIssues,
+    ) -> Result<ReplyTimes> {
         let db = open(path, false)?;
         let mut stmt=db.prepare(&format!("SELECT m.session_id,m.payload_json FROM chat_session_messages m
             JOIN ({SESSIONS}) s ON s.session_id=m.session_id
             WHERE m.updated_at>?1 AND m.role='assistant' AND m.has_visible_content=1
             AND coalesce(m.source,'')!='cli-import' AND coalesce(m.status,'') NOT IN ('pending','streaming','failed','error','cancelled','canceled')"))?;
         let mut rows = stmt.query([window.since])?;
-        let mut ids = vec![];
+        let mut times = ReplyTimes::new();
         while let Some(row) = rows.next()? {
-            let Ok(data) = serde_json::from_str::<Value>(row.get_ref(1)?.as_str().unwrap_or(""))
-            else {
+            let Ok((id, data)) = reply_data(row) else {
+                issues.record("new-qoder", "transcript");
                 continue;
             };
             let stamp = data["completedAt"]
                 .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-            if window.contains(stamp.map(|t| t.timestamp_millis()))
-                && data["parts"].as_array().is_some_and(|parts| {
-                    parts.iter().any(|p| {
-                        p["type"] == "text"
-                            && p["parentToolUseId"].is_null()
-                            && p["text"].as_str().is_some_and(|s| !s.trim().is_empty())
-                    })
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.timestamp_millis());
+            let Some(time) = window.event_time(stamp) else {
+                continue;
+            };
+            if data["parts"].as_array().is_some_and(|parts| {
+                parts.iter().any(|p| {
+                    p["type"] == "text"
+                        && p["parentToolUseId"].is_null()
+                        && p["text"].as_str().is_some_and(|s| !s.trim().is_empty())
                 })
-            {
-                ids.push(row.get::<_, String>(0)?);
+            }) {
+                times
+                    .entry(id)
+                    .and_modify(|t| *t = (*t).max(time))
+                    .or_insert(time);
             }
         }
-        Ok(ids)
+        Ok(times)
     }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         list_sql(self.name(), path, SESSIONS, issues)

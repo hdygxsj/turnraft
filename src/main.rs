@@ -6,6 +6,8 @@ mod backups_cli;
 mod copy_cli;
 #[path = "cli/demo.rs"]
 mod demo_cli;
+#[path = "cli/notify.rs"]
+mod notify_cli;
 #[path = "cli/plugins.rs"]
 mod plugin_cli;
 #[path = "cli/project.rs"]
@@ -289,6 +291,8 @@ enum Command {
     /// Coordinate local agent CLIs in a shared workspace
     #[command(subcommand)]
     Teams(team_cli::TeamCommand),
+    /// Queue a local app update for the Turnraft desktop inbox
+    Notify(notify_cli::NotifyArgs),
     /// Check and import local desktop pets or export the maker skill
     #[command(subcommand)]
     Pets(Pets),
@@ -598,6 +602,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Demo(options) => options.run(args.json)?,
+        Command::Notify(options) => options.run(args.json)?,
         Command::Doctor => {
             let report = lib.diagnostics();
             if args.json {

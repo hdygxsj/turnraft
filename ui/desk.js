@@ -87,13 +87,16 @@ function renderDeskNav() {
 function logNotice(text, kind = "ok", key = null) {
   publishNotices([{text,kind,key}]);
 }
-function persistAlerts() {
+function persistAlerts(next = alerts) {
   try {
-    localStorage.setItem("desk-alerts", JSON.stringify(alerts));
+    localStorage.setItem("desk-alerts", JSON.stringify(next));
   } catch {
-    feedback(t("localError"));
+    feedback(txt("消息未能保存，请检查本机存储空间。", "Could not save messages. Check local storage."));
+    return false;
   }
+  alerts = next;
   renderDeskNav();
+  return true;
 }
 let batchAlerts = null;
 async function oneReport(label, run) {
@@ -212,9 +215,12 @@ function initDesk() {
     refreshPage();
   };
   if (preferences.pet) setPet(true);
+  initAppNotices();
   setInterval(poll, 15000);
+  window.addEventListener("focus", poll);
   window.addEventListener("focus", readVisible);
   document.addEventListener("visibilitychange", readVisible);
+  document.addEventListener("close", readVisible, true);
   initPetReminders();
   const update = () => {
     if (preferences.budget > 0 || preferences.pet || toolPage === "pets")
@@ -534,6 +540,7 @@ function alertSettings() {
       ),
     ),
     quietSettings(),
+    backgroundSetting(),
     replySettings(),
     row(txt("养成提醒", "Pet reminders"), "",
       tick(txt("活动完成", "Activity ready"), preferences.routineAlerts !== false, v => {

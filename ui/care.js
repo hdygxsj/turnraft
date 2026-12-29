@@ -490,6 +490,36 @@ const PetCare = (() => {
       throw Error("Locked charm");
     return { ...book, wishes: { ...book.wishes, [id]: { ...entry, charm } } };
   }
+  // A completed round can fill today's favorite play slot once. Both
+  // modes share the same daily wish, bond and experience limits.
+  const starCount = 9,
+    starGoal = 6;
+  function catchStars(book, id, mode, results, now = Date.now()) {
+    if (
+      !["timed", "relaxed"].includes(mode) ||
+      !Array.isArray(results) ||
+      results.length !== starCount ||
+      Array.from(results).some((hit) => typeof hit !== "boolean")
+    )
+      throw Error("Invalid star round");
+    if (routineStatus(book, id, now).task) return { error: "busy" };
+    const score = results.filter(Boolean).length;
+    const records = book.starRecords?.[id] || {};
+    const improved = score > (records[mode] ?? 0);
+    const wish = wishes(book, id, now);
+    const game = score >= starGoal && !wish.played ? wish.favorite : null;
+    const reward = game ? use(book, id, "play", now, game) : { book };
+    if (improved) {
+      reward.book = {
+        ...reward.book,
+        starRecords: {
+          ...book.starRecords,
+          [id]: { ...records, [mode]: score },
+        },
+      };
+    }
+    return { ...reward, game, score, improved };
+  }
   function reminders(book, active, options, now = Date.now()) {
     const events = [];
     let next = book;
@@ -515,6 +545,9 @@ const PetCare = (() => {
     return { book: next, events };
   }
   return {
+    starCount,
+    starGoal,
+    catchStars,
     wishes,
     charms,
     decorate,

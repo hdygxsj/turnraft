@@ -314,6 +314,7 @@ mod terminal;
 fn main() {
     tauri::Builder::default()
         .manage(batch::Queue::default())
+        .manage(desktop::Resident::default())
         .setup(desktop::setup)
         .on_window_event(|window, event| {
             use tauri::Manager;
@@ -327,6 +328,9 @@ fn main() {
             {
                 if batch::show_active(window.app_handle()) {
                     api.prevent_close();
+                } else if window.state::<desktop::Resident>().enabled() {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -342,6 +346,8 @@ fn main() {
             desktop::inspect_export,
             desktop::export_session,
             terminal::bundled_cli_demo,
+            terminal::bundled_notify_cli,
+            desktop::keep_running,
             terminal::review_resume,
             terminal::resume_session,
             desktop::resume_claude_member,
@@ -379,6 +385,8 @@ fn main() {
             tauri::RunEvent::ExitRequested { api, .. } if batch::show_active(app) => {
                 api.prevent_exit()
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => desktop::focus(app, ""),
             tauri::RunEvent::Exit => turnraft::teams::shutdown(),
             _ => {}
         });

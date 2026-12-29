@@ -62,11 +62,20 @@ fn projects(base: &Path) -> HashMap<String, HashSet<PathBuf>> {
     result
 }
 fn files(base: &Path, issues: &mut ScanIssues) -> Vec<File> {
+    discover(base, issues, true)
+}
+// Notifications only need the transcript key. Avoid reopening all workspace
+// metadata during frequent background scans or retries.
+fn discover(base: &Path, issues: &mut ScanIssues, resolve_projects: bool) -> Vec<File> {
     let root = base.join(PROJECTS);
     if root.is_symlink() || !root.is_dir() {
         return vec![];
     }
-    let map = projects(base);
+    let map = if resolve_projects {
+        projects(base)
+    } else {
+        HashMap::new()
+    };
     let mut files = vec![];
     for entry in WalkDir::new(&root).min_depth(4).max_depth(4) {
         let Ok(e) = entry else {
@@ -223,20 +232,24 @@ impl Store for Cursor {
     fn name(&self) -> &'static str {
         "cursor"
     }
-    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
-        let mut issues = ScanIssues::default();
-        let entries = files(path, &mut issues)
+    fn replies(
+        &self,
+        path: &Path,
+        window: crate::desk::Window,
+        issues: &mut ScanIssues,
+    ) -> Result<ReplyTimes> {
+        let entries = discover(path, issues, false)
             .into_iter()
             .map(|f| {
-                let entry = match window.tail(&f.path, "cursor") {
-                    Ok(true) => Entry::Ready(()),
-                    Ok(false) => Entry::Empty,
+                let entry = match window.tail(&f.path, "cursor", issues) {
+                    Ok(Some(time)) => Entry::Ready(time),
+                    Ok(None) => Entry::Empty,
                     Err(_) => Entry::Invalid("transcript"),
                 };
                 (f.id, entry)
             })
             .collect::<Vec<_>>();
-        Ok(unique("cursor", entries, &mut issues).into_keys().collect())
+        Ok(unique("cursor", entries, issues))
     }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let rows = files(path, issues).into_iter().map(|file| {

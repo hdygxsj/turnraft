@@ -25,6 +25,18 @@ pub(crate) static STORES: &[&dyn Store] = &[
 // Each ID is requested at most once per catalog scan or validated selection.
 pub(crate) type BatchReader = Box<dyn FnMut(&str) -> Result<Chat>>;
 
+// Keep only the latest terminal event per session. Overlapping polls can
+// deduplicate on session and time without retaining any conversation text.
+pub(crate) type ReplyTimes = BTreeMap<String, u64>;
+
+fn reply_data(row: &rusqlite::Row<'_>) -> Result<(String, Value)> {
+    let id: String = row.get(0)?;
+    ensure!(!id.trim().is_empty(), "Missing session ID");
+    let data = serde_json::from_str::<Value>(row.get_ref(1)?.as_str()?)?;
+    ensure!(data.is_object(), "Invalid message");
+    Ok((id, data))
+}
+
 pub(crate) trait Store: Sync {
     fn name(&self) -> &'static str;
     // Return the session directory for file-backed stores. Other stores use
@@ -34,7 +46,12 @@ pub(crate) trait Store: Sync {
     }
     // An individual malformed record must not discard other sessions.
     // Return an error only when the store itself could not be scanned.
-    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>>;
+    fn replies(
+        &self,
+        path: &Path,
+        window: crate::desk::Window,
+        issues: &mut ScanIssues,
+    ) -> Result<ReplyTimes>;
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>>;
     fn read(&self, path: &Path, id: &str) -> Result<Chat>;
     fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
@@ -290,16 +307,23 @@ fn folder_from_url(raw: &str) -> Option<std::path::PathBuf> {
 }
 
 // SQLite can commit to the WAL without changing the database mtime.
-pub(crate) fn changed(path: &Path, since: u64) -> bool {
+pub(crate) fn changed(path: &Path, since: u64, app: &'static str, issues: &mut ScanIssues) -> bool {
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
-    [path, Path::new(&wal)].iter().any(|p| {
-        p.symlink_metadata().is_ok_and(|m| {
-            m.is_file()
-                && m.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .is_none_or(|t| t.as_millis() >= since as u128)
+    [path, Path::new(&wal)]
+        .iter()
+        .any(|p| match p.symlink_metadata() {
+            Ok(m) if m.is_file() => m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_none_or(|t| t.as_millis() >= since as u128),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => {
+                // A permanently inaccessible cache must not force the caller to
+                // decode every unrelated workspace on every poll.
+                issues.record(app, "inaccessible");
+                false
+            }
         })
-    })
 }

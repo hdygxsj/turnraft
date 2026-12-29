@@ -51,7 +51,7 @@ fn workspace<T>(
     project: &Path,
     wanted: Option<&str>,
     issues: &mut ScanIssues,
-    convert: &impl Fn(&str, &Value, Chat) -> T,
+    convert: &impl Fn(&str, &Value, &Path) -> Entry<T>,
 ) -> Result<Vec<(String, Entry<T>)>> {
     let db = open(db_path, false)?;
     let mut stmt = db.prepare(
@@ -83,12 +83,7 @@ fn workspace<T>(
             // Keep the ID even when there is no completed message. An
             // interrupted or malformed namesake must not select a different chat.
             let item = if sess["messages"].is_array() {
-                let chat = messages(sess, project);
-                if chat.messages.is_empty() {
-                    Entry::Empty
-                } else {
-                    Entry::Ready(convert(id, sess, chat))
-                }
+                convert(id, sess, project)
             } else {
                 Entry::Invalid("session_meta")
             };
@@ -103,6 +98,22 @@ fn scan<T>(
     wanted: Option<&str>,
     issues: &mut ScanIssues,
     convert: impl Fn(&str, &Value, Chat) -> T,
+) -> BTreeMap<String, T> {
+    scan_entries(root, wanted, issues, |id, sess, project| {
+        let chat = messages(sess, project);
+        if chat.messages.is_empty() {
+            Entry::Empty
+        } else {
+            Entry::Ready(convert(id, sess, chat))
+        }
+    })
+}
+
+fn scan_entries<T>(
+    root: &Path,
+    wanted: Option<&str>,
+    issues: &mut ScanIssues,
+    convert: impl Fn(&str, &Value, &Path) -> Entry<T>,
 ) -> BTreeMap<String, T> {
     if root.is_symlink() || !root.is_dir() {
         return BTreeMap::new();
@@ -148,26 +159,49 @@ impl Store for Trae {
     fn name(&self) -> &'static str {
         "trae"
     }
-    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+    fn replies(
+        &self,
+        path: &Path,
+        window: crate::desk::Window,
+        issues: &mut ScanIssues,
+    ) -> Result<ReplyTimes> {
         // The cache has no per-message index. Do not decode idle workspaces
         // on every poll. Recheck all IDs on changes to reject ambiguous keys.
-        if !std::fs::read_dir(path)?.flatten().any(|e| {
-            e.file_type().is_ok_and(|t| t.is_dir())
-                && changed(&e.path().join("state.vscdb"), window.since)
-        }) {
-            return Ok(vec![]);
+        let mut dirty = false;
+        for entry in std::fs::read_dir(path)? {
+            match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                Ok((kind, folder))
+                    if kind.is_dir()
+                        && changed(&folder.join("state.vscdb"), window.since, "trae", issues) =>
+                {
+                    dirty = true;
+                    break;
+                }
+                Err(_) => issues.record("trae", "inaccessible"),
+                _ => {}
+            }
         }
-        let rows = scan(path, None, &mut ScanIssues::default(), |_, sess, _| {
-            sess["messages"].as_array().into_iter().flatten().any(|m| {
-                m["role"] == "assistant"
-                    && matches!(m["status"].as_str(), Some("success" | "completed"))
-                    && window.contains(m["timestamp"].as_i64())
-            })
-        });
-        Ok(rows
-            .into_iter()
-            .filter_map(|(id, done)| done.then_some(id))
-            .collect())
+        if !dirty {
+            return Ok(ReplyTimes::new());
+        }
+        // Check timestamps before projecting the message content. Repeated
+        // overlap queries should not decode every stored image and tool log.
+        Ok(scan_entries(path, None, issues, |_, sess, project| {
+            let time = sess["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| {
+                    m["role"] == "assistant"
+                        && matches!(m["status"].as_str(), Some("success" | "completed"))
+                })
+                .filter_map(|m| window.event_time(m["timestamp"].as_i64()))
+                .max();
+            match time {
+                Some(t) if !messages(sess, project).messages.is_empty() => Entry::Ready(t),
+                _ => Entry::Empty,
+            }
+        }))
     }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let rows = scan(path, None, issues, |id, sess, chat| Summary {
