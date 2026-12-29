@@ -538,8 +538,12 @@ async function main() {
       );
       assert.equal(await visibleRows.count(), 80);
       assert.equal(await visibleRows.nth(77).textContent(), "From the client");
+      const preview = page.locator(".team-call-preview");
+      assert.equal(await preview.innerText(), "Report retained");
+      assert(await preview.isVisible());
       await page.locator(".team-call summary").click();
-      await page.getByText("Report retained").waitFor();
+      await page.locator(".team-call[open] .team-report").filter({hasText: "Report retained"}).waitFor();
+      assert(!(await preview.isVisible()));
       await page.locator(".team-input").fill("Unsent draft");
       const previous = page.locator(".team-chat .previous");
       await previous.scrollIntoViewIfNeeded();
