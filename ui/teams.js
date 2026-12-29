@@ -1490,6 +1490,9 @@ function teamFailure(job) {
     ? txt("这次指派没有对应的有效求助，已停止。请核对最近一份成员报告，选择其他成员协助。", "This assignment did not match a valid help request. Check the latest report and choose a different helper.")
     : job.error.startsWith("Invalid report sharing:")
     ? txt("主 Agent 请求的报告不可用，已停止指派。请检查本轮报告。", "The lead requested an unavailable report. Review this turn before continuing.")
+    : job.error.startsWith("Routing mismatch: original subagent")
+    ? txt("原来的子 Agent 或其权限已变更。已停止指派，请重新选择成员。",
+        "The original subagent or its permissions changed. Assignment stopped. Choose a member again.")
     : job.error.startsWith("Routing mismatch")
     ? txt("主 Agent 的分工与点名顺序不符，已拦截这次指派。请核对已收到的报告后再继续。",
         "The lead proposed a different assignment. Turnraft blocked it. Check any existing reports before continuing.")
@@ -1602,7 +1605,7 @@ function renderConversation(job, team, clients) {
       if (external) line.title = txt("来自 Codex", "From Codex");
       if (!external && e.route?.length) {
         const turn = el("div", "team-route-turn");
-        turn.append(line, TeamRoute.progress(events, i));
+        turn.append(line, TeamRoute.progress(events, i, job.chat));
         batch.append(turn);
       } else batch.append(line);
     }

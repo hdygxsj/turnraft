@@ -11,22 +11,10 @@ mod sharing;
 pub(super) use edits::read_task_edit;
 use guests::{Invitation, INVITE};
 pub(super) use returns::return_report;
+pub(super) use route::check_route_syntax;
 
 const PROTOCOL: &str = "turnraft/v1";
 const MAX_CALLS: usize = 4;
-
-// Drafts can outlive a roster or be saved while a client is offline.
-pub(super) fn check_route_syntax(route: &[String]) -> Result<()> {
-    ensure!(
-        route.len() <= MAX_CALLS,
-        "Invalid route: at most four targets"
-    );
-    ensure!(
-        route.iter().all(|id| route::target_client(id).is_some()),
-        "Invalid route: invalid target"
-    );
-    Ok(())
-}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct ClaudeLink {
@@ -328,13 +316,16 @@ impl Job {
                     .summary_options(false)
                     .is_some_and(|(_, missing)| missing == Some(*call))
         };
+        // Don't replace partial-summary recovery with an unapprovable
+        // review if a guest needed by a later step has since left.
         (failed
             && reason == "failed"
             && self.recorded_member(to)
             && !task.trim().is_empty()
             && task.len() <= 8192
-            && chat.remaining() > 0)
-            .then_some((*call, task))
+            && chat.remaining() > 0
+            && chat.requested_route(&chat.events).is_ok())
+        .then_some((*call, task))
     }
 
     pub(super) fn reassign(&mut self, to: String) -> Result<()> {
@@ -518,7 +509,7 @@ Return a concise plain text report with the actual result or blockers. Use the t
             let mut input = chat.lead_roster(team);
             let help_hint = chat.offer_help(&mut input);
             let result_hint = self.offer_result(&mut input);
-            let targets = route::remaining(&chat.events);
+            let targets = chat.requested_route(&chat.events)?;
             let ordered = targets.is_some();
             if let Some(targets) = targets {
                 input["requested_route"] = json!(targets);

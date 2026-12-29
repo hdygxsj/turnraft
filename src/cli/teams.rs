@@ -23,7 +23,7 @@ pub enum TeamCommand {
         /// Save to a member assignment instead of the lead
         #[arg(long, requires = "run")]
         call: Option<usize>,
-        /// Save the ordered targets too, e.g. --route codex:2,+claude
+        /// Save the order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "call")]
         route: Vec<String>,
         /// Required to replace an existing draft
@@ -56,7 +56,7 @@ pub enum TeamCommand {
     Chat {
         team: String,
         message: String,
-        /// Require ordered assignments to members or new helpers, e.g. --route codex:2,+claude
+        /// Require an order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
         /// Allow fixed-member delegations without review for this message
@@ -70,7 +70,7 @@ pub enum TeamCommand {
         /// Adopt an edited roster for this new instruction, keeping lead and workspace
         #[arg(long)]
         use_current_team: bool,
-        /// Require ordered assignments to members or new helpers, e.g. --route codex:2,+claude
+        /// Require an order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
         #[arg(long)]

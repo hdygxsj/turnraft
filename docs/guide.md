@@ -75,13 +75,29 @@ turnraft teams approve RUN_ID --version SECOND_VERSION --invite
 
 已有成员用完整 ID，临时邀请用 `+` 加客户端名。支持 `+codex`、`+claude`、`+qoder-cli`、`+opencode`。用英文逗号分隔，逗号后不加空格。
 
-要再次指派刚加入的成员，请在它加入后从 `chat.guests` 取实际 ID。不能在同一条消息里预填尚未分配的编号。假如它的 ID 是 `claude:sub1`，可在原对话中这样点名。
+在后续消息里，已加入的子 Agent 可以从名单中直接选。命令行用 `chat.guests` 里的实际 ID。假如它的 ID 是 `claude:sub1`，可在原对话中这样点名。
 
 ```sh
 turnraft teams say RUN_ID "再核对一下部分退款" --version VERSION --route 'claude:sub1'
 ```
 
 每条消息最多四次指派，包含新邀请的首项任务和[手动重派](#成员执行失败后重新指派)。点名时不能同时使用 `--auto` 或「生成分工」。发送前 Turnraft 会核对成员、可用客户端和子 Agent 名额。
+
+### 同一轮再请刚邀请的成员
+
+从 0.129.0 起，即使组里只有主 Agent，也可以一条消息安排三步。在「邀请子 Agent」里先选 Codex，再选 Claude Code，然后点第一行的「再指派」。第三步会交给第一步的那位 Codex。两次邀请占两个临时名额，三次指派各需一次确认。
+
+![先邀请 Codex，再邀请 Claude Code，最后把检查交给第一位 Codex。使用临时工作区和模拟客户端](route-reuse-zh.png)
+
+调整顺序时，后续指派跟着原先选中的邀请走。要删掉邀请，先移除给它的后续指派。每次指派都是独立任务，共享工作区文件。要让最后一位看到复核结论，审批时在「附带报告」里勾选第二份报告。
+
+```sh
+turnraft teams chat TEAM_ID "请 Codex 排查重复扣款，请 Claude Code 复核，再请最初的 Codex 验证修复" --route '+codex,+claude,@1'
+```
+
+`@1` 指这条消息的第 1 步，和群聊里的指派编号、成员编号无关。只能引用前面的邀请。若 Claude Code 已经是组里的固定成员，改用 `'+codex,claude,@1'`。临时成员每次审批都要加 `--invite`。新任务沿用它加入时的职责和权限，后续审批不能再传 `--allow-write`。若主 Agent 提前答复，剩余步骤不会执行。
+
+如果中间一步失败，又移除了后面还要用的子 Agent，原顺序就无法继续。可先汇总已收到的报告，再发一条消息安排剩余工作。已经完成的步骤不受移出成员的影响。
 
 ### 修改待确认的任务
 

@@ -699,7 +699,7 @@ if(process.argv[2]!=="app-server"){
   const strip = page.locator(".team-route-strip");
   const order = () => newBox.evaluate(box => box.teamRoute);
   const stored = () => cli("drafts","--text").drafts.find(d=>d.text===newDraft)?.route;
-  const original = ["codex:2","+codex"];
+  const original = ["codex:2","+codex","@2"];
   const editOrder = async (...selectors) => {
     await page.click(".team-request-draft");
     for (const selector of selectors) await chooser.locator(selector).first().click();
@@ -715,12 +715,12 @@ if(process.argv[2]!=="app-server"){
     assert.equal(await newBox.inputValue(),newDraft);
     assert.deepEqual(await order(),original);
     assert.deepEqual(await strip.locator(".team-route-summary span").allTextContents(),
-      ["Codex 2",en?"Invite Codex":"邀请 Codex"]);
+      ["Codex 2",en?"Invite Codex":"邀请 Codex",en?"Codex from step 2":"再请第 2 步的 Codex"]);
     assert(await auto.isDisabled());
   };
   await page.reload();
   await page.click("#view-teams");
-  await editOrder('[data-member="codex:2"]','[data-invite="codex"]');
+  await editOrder('[data-member="codex:2"]','[data-invite="codex"]','.team-route-reuse');
   await saveBox(newBox,newDraft);
   assert.deepEqual(stored(),original);
   await restartDraft();
@@ -729,7 +729,7 @@ if(process.argv[2]!=="app-server"){
   await draftSave.locator("details .team-route-summary").waitFor({state:"attached"});
   await draftSave.locator(".primary").click();
   await draftSave.waitFor({state:"hidden"});
-  assert.deepEqual(stored(),[...original].reverse());
+  assert.deepEqual(stored(),["+codex","codex:2","@1"]);
   await editOrder('[data-move="1"]');
   await drawer.click();
   const savedRow = rowFor(newDraft).filter({has:page.getByText(en?"Delete":"删除",{exact:true})});
@@ -752,9 +752,9 @@ if(process.argv[2]!=="app-server"){
   assert(await sendDraft.isDisabled());
   await newBox.press("Control+Enter");
   await editOrder('[data-move="0"]','[data-member="codex:3"]');
-  assert.deepEqual(await order(),["+codex","codex:3"]);
+  assert.deepEqual(await order(),["+codex","@1","codex:3"]);
   assert(await sendDraft.isEnabled());
-  await editOrder('[data-move="0"]','[data-move="0"]');
+  await editOrder('[data-move="0"]:enabled','[data-move="0"]','[data-move="0"]');
   assert(await strip.isHidden() && await auto.isEnabled() && !await auto.isChecked());
   const plan = page.getByText(en?"Plan task":"生成分工",{exact:true});
   assert(await plan.isVisible() && await plan.isEnabled() && await sendDraft.isEnabled());

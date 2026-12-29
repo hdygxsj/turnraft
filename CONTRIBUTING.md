@@ -155,7 +155,7 @@ python3 scripts/package_macos.py
 
 - `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、固定成员上限、改组前后的指派记录、私聊隔离与运行期间的改组保护。
 - `cargo test --locked -p turnraft --test teams guest_invites` 使用模拟客户端，覆盖只有主 Agent 的组、拒绝空计划、主 Agent 与三名固定成员再邀请四位子 Agent、审批过期、移出、中断和拒绝后的汇总。只测点名可用过滤器 `guest_invites::route_`，检查重复邀请与复用实例、错序和多派拦截、审批前复核、重派计入四次上限且不跳过下一步。
-- `node --test tests/team-route.test.cjs` 检查已安装客户端、实例编号、指派上限和临时成员名额。已有成员可重复点名，只有新邀请占用名额。
+- `node --test tests/team-route.test.cjs` 检查客户端、实例编号、指派上限和名额。调换同款邀请后，`@N` 仍应指向原来的成员。`team_destination` 检查草稿重启和名单变动，`group_chat` 检查「再指派」、逐步审批和实际成员编号。开启下方截图选项可生成 `target/route-reuse-{zh,en}.png`。
 - `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft group_chat inbox` 在中英文界面检查建组、编辑顺序、清除点名、保留正文、关闭自动执行、三次逐步审批及报告进度。另测临时成员授权和移出、按职责查找、最小窗口布局、审批提醒和过期处理。使用模拟客户端和通知，不发送系统通知。截图写入 `target/`，包括 `route-edit-zh.png` 和 `route-draft-zh.png`。
 
 安装 Codex CLI 和 Python 3.14 后，运行 `python3.14 -B scripts/check_codex_chat.py target/release/turnraft`。脚本在临时主目录中启动本机 `codex app-server` 和回环模拟服务，不使用真实凭据。检查以下行为。

@@ -1,8 +1,8 @@
-# Turnraft 0.128.0 预览
+# Turnraft 0.129.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.128.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.129.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,7 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[再指派给刚邀请的子 Agent](guide.md#同一轮再请刚邀请的成员)。** 0.129.0 起，在邀请行点「再指派」，一条消息就能安排 Codex 初审、Claude Code 复核、原来的 Codex 验收。每一步单独确认。
 - **[按成员查看指派记录](guide.md#按成员查看指派记录)。** 0.128.0 起，点名单中的成员名就能查它负责的任务。用关键词或编号找到报告，跳回原文或打开该次指派的成员会话。
 
 - **[把报告交回求助者](guide.md#把报告交回求助者)。** 0.127.0 起，可在群聊里给原成员指派新任务并附带帮手的报告，也可以把全文或节选放进原会话的私聊草稿，核对后再发。
@@ -41,7 +42,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.128.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.129.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -62,6 +63,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 
 ### What to try next
 
+- **[Bring the first reviewer back](route-reuse-en.png).** In 0.129.0, choose **Use again** on an invitation to give that same subagent another task later in the order. Approve each step separately.
 - **[Find a member's assignments](team-assignments-en.png).** In 0.128.0, select a teammate in the roster, search by keyword or assignment number, and open the report or the linked member thread.
 
 - **[Hand results back to the requester](team-return-draft-en.png).** In 0.127.0, attach the helper's report to a new assignment or review it in the requester's original private thread. Select an excerpt first to share just that part privately.

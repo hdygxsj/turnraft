@@ -2702,7 +2702,7 @@ fn local_drafts_keep_new_lead_and_member_text_separate_and_never_run_an_agent() 
     // The route is versioned with the draft text and never changes its key.
     let saved_version = a["version"].as_str().unwrap();
     let ordered = store(
-        &["--route", "codex:2,+claude", "--version", saved_version],
+        &["--route", "codex:2,+claude,@2", "--version", saved_version],
         "private new",
         true,
     );
@@ -2718,12 +2718,18 @@ fn local_drafts_keep_new_lead_and_member_text_separate_and_never_run_an_agent() 
         .find(|v| v["id"] == a["id"])
         .unwrap();
     assert_eq!(row["text"], "private new");
-    assert_eq!(row["route"], serde_json::json!(["codex:2", "+claude"]));
+    assert_eq!(
+        row["route"],
+        serde_json::json!(["codex:2", "+claude", "@2"])
+    );
     store(&["--version", saved_version], "private new", false);
     let current_version = ordered["version"].as_str().unwrap();
     for route in [
         "+../bad",
         "codex:2,,+claude",
+        "codex:2,+claude,@1",
+        "+claude,@1,@2",
+        "+claude,@01",
         "codex:2,claude,codex:2,+claude,+codex",
     ] {
         store(
@@ -2953,6 +2959,13 @@ fi
     fn member(f: &Fixture) -> Value {
         let prompt = fs::read_to_string(f.home.join("member")).unwrap();
         serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
+    }
+
+    fn workers(f: &Fixture) -> usize {
+        fs::read_to_string(f.home.join("log"))
+            .unwrap()
+            .lines()
+            .count()
     }
 
     fn piped(f: &Fixture, args: &[&str], text: impl AsRef<[u8]>) -> std::process::Output {
@@ -3185,13 +3198,6 @@ fi
 
         fn assign(to: &str, call: usize) -> String {
             json!({"protocol":"turnraft/v1","type":"delegate","to":to,"task":"check tests","help_for":call}).to_string()
-        }
-
-        fn workers(f: &Fixture) -> usize {
-            fs::read_to_string(f.home.join("log"))
-                .unwrap()
-                .lines()
-                .count()
         }
 
         #[test]
@@ -3972,6 +3978,17 @@ fi
         [say, id, task, flag, version, "--route", route]
     }
 
+    fn reassign(f: &Fixture, job: &Value, to: &str) -> Value {
+        f.call(&[
+            "reassign",
+            job["id"].as_str().unwrap(),
+            "--to",
+            to,
+            "--version",
+            job["version"].as_str().unwrap(),
+        ])
+    }
+
     #[test]
     fn route_distinguishes_new_instances_from_existing_members_and_reviews_every_step() {
         let (f, team) = setup();
@@ -4004,13 +4021,7 @@ fi
                 .all(|e| e.get("route").is_none()));
             assert_eq!(job["state"], "review");
             assert_eq!(last(&job["chat"])["to"], target);
-            assert_eq!(
-                fs::read_to_string(f.home.join("log"))
-                    .unwrap()
-                    .lines()
-                    .count(),
-                i + 1
-            );
+            assert_eq!(workers(&f), i + 1);
             if i < 2 {
                 fs::write(&decision, &invite).unwrap();
             } else if i == 2 {
@@ -4033,7 +4044,210 @@ fi
         fs::remove_file(f.home.join("request")).unwrap();
         denied(&f, &routed_follow_up(&job, "+claude,+claude"));
         denied(&f, &routed_follow_up(&job, "+claude,claude:sub4"));
+        denied(&f, &routed_follow_up(&job, "claude:sub1,@1"));
+        denied(&f, &routed_follow_up(&job, "@2"));
         assert!(!f.home.join("request").exists());
+
+        // One slot suffices for a new helper and two more assignments to it.
+        fs::write(&decision, &invite).unwrap();
+        let mut review = f.call(&routed_follow_up(&job, "+claude,@1,@1"));
+        for remaining in [2, 1] {
+            fs::write(&decision, DELEGATE.replace("codex:2", "claude:sub4")).unwrap();
+            review = f.call(&approve(&review, &["--invite"]));
+            let input = lead_input(&f);
+            assert_eq!(input["guest_slots"], 0);
+            assert_eq!(
+                input["requested_route"],
+                json!(vec!["claude:sub4"; remaining])
+            );
+            assert_eq!(last(&review["chat"])["to"], "claude:sub4");
+        }
+        let done = f.call(&approve(&review, &["--invite"]));
+        assert_eq!(done["state"], "done");
+        assert_eq!(lead_input(&f)["remaining"], 1);
+        assert_eq!(lead_input(&f)["requested_route"], json!([]));
+    }
+
+    #[test]
+    fn route_returns_each_same_client_helper_with_its_reviewed_role_and_permissions() {
+        let (f, team) = setup();
+        let decision = f.home.join("decision");
+        fs::write(&decision, INVITE).unwrap();
+        let first = f.call(&["chat", &team, "pair", "--route", "+codex,+codex,@1,@2"]);
+        let route = json!(["+codex", "+codex", "@1", "@2"]);
+        assert_eq!(lead_input(&f)["requested_route"], route);
+        fs::write(&decision, INVITE.replace("Audit", "Implement")).unwrap();
+        let second = f.call(&approve(&first, &["--invite"]));
+        assert_eq!(
+            lead_input(&f)["requested_route"],
+            json!(["+codex", "codex:sub1", "@2"])
+        );
+        fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+        let mut review = f.call(&approve(&second, &["--invite", "--allow-write"]));
+        let targets = ["codex:sub1", "codex:sub2"];
+        for (i, target) in targets.into_iter().enumerate() {
+            let input = lead_input(&f);
+            assert_eq!(input["requested_route"], json!(&targets[i..]));
+            assert_eq!(input["remaining"], 2 - i);
+            assert_eq!(input["guest_slots"], 2);
+            assert_eq!(review["state"], "review");
+            assert_eq!(last(&review["chat"])["to"], target);
+            denied(&f, &approve(&review, &[]));
+            denied(&f, &approve(&review, &["--invite", "--allow-write"]));
+            if i == 0 {
+                fs::write(&decision, DELEGATE.replace("codex:2", targets[1])).unwrap();
+            }
+            review = f.call(&approve(&review, &["--invite"]));
+            let worker = member(&f);
+            assert_eq!(worker["to"], target);
+            assert_eq!(worker["responsibility"], ["Audit", "Implement"][i]);
+            assert!(worker.get("requested_route").is_none());
+            assert_eq!(
+                review["chat"]["assignment_scopes"][(i + 3).to_string()],
+                review["chat"]["guests"][target]
+            );
+        }
+        assert_eq!(review["state"], "done");
+        assert_eq!(review["chat"]["events"][0]["route"], route);
+        assert_eq!(review["chat"]["invites"].as_object().unwrap().len(), 2);
+        assert_eq!(lead_input(&f)["remaining"], 0);
+        let log = fs::read_to_string(f.home.join("log")).unwrap();
+        assert_eq!(log.lines().count(), 4);
+        for (i, line) in log.lines().enumerate() {
+            assert!(line.contains(if i % 2 == 0 {
+                "--sandbox read-only"
+            } else {
+                "--sandbox workspace-write"
+            }));
+        }
+    }
+
+    #[test]
+    fn route_return_binds_the_original_invitation_even_after_a_manual_reassignment() {
+        let f = clients();
+        let team = f.team();
+        let decision = f.home.join("decision");
+        fs::write(&decision, INVITE).unwrap();
+        let first = f.call(&["chat", &team, "review", "--route", "+codex,claude,@1"]);
+        fs::remove_file(f.home.join("report")).unwrap();
+        let failed = f.failed_job(&approve(&first, &["--invite"]));
+        let retry = reassign(&f, &failed, "qoder-cli");
+        fs::write(f.home.join("report"), "recovered").unwrap();
+        fs::write(&decision, DELEGATE.replace("codex:2", "claude")).unwrap();
+        let second = f.call(&approve(&retry, &[]));
+        let input = lead_input(&f);
+        assert_eq!(input["remaining"], 2);
+        assert_eq!(input["requested_route"], json!(["claude", "codex:sub1"]));
+        fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+        let back = f.call(&approve(&second, &[]));
+        assert_eq!(lead_input(&f)["requested_route"], json!(["codex:sub1"]));
+        assert_eq!(last(&back["chat"])["call"], 4);
+        denied(&f, &approve(&back, &[]));
+        let done = f.call(&approve(&back, &["--invite"]));
+        assert_eq!(member(&f)["to"], "codex:sub1");
+        assert_eq!(done["state"], "done");
+        assert_eq!(lead_input(&f)["remaining"], 0);
+    }
+
+    #[test]
+    fn route_keeps_partial_summary_when_a_future_guest_is_removed_after_failure() {
+        let (f, team) = setup();
+        let decision = f.home.join("decision");
+        fs::write(&decision, INVITE).unwrap();
+        let first = f.call(&["chat", &team, "review", "--route", "+codex,codex:2,@1"]);
+        fs::write(&decision, DELEGATE).unwrap();
+        let second = f.call(&approve(&first, &["--invite"]));
+        fs::remove_file(f.home.join("report")).unwrap();
+        let failed = f.failed_job(&approve(&second, &[]));
+        assert_eq!(failed["reassignable_call"], 2);
+        let id = failed["id"].as_str().unwrap();
+        let removed = f.call(&[
+            "dismiss",
+            id,
+            "--member",
+            "codex:sub1",
+            "--version",
+            failed["version"].as_str().unwrap(),
+        ]);
+        assert!(removed.get("reassignable_call").is_none());
+        assert_eq!(removed["summary_missing_call"], 2);
+        denied(
+            &f,
+            &[
+                "reassign",
+                id,
+                "--to",
+                "codex:3",
+                "--version",
+                removed["version"].as_str().unwrap(),
+            ],
+        );
+        let mut partial = summarize(&removed).to_vec();
+        partial.extend(["--skip-call", "2"]);
+        let done = f.call(&partial);
+        assert_eq!(done["summary"], "verified");
+        assert_eq!(lead_input(&f)["reports"][0]["agent"], "codex:sub1");
+        assert_eq!(workers(&f), 2);
+    }
+
+    #[test]
+    fn route_can_finish_when_the_returning_guest_leaves_before_reassignment() {
+        let (f, team) = setup();
+        let decision = f.home.join("decision");
+        fs::write(&decision, DELEGATE).unwrap();
+        let first = f.call(&["chat", &team, "review", "--route", "codex:2,+codex,@2"]);
+        fs::write(&decision, INVITE).unwrap();
+        let invite = f.call(&approve(&first, &[]));
+        assert_eq!(lead_input(&f)["requested_route"], json!(["+codex", "@2"]));
+        fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+        let back = f.call(&approve(&invite, &["--invite"]));
+        assert_eq!(lead_input(&f)["requested_route"], json!(["codex:sub1"]));
+        fs::remove_file(f.home.join("report")).unwrap();
+        let failed = f.failed_job(&approve(&back, &["--invite"]));
+        let removed = f.call(&[
+            "dismiss",
+            failed["id"].as_str().unwrap(),
+            "--member",
+            "codex:sub1",
+            "--version",
+            failed["version"].as_str().unwrap(),
+        ]);
+        let retry = reassign(&f, &removed, "codex:3");
+        fs::write(f.home.join("report"), "recovered").unwrap();
+        let done = f.call(&approve(&retry, &[]));
+        assert_eq!(member(&f)["to"], "codex:3");
+        assert_eq!(lead_input(&f)["requested_route"], json!([]));
+        assert_eq!(done["summary"], "verified");
+    }
+
+    #[test]
+    fn route_return_rejects_old_helpers_new_invitations_and_unresolved_aliases() {
+        let (f, team) = setup();
+        let decision = f.home.join("decision");
+        fs::write(&decision, INVITE).unwrap();
+        let pending = f.call(&["chat", &team, "first", "--route", "+codex"]);
+        let mut previous = f.call(&approve(&pending, &["--invite"]));
+        for wrong in [
+            DELEGATE.replace("codex:2", "codex:sub1"),
+            INVITE.to_owned(),
+            DELEGATE.replace("codex:2", "@1"),
+        ] {
+            fs::write(&decision, INVITE).unwrap();
+            let fresh = f.call(&routed_follow_up(&previous, "+codex,@1"));
+            assert_eq!(lead_input(&f)["requested_route"], json!(["+codex", "@1"]));
+            let helper = &last(&fresh["chat"])["to"];
+            assert_ne!(helper, "codex:sub1");
+            fs::write(&decision, wrong).unwrap();
+            previous = f.failed_job(&approve(&fresh, &["--invite"]));
+            assert_eq!(lead_input(&f)["requested_route"], json!([helper]));
+            assert!(previous["error"]
+                .as_str()
+                .unwrap()
+                .contains("Routing mismatch"));
+            assert_eq!(last(&previous["chat"])["type"], "stopped");
+            denied(&f, &approve(&previous, &["--invite"]));
+        }
+        assert_eq!(workers(&f), 4);
     }
 
     #[test]
@@ -4047,6 +4261,15 @@ fi
             "claude:sub1",
             "+codex:2",
             "+unknown",
+            "@1",
+            "@2,+codex",
+            "+codex,@2",
+            "+codex,@0",
+            "+codex,@01",
+            "+codex,@+1",
+            "+codex,@1,@2",
+            "codex:2,@1",
+            "+codex,@1,@1,@1,@1",
             "codex:2,,codex:3",
             "codex:2,codex:3,codex:4,+claude,+codex",
         ] {
@@ -4113,19 +4336,33 @@ fi
     #[test]
     fn route_is_checked_again_when_approving_a_saved_proposal() {
         let (f, team) = setup();
-        fs::write(f.home.join("decision"), DELEGATE).unwrap();
+        let decision = f.home.join("decision");
+        let reject_edit = |pending: &Value, to: &str, flags: &[&str]| {
+            let run = pending["id"].as_str().unwrap();
+            let path = f.home.join(format!(".turnraft/teams/{run}.run"));
+            let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let events = saved["chat"]["events"].as_array_mut().unwrap();
+            events.last_mut().unwrap()["to"] = json!(to);
+            fs::write(path, saved.to_string()).unwrap();
+            // Even a fresh version cannot approve a different recipient.
+            let fresh = f.call(&["show", run]);
+            let out = f.cmd().args(approve(&fresh, flags)).output().unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Routing mismatch"));
+        };
+        fs::write(&decision, DELEGATE).unwrap();
         let pending = f.call(&["chat", &team, "review", "--route", "codex:2"]);
-        let run = pending["id"].as_str().unwrap();
-        let path = f.home.join(format!(".turnraft/teams/{run}.run"));
-        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        saved["chat"]["events"][1]["to"] = json!("codex:3");
-        fs::write(path, saved.to_string()).unwrap();
-        // Even a fresh version cannot approve a different recipient.
-        let fresh = f.call(&["show", run]);
-        let out = f.cmd().args(approve(&fresh, &[])).output().unwrap();
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("Routing mismatch"));
+        reject_edit(&pending, "codex:3", &[]);
         assert!(!f.home.join("log").exists());
+
+        fs::write(&decision, INVITE).unwrap();
+        let first = f.call(&["chat", &team, "review", "--route", "+codex,+codex,@1"]);
+        fs::write(&decision, INVITE).unwrap();
+        let second = f.call(&approve(&first, &["--invite"]));
+        fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+        let back = f.call(&approve(&second, &["--invite"]));
+        reject_edit(&back, "codex:sub2", &["--invite"]);
+        assert_eq!(workers(&f), 2);
     }
 
     #[test]
@@ -4170,14 +4407,7 @@ fi
         .unwrap();
         let pending = f.call(&["chat", &team, "review", "--route", "codex:3,+codex"]);
         let failed = f.failed_job(&approve(&pending, &[]));
-        let review = f.call(&[
-            "reassign",
-            failed["id"].as_str().unwrap(),
-            "--to",
-            "codex:2",
-            "--version",
-            failed["version"].as_str().unwrap(),
-        ]);
+        let review = reassign(&f, &failed, "codex:2");
         assert_eq!(last(&review["chat"])["retry_of"], 1);
         fs::write(f.home.join("next"), INVITE).unwrap();
         let invitation = f.call(&approve(&review, &[]));

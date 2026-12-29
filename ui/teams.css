@@ -367,7 +367,22 @@
   font-size: 12px;
   color: var(--muted);
 }
+.team-route-order li:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--green);
+  outline-offset: -1px;
+}
+.team-recipients button:disabled { cursor: not-allowed; }
 .team-route-order li b { flex: 1; font-size: 13px; font-weight: 550; }
+.team-route-reuse {
+  border-radius: 6px;
+  min-height: 29px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--green);
+}
+.team-route-reuse:enabled:is(:hover, :focus-visible) { background: var(--paper); }
 .team-route-order img, .team-route-summary img { height: 16px; width: 16px; }
 .team-route-order .icon { width: 29px; height: 29px; }
 .team-route-order .icon svg { width: 15px; height: 15px; }

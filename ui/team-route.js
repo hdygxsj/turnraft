@@ -1,19 +1,57 @@
 "use strict";
 
-// Route entries are exact member IDs or +client for a new invitation.
+// Entries are member IDs, +client for an invitation, or @N for its guest.
 // The Rust bridge validates the same order before any member can start.
 const TeamRoute = (() => {
   const limit = 4;
   const invited = id => id.startsWith("+");
   const base = id => invited(id) ? id.slice(1) : id;
-  const name = id => (invited(id) ? txt("邀请 ", "Invite ") : "") + instanceName(base(id));
   const countNew = route => route.filter(invited).length;
+  const source = id => /^@[1-4]$/.test(id) ? Number(id[1]) - 1 : -1;
+  const invalidReference = () => txt("请先邀请子 Agent，再指派给它。", "Invite the subagent before assigning it another task.");
+
+  function describe(route, index, seated = []) {
+    const id = route[index], ref = source(id);
+    if (id.startsWith("@")) {
+      if (ref < 0 || ref >= index || !invited(route[ref])) return {label: invalidReference(), client: "inviteAgent"};
+      const client = base(route[ref]), name = instanceName(client);
+      return {client, label: seated[ref]
+        ? txt("再请 ", "Reassign to ") + instanceName(seated[ref])
+        : txt("再请第 " + (ref + 1) + " 步的 " + name, name + " from step " + (ref + 1))};
+    }
+    return {client: teamClient(base(id)), label: (invited(id) ? txt("邀请 ", "Invite ") : "") + instanceName(seated[index] || base(id))};
+  }
+
+  // Keep each reference attached to the original row, even across two
+  // identical invitations. Never delete an invitation still in use.
+  function reorder(route, index, move) {
+    const order = route.map((_, i) => i);
+    if (index + move < 0 || index + move >= order.length) return null;
+    order.splice(index, 1);
+    if (move) order.splice(index + move, 0, index);
+    const result = [];
+    for (const i of order) {
+      const ref = source(route[i]);
+      if (ref < 0) result.push(route[i]);
+      else {
+        const at = order.indexOf(ref);
+        if (at < 0 || at >= result.length || !invited(route[ref])) return null;
+        result.push("@" + (at + 1));
+      }
+    }
+    return result;
+  }
 
   function issue(route, members, available, slots) {
     if (route.length > limit) return txt("每条消息最多指派四次。", "Choose up to four assignments per message.");
-    for (const id of route) {
+    for (const [index, id] of route.entries()) {
+      if (id.startsWith("@")) {
+        const ref = source(id);
+        if (ref < 0 || ref >= index || !invited(route[ref])) return invalidReference();
+        continue;
+      }
       if (!available.includes(teamClient(base(id))) || (!invited(id) && !members.includes(id)))
-        return name(id) + txt(" 已不可用，请重新选择。", " is unavailable. Update your selection.");
+        return describe(route, index).label + txt(" 已不可用，请重新选择。", " is unavailable. Update your selection.");
     }
     if (countNew(route) > slots)
       return txt("子 Agent 名额不足，请减少邀请或移出已有成员。",
@@ -21,13 +59,14 @@ const TeamRoute = (() => {
     return "";
   }
 
-  function summary(route, progress = "") {
+  function summary(route, progress = "", seated = []) {
     const line = el("div", "team-route-summary");
     line.append(el("small", "", txt("指派顺序", "Assignment order")));
     route.forEach((id, i) => {
       if (i) line.append(icon("arrow"));
       const label = el("span");
-      label.append(icon(teamClient(base(id))), name(id));
+      const step = describe(route, i, seated);
+      label.append(icon(step.client), step.label);
       line.append(label);
     });
     if (progress) line.append(el("small", "", progress));
@@ -36,12 +75,19 @@ const TeamRoute = (() => {
 
   // Reassignments retry a single step. Count only actual reports as done,
   // even when the lead chooses to ask a question instead of delegating.
-  function progress(events, index) {
-    const route = events[index].route;
-    let reports = 0;
-    for (let i = index + 1; i < events.length && events[i].type !== "user"; i++)
-      if (events[i].type === "report") reports++;
-    return summary(route, txt("已回报 ", "Reported ") + reports + "/" + route.length);
+  function progress(events, index, chat) {
+    const route = events[index].route, seated = [];
+    let reports = 0, step = 0;
+    for (let i = index + 1; i < events.length && events[i].type !== "user"; i++) {
+      const e = events[i];
+      if (e.type === "report") reports++;
+      if (e.type !== "delegate" || e.retry_of) continue;
+      const invite = chat.invites?.[e.call];
+      if (invite && route[step] === "+" + invite.agent && teamClient(e.to) === invite.agent &&
+          (chat.guests?.[e.to] || chat.dismissed?.includes(e.to))) seated[step] = e.to;
+      step++;
+    }
+    return summary(route, txt("已回报 ", "Reported ") + reports + "/" + route.length, seated);
   }
 
   function create(team, job, clients, box) {
@@ -78,7 +124,7 @@ const TeamRoute = (() => {
     }
     function edit() {
       if (box.readOnly) return;
-      const route = [...box.teamRoute];
+      let route = [...box.teamRoute];
       const title = txt("请 " + instanceName(team.lead) + " 安排任务", "Ask " + instanceName(team.lead) + " to assign a task");
       const d = sheet(title);
       d.d.setAttribute("aria-label", title);
@@ -93,7 +139,7 @@ const TeamRoute = (() => {
         const option = action("", "team-recipient", () => {
           route.push(id);
           draw();
-          if (option.disabled) ordered.lastChild.lastChild.focus();
+          if (option.disabled || invited(id)) focusLast();
         });
         option.dataset[invited(id) ? "invite" : "member"] = base(id);
         option.append(instanceBadge(base(id)), el("small", "", description), icon("add"));
@@ -130,13 +176,18 @@ const TeamRoute = (() => {
       const apply = d.bar.querySelector(".primary");
       const hint = el("small", "", txt("仅更新草稿，每一步都需确认。", "Updates the draft. Each step needs approval."));
       d.bar.prepend(hint);
-      function adjust(index, move) {
-        const [id] = route.splice(index, 1);
-        if (move) route.splice(index + move, 0, id);
+      function focusLast() {
+        const row = ordered.lastChild;
+        row.tabIndex = -1;
+        (row.querySelector(".team-route-reuse:enabled") || row).focus();
+        row.scrollIntoView({block: "nearest"});
+      }
+      function adjust(index, move, next) {
+        route = next;
         draw();
         const row = ordered.children[Math.min(index + move, route.length - 1)];
-        if (row) (row.querySelector('[data-move="' + move + '"]:enabled') || row.querySelector("button:enabled")).focus();
-        else (choices.find(c => !c.option.disabled)?.option || apply).focus();
+        (row?.querySelector('[data-move="' + move + '"]:enabled') || row?.querySelector("button:enabled") ||
+          choices.find(c => !c.option.disabled)?.option || apply).focus();
       }
       function draw() {
         status.textContent = txt("指派顺序", "Assignment order") + " · " + route.length + " / " + limit;
@@ -146,13 +197,27 @@ const TeamRoute = (() => {
           ? txt("应用顺序", "Apply order") : txt("清除点名", "Clear order");
         ordered.replaceChildren();
         for (const [index, id] of route.entries()) {
-          const row = el("li");
-          row.append(el("span", "", index + 1), icon(teamClient(base(id))), el("b", "", name(id)));
+          const row = el("li"), step = describe(route, index);
+          row.append(el("span", "", index + 1), icon(step.client), el("b", "", step.label));
+          if (invited(id)) {
+            const reuse = action(txt("再指派", "Use again"), "team-route-reuse", () => {
+              route.push("@" + (index + 1));
+              draw();
+              focusLast();
+            });
+            reuse.disabled = route.length >= limit || !available.includes(step.client);
+            reuse.title = txt("交给同一位子 Agent，另开任务，不自动共享报告。",
+              "Start a separate task with this subagent. Reports are not shared automatically.");
+            reuse.setAttribute("aria-label", describe([...route, "@" + (index + 1)], route.length).label);
+            row.append(reuse);
+          }
           for (const [move, verb] of [[-1, txt("上移", "Move up")], [1, txt("下移", "Move down")], [0, txt("移除", "Remove")]]) {
-            const b = action("", "icon", () => adjust(index, move));
+            const next = reorder(route, index, move);
+            const b = action("", "icon", () => adjust(index, move, next));
             b.dataset.move = move;
-            b.disabled = index + move < 0 || index + move >= route.length;
-            b.title = verb + " · " + (index + 1) + " · " + name(id);
+            b.disabled = !next;
+            b.title = !move && !next ? txt("请先移除给它的后续指派", "Remove this guest’s later assignments first")
+              : verb + " · " + (index + 1) + " · " + step.label;
             b.setAttribute("aria-label", b.title);
             b.append(icon(move ? "chevron" : "remove"));
             row.append(b);
@@ -168,6 +233,6 @@ const TeamRoute = (() => {
     }
     return { strip, trigger, refresh };
   }
-  return {create, progress, summary, issue};
+  return {create, progress, summary, issue, reorder};
 })();
 if (typeof module !== "undefined") module.exports = TeamRoute;

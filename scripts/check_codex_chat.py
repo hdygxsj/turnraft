@@ -657,6 +657,94 @@ def routed_codex_turn():
 routed_codex_turn()
 
 
+def routed_guest_followup():
+    # Occupy sub1 in a previous turn. @1 must identify the first step of
+    # the new route, even though that invitation gets call 2 and ID sub2.
+    before = len(requests)
+    prompt = "Check the weather"
+    guest = "codex:sub2"
+    calls = [
+        ("codex:sub1", "Check wind speed", "Wind steady"),
+        (guest, "Draft the course", "Course drafted"),
+        ("codex:2", "Check the channel", "Channel clear"),
+        (guest, "Sign the chart", "Chart signed"),
+    ]
+    replies.append(invite("Observer", calls[0][1]))
+    current = run("chat", team["id"], prompt)
+    job_id, lead = current["id"], current["codex"]["id"]
+    replies.extend([calls[0][2], "Weather checked"])
+    current = run("approve", job_id, "--version", current["version"], "--invite")
+
+    route = ["+codex", "codex:2", "@1"]
+    request = "Invite a pilot, check the channel and ask that pilot to sign"
+    replies.append(invite("Pilot", calls[1][1]))
+    current = run("say", job_id, request, "--version", current["version"], "--route", ",".join(route))
+    routed_event = dict(type="user", text=request, route=route)
+    assert current["chat"]["events"][-2] == routed_event
+    roster, = current_context("turnraft_team")
+    assert roster["requested_route"] == route
+    assert set(current["chat"]["guests"]) == {"codex:sub1"}
+    for n, (agent, task, report) in enumerate(calls[1:], 2):
+        assert current["state"] == "review" and current["codex"]["id"] == lead
+        assert current["chat"]["events"][-1] == dict(type="delegate", call=n, to=agent, task=task)
+        approve = ["approve", job_id, "--version", current["version"]]
+        if agent == guest:
+            assert command(*approve).returncode
+            approve.append("--invite")
+            if n == 2:
+                approve.append("--allow-write")
+            else:
+                assert command(*approve, "--allow-write").returncode
+        assert len(requests) == before + 2 * n and not replies
+        decision = "Course ready"
+        if n < len(calls):
+            target, next_task, _ = calls[n]
+            decision = json.dumps(dict(protocol="turnraft/v1", type="delegate", to=target, task=next_task))
+        replies.extend([report, decision])
+        current = run(*approve)
+        assignment, = current_context("turnraft_assignment", -2)
+        assert assignment["to"] == agent and assignment["call"] == n
+        if agent == guest:
+            assert assignment["responsibility"] == "Pilot"
+        body = str(requests[-2]["input"])
+        assert task in body and request not in body and "requested_route" not in body
+        assert all(other not in body for _, other, _ in calls if other != task)
+        assert all(text not in body for _, _, text in calls)
+        assert current_context("turnraft_report") == [
+            {"type": "report", "call": n, "from": agent, "text": report}
+        ]
+        roster, = current_context("turnraft_team")
+        assert roster["requested_route"] == [member for member, _, _ in calls[n:]]
+        assert roster["guest_slots"] == 2
+        assert current["chat"]["guests"] == {
+            "codex:sub1": dict(role="Observer", write=False), guest: dict(role="Pilot", write=True)
+        }
+    assert current["state"] == "done" and current["summary"] == "Course ready"
+    assert current["codex"]["id"] == lead and current["team"] == team
+    assert routed_event in current["chat"]["events"]
+    assert set(current["chat"]["invites"]) == {"1", "2"}
+    assert current["chat"]["codex_permissions"] == {"1": False, "2": True, "3": False, "4": True}
+    check_native_threads(current, prompt, calls, lead_turns=6)
+
+    # Same guest and grant, different assignments. Private chat approval
+    # belongs only to the reviewed thread, even when the recipient matches.
+    review = run("member-history", job_id, "--call", "4", "--review-settings")
+    followup = ["Check the signature privately", "--confirm-settings", "--version", review["member_version"]]
+    assert command("member-say", job_id, "--call", "2", *followup).returncode
+    assert len(requests) == before + 10 and not replies
+    replies.append("Signature confirmed")
+    private = run("member-say", job_id, "--call", "4", *followup)
+    assert private["thread_id"] == current["chat"]["codex_threads"]["4"] and private["member"] == guest
+    body = str(requests[-1]["input"])
+    assert calls[-1][2] in body and all(report not in body for _, _, report in calls[:-1])
+    assert run("show", job_id) == current and not replies
+    assert ports[before:] == [srv.server_port] * 11 and credentials[before:] == [None] * 11
+    print("A same-turn @1 follow-up reused the approved pilot and write grant in a fresh isolated Codex thread")
+
+
+routed_guest_followup()
+
+
 def lead_only_codex_team():
     group = run("create", "dispatch", "--workspace", str(work), "--lead", "codex")
     assert group["members"] == []

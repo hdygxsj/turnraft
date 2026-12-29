@@ -71,6 +71,19 @@ async function check(browser, en) {
     if (fs.existsSync(process.env.HOME + "/invite")) {
       const invite = ${JSON.stringify(invite)};
       const text = ${JSON.stringify(result)};
+      if (fs.existsSync(process.env.HOME + "/reuse")) {
+        if (input.to) {
+          if ("reports" in input) process.exit(15);
+          return console.log(reports[input.call - 1]);
+        }
+        const n = input.history.events.filter(e => e.type === "report").length;
+        const order = ["+codex", "+claude", n ? "codex:sub1" : "@1"];
+        require("node:assert/strict").deepEqual(input.requested_route, order.slice(n));
+        const decision = n === 3 ? {type:"reply",text:answer}
+          : n === 2 ? {type:"delegate",to:order[n],task:tasks[n]}
+          : {...invite,agent:order[n].slice(1),task:tasks[n]};
+        return console.log(JSON.stringify({protocol:invite.protocol, ...decision}));
+      }
       if (fs.existsSync(process.env.HOME + "/handoff")) {
         const audit = ${JSON.stringify(audit)};
         if (input.to === "codex:sub1") return console.log("🔍".repeat(8192));
@@ -192,6 +205,7 @@ async function check(browser, en) {
       assert.equal(auto, mode === "invite");
       if (mode === "create") assert.deepEqual(args.req.route, agents.slice(1));
       if (mode === "solo") assert.deepEqual(args.req.route,
+        fs.existsSync(join(home,"reuse")) ? ["+codex","+claude","@1"] :
         fs.existsSync(join(home,"handoff")) ? ["+codex","+codex","+claude"] : ["+claude"]);
       return runTurn("chat", id, task, ...route, ...(auto ? ["--auto"] : []));
     }
@@ -680,6 +694,54 @@ async function check(browser, en) {
   assert.equal(calls().length, 27);
   assert.deepEqual(calls().slice(20), ["codex","codex:sub1","codex","codex:sub2","codex","claude:sub3","codex"]);
   console.log(lang, "guest report handoff, UTF-8 limit, literal text and independent write permission passed");
+
+  // A later step can refer back to a specific invitation before a guest ID exists.
+  fs.writeFileSync(join(home,"reuse"), "");
+  await page.getByRole("button", {name:text("新对话","New chat"), exact:true}).click();
+  await box.fill(request);
+  await pick.click();
+  const inviteCodex = choose.locator("[data-invite=codex]");
+  const reuse = slots.first().locator(".team-route-reuse");
+  await inviteCodex.click();
+  await inviteCodex.click();
+  await reuse.click();
+  await slots.nth(1).locator(".team-route-reuse").click();
+  assert(await reuse.isDisabled());
+  assert(await slots.first().locator('[data-move="0"]').isDisabled());
+  await slots.first().locator('[data-move="1"]').click();
+  assert(await slots.nth(2).locator('[data-move="-1"]').isDisabled());
+  await noOverflow(".team-recipients .desk-body");
+  await applyOrder.click();
+  assert.deepEqual(await box.evaluate(b => b.teamRoute), ["+codex","+codex","@2","@1"]);
+  await strip.locator("button").click();
+  for (const n of [3,2,1]) await slots.nth(n).locator('[data-move="0"]').click();
+  await choose.locator("[data-invite=claude]").click();
+  await reuse.press("Enter");
+  await noOverflow(".team-recipients .desk-body");
+  assert((await slots.last().innerText()).includes(text("第 1 步","step 1")));
+  await page.setViewportSize({width:1100, height:780});
+  await page.emulateMedia({colorScheme:"light"});
+  await applyOrder.click();
+  await strip.locator("button").click();
+  await choose.locator(".desk-body").evaluate(node => { node.scrollTop = 0; });
+  await shot("route-reuse");
+  await applyOrder.click();
+  assert.equal(await box.inputValue(), request);
+  assert.deepEqual(await box.evaluate(b => b.teamRoute), ["+codex","+claude","@1"]);
+  assert.equal(calls().length, 27);
+  await page.click(".team-buttons .primary");
+  for (const n of [1,2,3]) {
+    const approve = page.locator('.team-call[data-call="'+n+'"] button.primary');
+    await approve.waitFor();
+    assert.equal(calls().length, 26 + 2*n);
+    await approve.click();
+  }
+  await page.locator(".team-answer").waitFor();
+  const progress = page.locator(".team-route-turn .team-route-summary");
+  assert.match(await progress.innerText(), /3\/3/);
+  assert((await progress.innerText()).includes(text("再请 Codex 子 Agent 1","Reassign to Codex subagent 1")));
+  assert.deepEqual(calls().slice(27), ["codex","codex:sub1","codex","claude:sub2","codex","codex:sub1","codex"]);
+  console.log(lang, "same-turn reuse, exact order after editing, approval and resolved history passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(lang, "four-instance roster, manual approvals, shared workspace, reports and missing CLI recovery passed");

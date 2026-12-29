@@ -114,7 +114,9 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 **想指定谁先做？** 点输入框下方的「邀请子 Agent」或加人图标，依次选择已有成员和新实例，调整顺序后点「应用顺序」。名单和正文分开保存。主 Agent 可以提前回答或追问，派错人、顺序不符或多派一步都会被拦截。名单仅对本条消息生效。只在正文里写人名时，主 Agent 仍可自行分工。
 
-![选择已有成员或邀请新的子 Agent。使用临时目录与模拟客户端](docs/solo-helpers-zh.png)
+**想让第一位回来验收？** 依次邀请 Codex 和 Claude Code，再点第一行的[「再指派」](docs/guide.md#同一轮再请刚邀请的成员)。第三步交给同一位 Codex。每步都是独立任务，需要看复核结果时，审批时勾选要附带的报告。
+
+![给两位子 Agent 安排三项任务。使用临时目录与模拟客户端](docs/route-reuse-zh.png)
 
 **长期一起工作的成员**可以固定在组里。支持混用 Codex、Claude Code、Qoder CLI 和 OpenCode，也可以点行尾的 ＋ [添加同款 Agent](docs/team-edit.png)。例如用四个 Codex，只给负责修复的 Codex 2 勾选「可写」，按 [Codex 2 → Codex 3 → Codex 4](docs/route-edit-zh.png) 点名。命令行里将 `TEAM_ID` 换成协作组 ID。
 

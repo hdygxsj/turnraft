@@ -26,13 +26,16 @@ turnraft teams chat TEAM_ID "先补优惠券测试，再审查边界条件" --ro
 
 - 每条消息最多四个目标。已有成员须用完整 ID，例如 `codex:2` 或已加入本对话的 `claude:sub1`。同一个 ID 可以重复。不能预填尚未获批的实例 ID。
 - `+` 后只写客户端基础名。每个 `+claude` 都要求邀请一个新实例。发送前，Turnraft 核对成员、客户端可用性及新增实例所需的全部名额。校验失败不会调用模型或替换待审批的指派。
+- 从 0.129.0 起，`@N` 指本条消息第 N 步邀请的子 Agent。N 从 1 开始，只能指向前面的 `+client`，不能指向固定成员、另一个引用或其他消息。引用占一次指派，不占新名额。重派消耗指派次数，步骤编号保持原样。
 - 省略 `route` 或传入 `[]` 时由主 Agent 自行分工。点名不能与 `--auto` 或 `plan` 一起使用。每次指派都要单独确认，包括固定成员。
 
 Turnraft 在本地 `user` 事件中保存非空 `route`，不改写 `text`。主 Agent 收到的顶层 `requested_route` 只列出本轮余下的目标。非交互 CLI 从 `turn` 读取，原生 Codex 从 `turnraft_team` 读取。未点名时省略该字段。发给主 Agent 的 `history.events` 和发给成员的请求都不附带名单。
 
 上例中，主 Agent 首先收到 `["codex:2","+claude"]`。如要派发，只能返回指向 `codex:2` 的 `delegate`。收到报告后，名单变为 `["+claude"]`，此时只能用 `invite` 并设置 `agent` 为 `claude`。再收到报告后，`requested_route` 为 `[]`，本轮不能继续派发。主 Agent 随时可以直接回答或澄清，提前结束本轮。新消息和 `summarize` 不继承未完成的顺序。
 
-目标、动作或顺序不符时，Turnraft 在记录指派前以 `Routing mismatch` 停止，已收到的报告可以汇总。审批时还会复核保存的指派。
+例如 `["+codex","claude","@1"]` 中，主 Agent 起初看到完整顺序。假设首位加入的实例是 `codex:sub2`，回报后主 Agent 看到 `["claude","codex:sub2"]`，再收到 Claude 的报告后看到 `["codex:sub2"]`。此时须用 `delegate` 发给这个确切 ID。主 Agent 不能直接发送 `@1`。草稿和本地用户事件保留原顺序。后续指派使用独立任务，仍需审批并单独选择共享的报告。
+
+目标、动作或顺序不符时，Turnraft 在记录指派前以 `Routing mismatch` 停止，已收到的报告可以汇总。审批时还会复核保存的指派。若后续步骤仍需这位子 Agent，而该成员已移出或权限与加入时不符，Turnraft 会停止本轮。
 
 `teams save-draft --route` 可以将顺序与发给主 Agent 的草稿一起保存。保存时只检查名单格式和长度，发送时再核对成员与名额。给成员单独追问的草稿不能设置 `--route`。
 

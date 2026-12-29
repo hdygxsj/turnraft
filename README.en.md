@@ -299,7 +299,9 @@ Check the client, role and task, then select **Invite and run**. Subagents start
 
 **Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 
-![Choose an existing member or a new subagent in a test workspace with simulated replies](docs/solo-helpers-en.png)
+**Want the first reviewer back?** Invite Codex and Claude Code, then select **Use again** on the first row. The same Codex gets the third assignment. Each assignment starts a separate task. Attach any reports it needs when you approve the step. The CLI equivalent is `--route '+codex,+claude,@1'`, where `@1` points to the invitation at step 1 of this message.
+
+![Give two subagents three assignments in a test workspace with simulated replies](docs/route-reuse-en.png)
 
 **For recurring assignments**, add permanent teammates. Mix Codex, Claude Code, Qoder CLI and OpenCode or use **+** to [add another instance](docs/group-edit-en.png). For example, set up four Codex instances, grant write access only to Codex 2 and [select Codex 2 → Codex 3 → Codex 4](docs/route-edit-en.png). In the CLI, substitute your team ID for `TEAM_ID`.
 
