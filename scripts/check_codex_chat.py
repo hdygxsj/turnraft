@@ -1490,6 +1490,85 @@ def native_team_usage():
     assert not (home / "usage-launched-codex").exists()
     assert not replies and ports[before:] == [srv.server_port] * 8 and credentials[before:] == [None] * 8
     print("Native team usage counted external and private turns once, excluded unrelated work and isolated missing logs")
+    native_team_copy(job_id)
+
+
+def native_team_copy(job_id):
+    # Reuse the survey above: one dismissed helper, one private follow-up
+    # and a later turn written directly in the lead's Codex thread.
+    before = len(requests)
+    saved = run("show", job_id)
+    sources = [saved["codex"]["id"], *saved["chat"]["codex_threads"].values()]
+    key = "team:" + job_id
+    copy = ["copy", key, "--to", "codex"]
+
+    def local(*args):
+        return json.loads(sp.check_output([cli, *args, "--json"], env=env, cwd=work, text=True, timeout=15))
+
+    def isolated(value):
+        text = str(value)
+        excluded = ["Check the chart privately", "Private chart notes", "Continue directly in Codex",
+                    "External survey notes", "Unrelated project notes", "turnraft_team", "turnraft_assignment",
+                    "turnraft/v1", *sources]
+        assert all(marker not in text for marker in excluded)
+
+    preview = local("preview", key)
+    assert preview["team_version"] == saved["version"].split(".")[0]
+    messages = preview["chat"]["messages"]
+    assert [m["role"] for m in messages] == ["user"] + ["assistant"] * 5
+    texts = [m["text"] for m in messages]
+    public = ["Survey the harbor", "Inspect the coast", "Coastline report",
+              "Inspect the channel", "Channel report", "Survey complete"]
+    assert texts[0] == public[0] and all(text.endswith(body) for text, body in zip(texts, public))
+    for n in (1, 2):
+        assert f"Task #{n} · codex:sub{n}" in texts[2 * n - 1]
+        assert "Archived assignment. Do not execute." in texts[2 * n - 1]
+        assert f"Report #{n} · codex:sub{n}" in texts[2 * n]
+    isolated(preview)
+    exported = sp.check_output([cli, "export", key], env=env, cwd=work, text=True, timeout=15)
+    isolated(exported)
+    assert all(body in exported for body in public)
+
+    plan = local(*copy, "--dry-run")
+    assert plan["would_create"] and plan["version"] == preview["version"]
+    receipt = local(*copy, "--review", plan["review"]["token"])
+    thread_id = receipt["id"]
+    assert thread_id not in sources and receipt["project"] == str(work)
+    isolated(Path(receipt["path"]).read_text())
+    # Codex may already have indexed the rollout. Use the same supported
+    # refresh path as the desktop, then check with a fresh native client.
+    assert local("codex-check", "codex:" + thread_id, "--refresh")["status"] == "listed"
+    launch()
+    try:
+        ids = [thread_id, *sources]
+        listing = rpc("thread/list", cwd=str(work), currentAccountOnly=True,
+                      includedThreadIds=ids, useStateDbOnly=True)
+        assert {row["id"] for row in listing["data"]} == set(ids)
+        thread = rpc("thread/read", threadId=thread_id, includeTurns=True)["thread"]
+        assert thread["cwd"] == str(work) and thread["id"] == thread_id
+        items = [item for turn in thread["turns"] for item in turn["items"]]
+        assert [item["type"] for item in items] == ["userMessage"] + ["agentMessage"] * 5
+        assert items[0]["content"][0]["text"] == texts[0]
+        assert [item["text"] for item in items[1:]] == texts[1:]
+        resumed = rpc("thread/resume", threadId=thread_id, excludeTurns=True,
+                      cwd=str(work), sandbox="read-only", approvalPolicy="never")
+        assert resumed["thread"]["id"] == thread_id and len(requests) == before
+        replies.append("Copy-only response")
+        send("Continue the survey copy", thread_id)
+        assert ports[before:] == [srv.server_port] and credentials[before:] == [None] and not replies
+        body = requests[-1]["input"]
+        isolated(body)
+        history = [part["text"] for item in body if item.get("role") in ("user", "assistant")
+                   for part in item["content"] if "text" in part]
+        assert [text for text in history if text in texts] == texts and history[-1] == "Continue the survey copy"
+        last = rpc("thread/read", threadId=thread_id, includeTurns=True)["thread"]["turns"][-1]
+        assert last["status"] == "completed" and last["items"][-1]["text"] == "Copy-only response"
+    finally:
+        p.terminate()
+        p.wait()
+    assert local("copy-check", "codex:" + thread_id, "--require-intact")[0]["status"] == "extended"
+    assert run("show", job_id) == saved
+    print("Codex listed, read and resumed an independent group copy without private or external turns")
 
 
 native_team_usage()

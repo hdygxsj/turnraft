@@ -1,6 +1,10 @@
 //! Search only the events shown in Turnraft group chats. Never hydrate native
 //! threads or consult today's roster, workspace, executables or permissions.
-use super::{bridge::Event, *};
+use super::{
+    bridge::Event,
+    snapshot::{load as snapshot, valid_id},
+    *,
+};
 use regex::{Regex, RegexBuilder};
 use std::{cmp::Reverse, collections::BTreeMap};
 
@@ -265,42 +269,6 @@ impl Hit<'_> {
         }
         hit
     }
-}
-
-fn valid_id(id: &str) -> bool {
-    Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == id)
-}
-
-fn snapshot(path: &Path, home: &Path) -> Result<(Job, [u8; 32])> {
-    let id = path
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .filter(|name| valid_id(name))
-        .context(INVALID)?;
-    crate::scan::check_directories(path, home)?;
-    let (file, meta) = crate::open_transcript(path)?;
-    ensure!(meta.len() < 8 * 1024 * 1024, INVALID);
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(meta.len()).read_to_end(&mut bytes)?;
-    let job: Job = serde_json::from_slice(&bytes)?;
-    ensure!(
-        job.id == id
-            && valid_id(&job.team.id)
-            && job.team.name.len() <= 200
-            && runner::supports_client(runner::client(&job.team.lead)?),
-        INVALID
-    );
-    if let Some(chat) = &job.chat {
-        for event in &chat.events {
-            if let Event::Delegate { to, call, .. } = event {
-                ensure!(
-                    *call > 0 && !to.starts_with('+') && bridge::target_client(to).is_some(),
-                    INVALID
-                );
-            }
-        }
-    }
-    Ok((job, Sha256::digest(&bytes).into()))
 }
 
 #[cfg(test)]

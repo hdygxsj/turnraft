@@ -44,6 +44,7 @@ impl Library {
         let support = desktop_config_root(&base);
         let data = xdg_root("XDG_DATA_HOME", base.join(".local/share"));
         let mut lib = Self {
+            team_home: Some(base.clone()),
             journal: copies::Journal::local(base.join(".turnraft")),
             homes: HashMap::new(),
             overrides: HashMap::new(),

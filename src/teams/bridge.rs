@@ -197,6 +197,14 @@ impl Decision {
 }
 
 impl Conversation {
+    pub(super) fn history_role(&self, call: usize) -> Option<&str> {
+        self.assignment_scopes
+            .get(&call)
+            .map(|scope| scope.role.as_str())
+            .filter(|role| !role.is_empty())
+            .or_else(|| self.invites.get(&call).map(|invite| invite.role.as_str()))
+    }
+
     fn push(&mut self, event: Event) -> Result<()> {
         ensure!(
             serde_json::to_vec(&event)?.len() <= 128 * 1024,

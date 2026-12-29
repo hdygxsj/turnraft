@@ -160,6 +160,7 @@ pub struct ExportRecord {
 
 #[derive(Default)]
 struct Document {
+    team: Option<crate::teams::Gate>,
     content: String,
     hidden: usize,
     withheld: Vec<Withheld>,
@@ -304,7 +305,12 @@ impl<'a> ExportRequest<'a> {
         );
         let (chat, version, start) = match scope {
             ExportScope::Full => {
-                let (chat, version) = Scan::new(lib).source(key, true)?;
+                let (chat, version) = if let Some(id) = key.strip_prefix("team:") {
+                    let source = lib.team_source(id)?;
+                    (source.chat, source.version)
+                } else {
+                    Scan::new(lib).source(key, true)?
+                };
                 (chat, version, 0)
             }
             ExportScope::Added { version: expected } => {
@@ -321,6 +327,7 @@ impl<'a> ExportRequest<'a> {
             "Export preview expired. Review the session and options again."
         );
         let mut doc = document(&chat, format, mask, start, &selected, inspect)?;
+        doc.team = lib.team_gate(key, &version)?;
         doc.content.push('\n');
         let mut digest = Sha256::new();
         let first_record = (start > 0).then_some(start + 1);
@@ -343,7 +350,7 @@ impl<'a> ExportRequest<'a> {
                 records: chat.messages.len() - start,
                 hidden_records: doc.hidden,
                 withheld: std::mem::take(&mut doc.withheld),
-                source_version: mask.then_some(version),
+                source_version: (mask || doc.team.is_some()).then_some(version),
                 images: chat.messages[start..]
                     .iter()
                     .map(Message::image_count)
@@ -383,6 +390,11 @@ impl<'a> ExportRequest<'a> {
         let mut file = NamedTempFile::new_in(parent)?;
         file.write_all(content.as_bytes())?;
         file.as_file().sync_all()?;
+        let _guard = doc
+            .team
+            .as_ref()
+            .map(|gate| gate.check(false))
+            .transpose()?;
         file.persist_noclobber(path).map_err(|err| err.error)?;
         Ok(review)
     }

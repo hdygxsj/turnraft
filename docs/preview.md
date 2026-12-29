@@ -1,8 +1,8 @@
-# Turnraft 0.136.0 预览
+# Turnraft 0.137.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.136.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.137.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,7 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[复制或导出群聊](guide.md#复制或导出群聊)。** 0.137.0 起，等主 Agent 收到报告并回复后，点「复制群聊」。核对每位子 Agent 的任务和报告，复制到新会话或导出文件。成员私聊和在客户端单独续聊的消息不会跟随副本。
 - **[跨群聊搜索](guide.md#跨群聊搜索)。** 0.136.0 起，在「协作」左侧点「搜索群聊」，输入关键词，按协作组、Agent 和内容类型筛选。点报告或求助可回到原指派，再点「返回群聊搜索」继续查看。
 - **[保存和载入常用顺序](guide.md#保存和载入常用顺序)。** 0.135.0 起，点「指派顺序」旁的「保存」。下次载入后，可以让主 Agent 再邀两位子 Agent，并请本轮第一位回来验收。新成员默认只读，每步单独确认。
 - **[在输入框里点名](guide.md#在输入框里点名)。** 0.134.0 起，在主对话输入 `@` 选择成员、邀请新实例或再请前面邀请的帮手。回车只把这一步加入草稿。
@@ -49,7 +50,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.136.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.137.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -70,6 +71,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 
 ### What to try next
 
+- **[Copy or export a team chat](../README.en.md#copy-or-export-a-team-chat).** In 0.137.0, select **Copy chat** after the lead replies. Review each subagent’s tasks and reports, then create a new session or export a file. Private chats and follow-ups in native clients are excluded.
 - **[Search across team chats](../README.en.md#search-across-team-chats).** In 0.136.0, select **Search team chats** in the **Teams** sidebar. Filter by team, agent and content type. Open a report or help request to see the original assignment, then select **Back to chat search**.
 - **[Save an assignment order](../README.en.md#saved-orders).** In 0.135.0, select **Save** next to **Assignment order**. Load it again to ask the lead to invite two fresh subagents and bring the first one back for a final check. New helpers start read-only. Approve each step separately.
 - **[Type `@` in the lead chat](team-mention-en.png).** In 0.134.0, pick a teammate, invite a new instance with `@+codex`, or reuse a helper with `@#1`. Enter adds a step to the draft. Approval still happens after sending.

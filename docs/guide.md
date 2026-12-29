@@ -395,6 +395,35 @@ turnraft teams search "退款重试" --team TEAM_ID --limit 30 --offset 30
 
 `--client` 可选 `codex`、`claude`、`qoder-cli`、`opencode`。`--kind` 默认 `all`，也可选 `messages`、`tasks`、`reports`、`help`。`--limit` 默认 40，可设为 1–100。`--offset` 默认 0。JSON 中的 `total` 是筛选后的匹配总数，`unreadable` 是无法读取的记录数。`hits` 里含有未脱敏的原文片段，请在分享前检查。
 
+### 复制或导出群聊
+
+从 0.137.0 起，可以把多位 Agent 的讨论带到一个新会话，也可以留一份文档。等本轮结束，在「协作」打开群聊，点顶部的「复制群聊」。如果还有待确认的指派，先处理或取消它。一次性「生成分工」记录不支持此操作。
+
+![预览模拟群聊中各成员的指派和报告](team-transfer-zh.png)
+
+预览按原顺序列出你的消息、主 Agent 回复、实际执行的任务、成员报告和停止状态。求助附在对应报告里。任务保留指派编号和成员标识，标为历史记录。成员私聊、草稿、改写前的任务原稿、未执行的提议和直接在 Codex 发出的续聊消息都不包含在内。
+
+每页最多 40 条，长消息可以点「展开全文」。例如「指派 #2」和「报告 #2」属于同一次任务，右侧的数字是它们各自在整份记录中的序号。勾选「显示写入标记」可查看副本中的历史标签。导出时按右侧的序号选择要隐藏的记录。
+
+- 想在 Codex 接着做，点「复制到…」，选择 Codex，核对后[创建副本](#复制单条会话)。新会话沿用原工作区，独立于群聊。复制不会重新派活。要继续让主 Agent 协调成员，请回到原群聊。
+- 想把讨论发给同事，点「导出…」，[检查并隐藏](#导出会话)不需要分享的记录，再保存为 Markdown、JSON 或离线 HTML。原工作区已找不到时仍可预览和导出。
+
+预览默认折叠疑似含凭据的记录。桌面端复制群聊默认勾选「隐藏可能含凭据的记录」，导出默认遮盖命中记录和主目录路径。规则可能漏报，请在分享或续聊前检查正文。
+
+命令行先运行 `turnraft teams list --json`，在 `jobs` 中找到 `chat` 为 `true` 的记录，用它的 `id` 替换 `RUN_ID`。群聊使用 `team:` 前缀，普通 `turnraft list` 只列出各客户端的会话。下面两条命令只预演，不写入文件。
+
+```sh
+turnraft copy team:RUN_ID --to codex --hide-sensitive --if-new --dry-run --json
+turnraft export team:RUN_ID --format md --dry-run --json
+```
+
+复制时核对 `would_create`，用 `review.token` 替换 `COPY_TOKEN`。`--hide-sensitive` 隐藏命中记录，`--if-new` 跳过已复制的同一版本。导出时用导出预演的 `token` 替换 `EXPORT_TOKEN`。按需执行，群聊有变化时请重新预演。
+
+```sh
+turnraft copy team:RUN_ID --to codex --hide-sensitive --if-new --review COPY_TOKEN --json
+turnraft export team:RUN_ID --format md --review EXPORT_TOKEN --output review.md --json
+```
+
 ### 查找协作记录
 
 在协作对话中点放大镜或按 ⌘ F / Ctrl F。输入职责名称（如「退款审计」），可以找到当时负责这项工作的成员，点结果展开原始任务和报告。查找也覆盖消息、指派、成员报告、已读入主会话的 Codex 续聊消息、还没翻到的历史记录和折叠的指派。成员在其他客户端的后续追问要在[查看后续对话](#查看后续对话)中单独打开。

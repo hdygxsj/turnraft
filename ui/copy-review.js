@@ -19,6 +19,7 @@ function copyItemTitle(row, plan) {
 
 async function showCopyRecord(row, plan, index) {
   $("confirm").close("cancel");
+  if (row.app === "team") return TeamTransfer.open(row, index);
   if (state.plan?.key !== row.key || $("reader").hidden) await openSession(row);
   if (state.plan?.key !== row.key || state.plan.version !== plan.version)
     return feedback(
@@ -213,8 +214,8 @@ function credentialLocations(row, plan) {
 
 // The project picker shares this dialog. Ignore any check that finishes after
 // the user closes it, opens another review or chooses a different target.
-function privacyOption(batch, enabled, onChange) {
-  const option = tick(
+function privacyOption(batch, enabled, onChange, team = false) {
+  const option = tick(team ? txt("隐藏可能含凭据的记录", "Withhold records that may contain credentials") :
     batch
       ? txt("命中会话中隐藏相关记录并排除全部图片", "Withhold matched records and all images in flagged chats")
       : txt("隐藏命中记录和关联工具，排除全部图片", "Withhold matches, linked tools and all images"),
@@ -319,7 +320,7 @@ function singleCopyReview(row, plan, refresh, { hiding: savedHiding, changed, pe
       if (!current()) return;
       hiding = on;
       refresh(to);
-    });
+    }, row.app === "team");
     let review;
     try {
       review = await invoke("copy_review", {
@@ -499,6 +500,8 @@ function projectRepeatReview(project, to, task, choices) {
 
 function copyReviewError(error) {
   const raw = String(error);
+  if (/Finish the team chat|Team chat unavailable/.test(raw))
+    return txt("群聊仍在进行或已无法读取。请刷新后再试。", "This team chat is active or unavailable. Refresh and try again.");
   if (/Codex copy settings changed|Codex profile unavailable|Cannot verify Codex settings/.test(raw))
     return txt(
       "Codex 配置已变化或无法读取。请检查配置文件，重新核对服务商。",

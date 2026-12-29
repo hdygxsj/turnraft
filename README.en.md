@@ -374,6 +374,25 @@ Search reads local group chats, including retained history from deleted teams. I
 
 ![Jump to a member report in a synthetic team conversation](docs/team-jump-en.png)
 
+### Copy or export a team chat
+
+When the turn ends, open the chat in **Teams** and select **Copy chat**. Review the assignments and reports. Choose **Copy to…** to continue in a new session in the same workspace, or **Export…** to save Markdown, JSON or offline HTML. If the workspace is missing, you can still export.
+
+![Previewing a simulated team chat before copying it](docs/team-transfer-en.png)
+
+The transcript includes your messages, lead replies, tasks that ran, member reports and help requests. Assignments are labeled as history. Copying never runs them or connects the new session to the team. Private follow-ups, drafts, unused proposals and messages added directly in Codex stay out.
+
+The app collapses records that may contain credentials and withholds them by default when copying or exporting. For CLI copies, specify `--hide-sensitive`. Check the text before sharing or sending it to another provider.
+
+Find a job with `chat: true` in `turnraft teams list --json` and replace `RUN_ID` with its `id`. Both commands below preview the operation.
+
+```sh
+turnraft copy team:RUN_ID --to codex --hide-sensitive --if-new --dry-run --json
+turnraft export team:RUN_ID --format md --dry-run --json
+```
+
+For a [copy](#preview-a-copy), replace `--dry-run` with `--review COPY_TOKEN` using `review.token`. For an [export](#export-a-conversation), replace it with `--review EXPORT_TOKEN --output review.md` using `token`. Keep the other options unchanged. Review again if the chat changes.
+
 ### Drafts and member follow-ups
 
 Press **⌘ S** or **Ctrl S** in a team message to save an unsent draft. Open [Teams → Drafts](docs/drafts-en.png) after a restart to continue in the original chat or member assignment. Drafts start in memory. An explicit save writes a plain-text snapshot to this device. Save again after edits. Restoring never sends anything or enables automatic delegation.

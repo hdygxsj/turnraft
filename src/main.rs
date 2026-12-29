@@ -328,6 +328,7 @@ enum Command {
     Storage,
     /// Print a masked conversation to standard output
     Export {
+        /// Session key or team:RUN_ID for a finished Turnraft group chat
         session: String,
         #[arg(long, default_value = "md")]
         format: String,
@@ -420,6 +421,7 @@ enum Command {
     },
     /// Review the messages and available destinations
     Preview {
+        /// Session key or team:RUN_ID for a finished Turnraft group chat
         session: String,
         /// Show only records added after copying. Includes unmasked text.
         #[arg(long)]
@@ -451,10 +453,15 @@ enum Command {
 fn main() -> Result<()> {
     let args = Args::parse();
     let mut lib = Library::local()?;
-    if let Command::Preview { session, .. } | Command::Migrate(copy_cli::CopyArgs { session, .. }) =
-        &args.command
+    if let Command::Preview { session, .. }
+    | Command::Migrate(copy_cli::CopyArgs { session, .. })
+    | Command::Export { session, .. } = &args.command
     {
-        if session.starts_with("trae:") || session.starts_with("cursor:") {
+        if session.starts_with("team:") && !args.json {
+            eprintln!("Group history only. Tasks and reports are text. Private chats and follow-ups in native clients are excluded.");
+        } else if !matches!(args.command, Command::Export { .. })
+            && (session.starts_with("trae:") || session.starts_with("cursor:"))
+        {
             eprintln!("Local snapshot only. Some messages may be missing.");
         }
     }

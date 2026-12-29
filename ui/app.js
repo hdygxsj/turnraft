@@ -590,16 +590,17 @@ async function scan(preferred, copy) {
   }
 }
 async function review(row, plan) {
+  const team = row.app === "team";
   const epoch = state.epoch;
   const project = plan.chat.project || row.project;
   let pending;
   try {
-    if (project) pending = await pendingCopies.read(project, [row.key]);
+    if (project && !team) pending = await pendingCopies.read(project, [row.key]);
   } catch {
     pending = { groups: new Map(), incomplete: true };
   }
-  if (epoch !== state.epoch || state.plan !== plan || state.busy || toolPage ||
-      batchMode || document.querySelector("dialog[open]")) return;
+  if (epoch !== state.epoch || state.busy || document.querySelector("dialog[open]")) return;
+  if (team ? !TeamTransfer.current(row, plan) : state.plan !== plan || toolPage || batchMode) return;
   const { images, hiding } = pendingFilters(pending?.groups || new Map());
   const prior = images.get(row.key);
   const changed = !!pending?.incomplete || (!!prior && prior.version !== plan.version);
@@ -613,11 +614,14 @@ async function review(row, plan) {
   $("write").textContent = t("write");
   $("confirm-title").textContent = t("confirm");
   const count = plan.chat.messages.filter((m) => !m.detail).length;
-  const describe = (count) => $("description").textContent = zh
+  const describe = (count) => $("description").textContent = team
+    ? txt(`将群聊中的 ${count} 条记录复制为新会话，原群聊保持不变。`,
+        `Copy ${count} ${count === 1 ? "record" : "records"} to a new chat. The team chat stays intact.`)
+    : zh
     ? `从 ${names[row.app]} 复制 ${count} 条消息，保留原会话。`
     : `Copy ${count} ${count === 1 ? "message" : "messages"} from ${names[row.app]}. The original stays intact.`;
   const detail = skips(plan);
-  const check = singleCopyReview(row, plan, choose, { hiding, changed, pending });
+  const check = singleCopyReview(row, plan, choose, { hiding: team || hiding, changed, pending });
   function choose(to) {
     const hiding = check.hiding();
     const excluded = hiding ? [] : edits.numbers(row.key);
@@ -690,7 +694,7 @@ async function review(row, plan) {
         done.returnValue = "";
         done.onclose = () => {
           if (done.returnValue === "view") viewCopy(r);
-          else scan(row.key);
+          else if (!team) scan(row.key);
         };
         done.showModal();
       } catch (e) {
@@ -822,9 +826,10 @@ function messageCount(n) {
 }
 
 function viewCopy(copy) {
+  if (toolPage === "teams") setTool(null);
   return scan(copy.app + ":" + copy.id, copy);
 }
-$("error").onclose = () => scan(state.key);
+$("error").onclose = () => { if (toolPage !== "teams") scan(state.key); };
 $("reload").onclick = refreshPage;
 $("diagnostics").onclick = showDiagnostics;
 $("search").oninput = filterList;

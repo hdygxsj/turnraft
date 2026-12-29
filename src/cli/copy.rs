@@ -9,6 +9,7 @@ use turnraft::{CodexCopyTarget, CopyReview, Library, Preview};
 
 #[derive(clap::Args)]
 pub struct CopyArgs {
+    /// Session key or team:RUN_ID for a finished Turnraft group chat
     pub session: String,
     #[arg(long)]
     to: String,

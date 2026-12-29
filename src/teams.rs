@@ -8,8 +8,10 @@ mod followups;
 mod orders;
 mod runner;
 mod search;
+mod snapshot;
 mod summary;
 mod thread_links;
+mod transfer;
 mod usage;
 mod visibility;
 use crate::config::{private_dir, write_file};
@@ -17,6 +19,8 @@ use anyhow::{bail, ensure, Context, Result};
 pub use followups::claude_resume;
 pub use runner::shutdown;
 pub(crate) use runner::{cli_available, locate};
+pub use transfer::TeamRecord;
+pub(crate) use transfer::{same_workspace, Gate};
 pub use visibility::{CodexCheck, CodexStatus};
 
 pub(crate) fn native_chat_default() -> bool {

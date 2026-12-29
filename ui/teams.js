@@ -1531,6 +1531,8 @@ function helpRequest(job, event, help, quotable, jump) {
 function renderConversation(job, team, clients) {
   const live = teamBusy(job.state);
   const controls = group();
+  if (["done", "failed", "cancelled", "interrupted"].includes(job.state))
+    controls.append(TeamTransfer.trigger(job));
   if (live || job.state === "review")
     controls.append(
       button(txt("取消任务", "Cancel task"), async () => {

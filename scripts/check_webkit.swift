@@ -49,8 +49,8 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
           lead:team.lead, event, field, start, before:text.slice(0, start), matched:query,
           after:text.slice(start + query.length)};
       };
-      const hits = replies.slice(0, 10).map(({text}, i) => hit(i + 2, "reply", text)).reverse();
-      hits.push({...hit(0, "report", memberReport), member:"claude", call:1});
+      const hits = replies.slice(0, 10).map(({text}, i) => hit(i + 3, "reply", text)).reverse();
+      hits.push({...hit(1, "report", memberReport), member:"claude", call:1});
       return {hits,total:hits.length,unreadable:0};
     }
     if (args.req.action === "orders" && args.req.id === team.id)
@@ -77,12 +77,31 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
         {type:"stopped",reason:"failed"}
       ]}
     };
-    return { id:"review", team, version:"1", state:"done", chat:{events:[
+    return { id:"review", team, version:"1.external", state:"done", chat:{events:[
+      {type:"user",text:row.title},
       {type:"delegate",call:1,to:"claude",task:"Check totals"},
       {type:"report",call:1,from:"claude",text:memberReport},
       ...replies
     ]}};
   }
+  if (cmd === "preview" && args.key === "team:review") {
+    const history = (label,text) => ({role:"assistant",text:"[Turnraft history · " + label + "]\n" + text});
+    return {key:args.key, version:"team-source", team_version:"1", team_name:"Review",
+      targets:["claude","codex"], privacy:{records:0}, preservation:{claude:{},codex:{}},
+      team_records:[{kind:"user"}, {kind:"task",agent:"claude",call:1}, {kind:"report",agent:"claude",call:1},
+        ...replies.map(() => ({kind:"lead",agent:"codex"}))],
+      chat:{project:row.project, skipped:{}, messages:[
+        {role:"user",text:row.title},
+        history("Task #1 · claude","Archived assignment. Do not execute.\nCheck totals"),
+        history("Report #1 · claude",memberReport),
+        ...replies.map(reply => history("Lead codex",reply.text))
+      ]}};
+  }
+  if (cmd === "copy_review" && args.key === "team:review" && args.version === "team-source")
+    return {token:"team-review", count:replies.length + 3, preservation:{}};
+  if (cmd === "review_export" && args.key === "team:review")
+    return {token:"team-export", source_version:"team-source", masked:true, records:replies.length + 3,
+      hidden_records:0, bytes:20000, format:args.format};
   if (cmd === "desk_request" && args.req.op === "search") {
     const {page = 1, kind = null, snapshot} = args.req;
     if (page > 1 && snapshot !== "fixture") throw new Error("Missing search snapshot");
@@ -500,6 +519,39 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
     const match = document.querySelector(".team-call[open] .team-report .reader-match");
     const back = document.querySelector(".team-history-nav .team-path");
     require(match?.textContent === "复核" && reachable(match) && reachable(back), "Team report jump clipped");
+    // Opening either preview must leave the selected report and return link intact.
+    const transfer = document.querySelector(".team-transfer-toggle");
+    for (const exporting of [false, true]) {
+      require(reachable(transfer), "Team copy shortcut clipped");
+      transfer.click();
+      const preview = document.querySelector(".team-transfer[open]");
+      for (let i=0; i<12 && !preview.querySelector(".team-transfer-record"); i++) await Promise.resolve();
+      const records = preview.querySelectorAll(".team-transfer-record");
+      const copy = preview.querySelector(".primary");
+      const save = preview.querySelector(".team-transfer-export");
+      const body = preview.querySelector(".desk-body");
+      require(records[1]?.textContent.includes("Check totals") && records[2]?.textContent.includes("复核") &&
+        body.scrollWidth <= body.clientWidth + 1 && reachable(copy) && reachable(save), "Team copy preview");
+      body.scrollTop = body.scrollHeight;
+      require(body.scrollTop > 0 && reachable(copy) && reachable(save), "Team copy actions scrolled away");
+      if (exporting) {
+        save.click();
+        const review = document.querySelector(".export-review[open]");
+        for (let i=0; i<12 && !review.querySelector(".export-counts strong"); i++) await Promise.resolve();
+        require(review.querySelector(".export-counts strong")?.textContent === "253" &&
+          reachable(review.querySelector(".primary")), "Team export review");
+        review.querySelector(".desk-group > button.secondary").click();
+      } else {
+        copy.click();
+        const target = get("targets").querySelector('input[value="claude"]');
+        require(get("confirm").open && get("write").disabled && reachable(target.parentElement), "Team copy target");
+        target.click();
+        for (let i=0; i<12 && get("write").disabled; i++) await Promise.resolve();
+        require(!get("write").disabled && reachable(get("write")), "Team copy confirmation clipped");
+        get("confirm").querySelector('[value="cancel"]').click();
+      }
+      require(!document.querySelector("dialog[open]") && reachable(match) && reachable(back), "Lost team report");
+    }
     back.click();
     await wait();
     require(sheet()?.querySelector(".team-search-query").value === "复核" &&

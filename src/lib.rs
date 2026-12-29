@@ -129,6 +129,12 @@ pub struct Preview {
     pub preservation: std::collections::BTreeMap<&'static str, Preservation>,
     pub key: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_records: Option<Vec<teams::TeamRecord>>,
     pub chat: Chat,
     pub targets: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +157,8 @@ pub struct Receipt {
 }
 
 pub struct Library {
+    // Explicit Turnraft records are local-only and never enter the agent catalog.
+    team_home: Option<PathBuf>,
     codex_target: Option<CodexCopyTarget>,
     journal: copies::Journal,
     homes: HashMap<&'static str, PathBuf>,
@@ -186,6 +194,7 @@ fn desktop_config_root(base: &Path) -> PathBuf {
 impl Library {
     pub fn new(claude: PathBuf, codex: PathBuf) -> Self {
         Self {
+            team_home: None,
             journal: copies::Journal::default(),
             overrides: HashMap::new(),
             codex_target: None,
@@ -304,6 +313,21 @@ impl Library {
     }
 
     pub fn preview(&self, key: &str) -> Result<Preview> {
+        if let Some(id) = key.strip_prefix("team:") {
+            let source = self.team_source(id)?;
+            let mut plan = self.plan(
+                key,
+                "team",
+                source.chat,
+                source.version,
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+            )?;
+            plan.team_version = Some(source.team_version);
+            plan.team_name = Some(source.team_name);
+            plan.team_records = Some(source.records);
+            return Ok(plan);
+        }
         Scan::new(self).recheck(key)
     }
 
@@ -326,6 +350,7 @@ impl Library {
         } else if !chat.project.is_absolute()
             || chat.project.parent().is_none()
             || !chat.project.is_dir()
+            || (source == "team" && !teams::same_workspace(&chat.project))
         {
             Some("missing_project")
         } else {
@@ -401,6 +426,9 @@ impl Library {
             preservation,
             key: key.to_string(),
             version,
+            team_version: None,
+            team_name: None,
+            team_records: None,
             chat,
             targets,
             opencode_project_required,
@@ -436,7 +464,8 @@ impl Library {
             "Destination not available for this session"
         );
         let route = self.route(&plan, self.family(index, &plan)?, to)?;
-        let slot = index.slot(route, policy)?;
+        let mut slot = index.slot(route, policy)?;
+        slot.team = self.team_gate(&plan.key, &plan.version)?;
         let preservation = plan
             .preservation
             .remove(to)

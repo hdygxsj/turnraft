@@ -184,16 +184,28 @@ pub(super) fn id_digest(id: &str) -> Fingerprint {
 }
 
 impl Library {
-    pub(super) fn family(&self, index: &Index, plan: &Preview) -> Result<Family> {
-        let (app, id) = plan.key.split_once(':').context("Invalid source")?;
-        let source = self
+    fn copy_source_root(&self, app: &str) -> Result<PathBuf> {
+        if app == "team" {
+            return Ok(self
+                .team_home
+                .as_ref()
+                .context("Team chat unavailable")?
+                .join(".turnraft/teams")
+                .canonicalize()?);
+        }
+        Ok(self
             .homes
             .get(app)
             .context("Missing source")?
-            .canonicalize()?;
+            .canonicalize()?)
+    }
+
+    pub(super) fn family(&self, index: &Index, plan: &Preview) -> Result<Family> {
+        let (app, id) = plan.key.split_once(':').context("Invalid source")?;
+        let source = self.copy_source_root(app)?;
         let home = digest((app, source, &plan.chat.project))?;
         let original = id_digest(id);
-        let content = if ADAPTERS.iter().any(|a| a.name() == app) {
+        let content = if app == "team" || ADAPTERS.iter().any(|a| a.name() == app) {
             plan.chat.content_version()?
         } else {
             plan.version.clone()
@@ -251,11 +263,7 @@ impl Library {
 
     pub(super) fn route(&self, plan: &Preview, family: Family, to: &str) -> Result<Route> {
         let (app, _) = plan.key.split_once(':').context("Invalid source")?;
-        let source = self
-            .homes
-            .get(app)
-            .context("Missing source")?
-            .canonicalize()?;
+        let source = self.copy_source_root(app)?;
         let destination = self
             .homes
             .get(to)
@@ -357,6 +365,7 @@ impl Index {
             _ => bail!("Copy record changed. Review your selection again."),
         }
         Ok(Slot {
+            team: None,
             db: self.db.as_ref().context("Copy history unavailable")?,
             route,
             old,
@@ -366,6 +375,7 @@ impl Index {
 }
 
 pub(super) struct Slot<'a> {
+    pub(super) team: Option<teams::Gate>,
     db: &'a Connection,
     route: Route,
     old: Option<String>,
@@ -424,6 +434,13 @@ impl Slot<'_> {
         if let Some(hash) = coverage {
             tx.execute("INSERT INTO coverage(fingerprint) VALUES(?1)", [hash])?;
         }
+        // Check after the destination reader has verified the exact output,
+        // for both file and database writers. Hold until publication ends.
+        let _guard = self
+            .team
+            .as_ref()
+            .map(|gate| gate.check(true))
+            .transpose()?;
         tx.commit()?;
         if let Err(error) = write() {
             // Leave later successful claims intact if another writer won.

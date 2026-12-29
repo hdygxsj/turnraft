@@ -18,6 +18,7 @@ function exportKind(kind) {
 }
 
 function exportDialog(r, added = null, showAdded = null) {
+  const team = r.app === "team";
   const scope = added ? { addedVersion: added.version } : {};
   const x = sheet(added ? txt("导出新增记录", "Export additions") : t("exportChat"));
   x.d.classList.add("export-review");
@@ -26,12 +27,13 @@ function exportDialog(r, added = null, showAdded = null) {
     ["html", "HTML"],
     ["json", "JSON"],
   ], "md", refresh, { label: txt("导出格式", "Export format") });
-  const options = group(badge(r.app), format);
+  const options = group(team ? group(icon("teams"), el("strong", "", txt("群聊", "Team chat"))) : badge(r.app), format);
   const summary = el("div", "export-counts");
   summary.setAttribute("aria-live", "polite");
   const notice = el("p", "export-warning");
   const masking = tick(
-    txt("隐藏敏感记录、关联工具和主目录路径", "Mask sensitive records, linked tools and home paths"),
+    team ? txt("隐藏敏感记录和主目录路径", "Mask sensitive records and home paths")
+      : txt("隐藏敏感记录、关联工具和主目录路径", "Mask sensitive records, linked tools and home paths"),
     true,
     refresh,
   );
@@ -70,7 +72,7 @@ function exportDialog(r, added = null, showAdded = null) {
       });
       if (saved) x.close();
     } catch (error) {
-      if (added && /Export preview expired|Added records changed|Cannot verify|No added records|Destination unavailable/i.test(String(error))) {
+      if ((added || team) && /Export preview expired|Added records changed|Cannot verify|No added records|Destination unavailable|Team chat unavailable|Finish the team chat/i.test(String(error))) {
         save = saveButton();
         invalidate();
       } else if (/Export preview expired/i.test(String(error))) {
@@ -89,7 +91,8 @@ function exportDialog(r, added = null, showAdded = null) {
     sync();
     summary.replaceChildren();
     clear.hidden = true;
-    x.error.textContent = txt("无法确认新增记录，请关闭窗口后重新核对副本。", "Close this window and verify the copy again.");
+    x.error.textContent = team ? TeamTransfer.expired() :
+      txt("无法确认新增记录，请关闭窗口后重新核对副本。", "Close this window and verify the copy again.");
   }
   function sync() {
     clear.hidden = !selection;
@@ -137,6 +140,10 @@ function exportDialog(r, added = null, showAdded = null) {
     if (!expected?.masked || expected !== review || !x.d.open) return;
     const index = record - (expected.first_record ?? 1);
     if (!Number.isSafeInteger(index) || index < 0 || index >= expected.records) return;
+    if (team) {
+      x.close();
+      return TeamTransfer.open(r, index);
+    }
     if (added) {
       // Only the verified suffix is available in the parent reader.
       let latest;
@@ -210,6 +217,7 @@ function exportDialog(r, added = null, showAdded = null) {
     try {
       const result = await invoke("review_export", {key: r.key, format: format.value, mask, selection, ...scope});
       if (!x.d.open || current !== task) return;
+      if (team && result?.source_version !== r.teamSource) return invalidate();
       if (added
         ? result?.first_record !== added.first_record || result?.records !== added.messages.length
         : result?.first_record != null)
@@ -230,7 +238,7 @@ function exportDialog(r, added = null, showAdded = null) {
       if (!x.d.open || current !== task) return;
       review = null;
       sync();
-      if (added) return invalidate();
+      if (added || team) return invalidate();
       summary.replaceChildren(button(txt("重新核对", "Retry"), refresh));
       x.error.textContent = selection
         ? txt("无法确认原会话。请清除手动选择后重新核对。", "Could not verify this session. Clear the selection and review it again.")
