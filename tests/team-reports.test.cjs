@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { prior, bytes } = require("../ui/team-reports.js");
+const { prior, bytes, repliesTo } = require("../ui/team-reports.js");
 
 const user = {type: "user", text: "Inspect"};
 const task = call => ({type: "delegate", call, to: "codex:2", task: "Read"});
@@ -31,4 +31,13 @@ test("the selection limit counts UTF-8 report bodies only", () => {
   const full = {call:1, from:"codex:2", text:"🔍".repeat(8192)};
   assert.equal(bytes([full]), 32768);
   assert.equal(bytes([full, {text:"字"}]), 32771);
+});
+
+test("only a linked response to this recipient's earlier request is marked", () => {
+  const chat = {help_requests:{1:{}, 2:{}}, help_for:{2:1, 3:2, 4:1, 5:6}};
+  const choices = [report(1), {...report(2),from:"claude"}, report(3), report(4), report(5)];
+  assert.deepEqual([...repliesTo(chat, choices, "codex:2")], [[2, 1]]);
+  assert.deepEqual([...repliesTo(chat, choices, "claude")], [[3, 2]]);
+  assert.deepEqual([...repliesTo(chat, choices.slice(1), "codex:2")], []);
+  assert.deepEqual([...repliesTo(chat, choices, "codex:3")], []);
 });

@@ -17,8 +17,20 @@ function fixture() {
   const { randomUUID } = require("node:crypto");
   const prompt = fs.readFileSync(0, "utf8");
   const en = process.env.LANG === "en";
+  const handback = process.env.TEST_RETURN === "1";
   if (prompt.startsWith("TURNRAFT BRIDGE")) {
-    const { history } = JSON.parse(prompt.split("\n").at(-1));
+    const { history, help_request, help_result } = JSON.parse(prompt.split("\n").at(-1));
+    if (handback && help_request) {
+      if (help_request.call !== 1 || help_request.from !== "claude:2") process.exit(3);
+      return console.log(JSON.stringify({
+        protocol:"turnraft/v1", type:"delegate", to:"claude:3", help_for:1,
+        task: en ? "Test partial refunds." : "补测部分退款的抵扣顺序。",
+      }));
+    }
+    if (handback && history.events.at(-1).type === "report") {
+      require("node:assert/strict").deepEqual(help_result,
+        {request_call:1, requester:"claude:2", report_call:2, from:"claude:3"});
+    }
     const response =
       history.events.at(-1).type === "report"
         ? {
@@ -38,9 +50,17 @@ function fixture() {
   const resume = process.argv.includes("--resume");
   const sessionId = process.argv[process.argv.indexOf(resume ? "--resume" : "--session-id") + 1];
   const dir = process.env.HOME + "/.claude/projects/" + process.cwd().replace(/[^a-zA-Z0-9]/g, "-");
-  const report = en
+  let report = en
     ? "All 12 tests passed."
     : "先应用会员折扣，再扣减优惠券。12 项测试通过。";
+  if (handback && !resume) {
+    report = JSON.parse(prompt.split("\n").at(-1)).call === 1 ? JSON.stringify({
+      protocol:"turnraft/v1", type:"help",
+      text:en ? "The coupon applies last. Refunds are untested." : "先计算会员折扣，再减优惠券。还缺部分退款的验证。",
+      role:en ? "Refund testing" : "退款测试",
+      task:en ? "Check refunds." : "请补测退款用例。",
+    }) : en ? "Partial refunds passed.\nThe coupon was restored once." : "部分退款测试通过。\n优惠券只退回了一次。";
+  }
   fs.mkdirSync(dir, { recursive: true });
   const uuid = randomUUID(),
     cwd = process.cwd();
@@ -93,8 +113,8 @@ function fixture() {
   } else console.log(report);
 }
 
-async function check(browser, en, failed) {
-  const home = join(root, (en ? "en" : "zh") + (failed ? "-failed" : ""));
+async function check(browser, en, failed, handback = false) {
+  const home = join(root, (en ? "en" : "zh") + (failed ? "-failed" : handback ? "-return" : ""));
   const project = join(home, "bookstore");
   const bin = join(home, "bin");
   fs.mkdirSync(project, { recursive: true });
@@ -112,7 +132,11 @@ async function check(browser, en, failed) {
   }});
   fs.writeFileSync(settings, config("route-one"));
   function cli(...args) {
+    return execute(undefined, ...args);
+  }
+  function execute(input, ...args) {
     const out = spawnSync(binary, ["teams", ...args], {
+      input,
       cwd: project,
       encoding: "utf8",
       timeout: 15000,
@@ -121,6 +145,7 @@ async function check(browser, en, failed) {
         PATH: bin + ":/usr/bin:/bin",
         LANG: en ? "en" : "zh",
         TEST_FAILURE: failed ? "1" : "0",
+        TEST_RETURN: handback ? "1" : "0",
       },
     });
     if (args[0] === "member-say" && out.status) throw Error(out.stderr);
@@ -139,15 +164,20 @@ async function check(browser, en, failed) {
     "--lead",
     "claude",
     "--members",
-    "claude:2",
+    handback ? "claude:2,claude:3" : "claude:2",
     ...(en ? ["--write", "claude:2"] : []),
   );
-  const job = cli(
+  let job = cli(
     "chat",
     team.id,
     en ? "Check the totals." : "请让同事复核订单总额。",
     "--auto",
   );
+  if (handback) {
+    assert.equal(job.state, "review");
+    job = cli("approve", job.id, "--version", job.version);
+    assert.equal(job.state, "done");
+  }
   const { id: session, write } = job.chat.claude_threads[1];
   assert.equal(write, en);
   const page = await browser.newPage({
@@ -157,6 +187,7 @@ async function check(browser, en, failed) {
   });
   const opened = [],
     errors = [];
+  const requests = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(6000);
   await page.exposeFunction("bridge", (cmd, args) => {
@@ -171,9 +202,15 @@ async function check(browser, en, failed) {
     const { action, id, call } = args.req;
     if (action === "list") return cli("list");
     if (action === "show") return cli("show", id);
+    requests.push(args.req);
+    if (action === "return-report") {
+      const {excerpt, version, language} = args.req;
+      return execute(excerpt, action, id, "--call", String(call), "--version", version,
+        "--language", language, ...(excerpt === undefined ? [] : ["--excerpt-stdin"]));
+    }
     if (action === "member-say") {
       const {task, version, after_stop, confirm_settings} = args.req;
-      return cli(action, id, "--call", String(call), task, "--version", version,
+      return execute(task, action, id, "--call", String(call), "--message-stdin", "--version", version,
         ...(after_stop ? ["--after-stop"] : []), ...(confirm_settings ? ["--confirm-settings"] : []));
     }
     assert.equal(action, "member-history");
@@ -186,6 +223,12 @@ async function check(browser, en, failed) {
   await page.goto(pathToFileURL(resolve("ui/index.html")).href);
   await page.click("#view-teams");
   await page.click(".team-task");
+  if (handback) {
+    await checkReturn(page, en, job, cli, requests);
+    assert.deepEqual(errors, []);
+    await page.close();
+    return;
+  }
   if (failed) {
     assert.equal(job.state, "failed");
     await page.waitForSelector(".team-call[open] .team-resume-note");
@@ -310,6 +353,87 @@ async function check(browser, en, failed) {
       : "Claude member links, Terminal review and local quoting passed",
   );
 }
+async function checkReturn(page, en, job, cli, requests) {
+  const sender = page.locator('.team-call[data-call="2"]');
+  const transfer = sender.locator(".team-return");
+  const lead = page.locator(".team-chat .team-input");
+  const panel = page.locator(".direct-member[open]");
+  const box = panel.locator(".member-input");
+  const append = page.locator(".member-return-append[open]");
+  const confirm = page.locator(".member-confirm[open]");
+  const send = panel.locator(".member-compose .primary");
+  const shot = async name => {
+    if (!process.env.MEMBER_SCREENSHOTS) return;
+    await page.mouse.move(4, 4);
+    await page.screenshot({path:resolve("target/" + name + (en ? "-en.png" : "-zh.png")),animations:"disabled"});
+  };
+  const report = job.chat.events.find(e => e.type === "report" && e.call === 2).text;
+  const [excerpt, rest] = report.split("\n");
+  await lead.fill(en ? "Unsent note to the lead" : "等待最终复核后再汇总。");
+  const note = await lead.inputValue();
+  await sender.locator("summary").click();
+  assert.equal(await page.locator(".team-return").count(), 1);
+  assert((await transfer.innerText()).includes("Claude Code 2"));
+  await shot("team-return");
+  await transfer.click();
+  await panel.locator(".team-note[role=status]").waitFor();
+  const full = await box.inputValue();
+  assert(full.endsWith("> " + excerpt + "\n> " + rest));
+  assert(full.includes("#2 · claude:3"));
+  assert.equal(requests[0].call, 2);
+  assert.equal(requests[1].call, 1);
+  assert.equal(requests[0].version, job.version);
+  assert.equal(requests.length, 2);
+  assert.equal(await lead.inputValue(), note);
+  assert(await panel.evaluate(d => [d,...d.querySelectorAll(".desk-body,.member-nav,.member-compose")]
+    .every(n => n.scrollWidth <= n.clientWidth + 1) && d.getBoundingClientRect().bottom <= innerHeight));
+  assert(await box.evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+  await shot("team-return-draft");
+  await page.keyboard.press("Escape");
+  await transfer.click();
+  await panel.locator(".team-note[role=status]").waitFor();
+  assert.equal(await box.inputValue(), full);
+  assert.equal(await append.count(), 0);
+  const saved = en ? "Keep this note." : "保留这条备注。";
+  await box.fill(saved);
+  await page.keyboard.press("Escape");
+  async function selectExcerpt() {
+    await sender.locator(".team-report").evaluate((node, length) => {
+      const range = document.createRange();
+      range.setStart(node.firstChild, 0);
+      range.setEnd(node.firstChild, length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }, excerpt.length);
+    await transfer.click();
+    await append.waitFor();
+    assert.equal(requests.at(-2).excerpt, excerpt);
+    assert(!(await append.innerText()).includes(rest));
+  }
+  await selectExcerpt();
+  await append.locator(".secondary").click();
+  assert.equal(await box.inputValue(), saved);
+  await page.keyboard.press("Escape");
+  await selectExcerpt();
+  await append.locator(".primary").click();
+  const task = await box.inputValue();
+  assert(task.startsWith(saved + "\n\n") && task.endsWith("> " + excerpt) && !task.includes(rest));
+  await send.click();
+  await confirm.waitFor();
+  assert.equal(await confirm.locator(".team-text").textContent(), task);
+  assert.equal(requests.filter(r => r.action === "member-say").length, 0);
+  await confirm.locator(".primary").click();
+  await panel.locator(".member-turn .team-answer").waitFor();
+  assert.equal(requests.filter(r => r.action === "member-say").length, 1);
+  const page1 = cli("member-history", job.id, "--call", "1");
+  assert.equal(page1.thread_id, job.chat.claude_threads[1].id);
+  assert.equal(page1.turns[0].messages[0].text, task);
+  assert.equal(cli("member-history", job.id, "--call", "2").total, 0);
+  assert.equal(await lead.inputValue(), note);
+  assert.deepEqual(cli("show", job.id), job);
+  console.log(en ? "en" : "zh", "full report, excerpt, draft merge, private thread and lead isolation passed");
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath:
@@ -321,6 +445,7 @@ async function main() {
     for (const en of [false, true]) {
       await check(browser, en, false);
       await check(browser, en, true);
+      await check(browser, en, false, true);
     }
   } finally {
     await browser.close();

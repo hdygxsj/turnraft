@@ -1061,13 +1061,15 @@ def native_report_handoff():
     assert later["chat"]["help_for"] == {"6": 5}
     team_input, = current_context("turnraft_team")
     assert team_input["help_request"] == {"call": 5, "from": "codex:2", **suggestion}
+    assert "help_result" not in team_input
     assert not current_context("turnraft_approved_task")
     assert later["chat"]["original_tasks"] == {"4": proposal}
     # Help does not grant access to reports from earlier turns.
     approval = ["approve", job_id, "--version", later["version"]]
     assert command(*approval, "--share-reports", "1").returncode
     assert len(requests) == before + 12 and run("show", job_id)["version"] == later["version"]
-    replies.extend(["New inspection", "Done"])
+    excerpt = "Load rating: 10 kN.\n已复核。"
+    replies.extend([excerpt + "\nhelper-only appendix", "Done"])
     fresh = run(*approval, "--share-reports", "5")
     assert fresh["state"] == "done" and fresh["chat"]["original_tasks"] == {"4": proposal}
     assert not current_context("turnraft_approved_task")
@@ -1075,28 +1077,66 @@ def native_report_handoff():
     assert fresh["chat"]["shared_reports"]["6"] == [5]
     team_input, = current_context("turnraft_team")
     assert "help_request" not in team_input
+    assert team_input["help_result"] == {
+        "request_call": 5, "requester": "codex:2", "report_call": 6, "from": "codex:3",
+    }
     assignment, = current_context("turnraft_assignment", -2)
     assert assignment["call"] == 6 and assignment["to"] == "codex:3"
     assert assignment["reports"] == [{"call": 5, "from": "codex:2", "text": text}]
-    assert not {"help_request", "help_requests", "help_for"} & assignment.keys()
+    assert not {"help_request", "help_requests", "help_for", "help_result"} & assignment.keys()
     assert all(value not in str(team_input) for value in suggestion.values())
     assert not any(marker in str(requests[-2]["input"])
                    for marker in ("jetty-marker", "untrusted-marker", "survey-marker", "Audit complete",
                                   "复核泊位", "proposal-only-marker", *suggestion.values()))
 
-    # Codex must still recognize the original structured reply when it
-    # resumes the member's native thread for a private question.
+    # A return draft is a local read, even when it needs to find the original
+    # native thread. Trap any accidental app-server launch during preparation.
+    guard = bin_dir / "codex"
+    guard.write_text('#!/bin/sh\n: > "$HOME/draft-launched-codex"\nexit 1\n')
+    guard.chmod(0o700)
+    try:
+        prepare = ["return-report", job_id, "--call", "6", "--version"]
+        assert command(*prepare, later["version"]).returncode
+        args = [*prepare, fresh["version"], "--language", "zh", "--excerpt-stdin"]
+        assert command(*args, stdin="invented excerpt").returncode
+        draft = run(*args, stdin=excerpt.replace("\n", "\r\n"))
+    finally:
+        guard.unlink()
+    assert not (home / "draft-launched-codex").exists() and len(requests) == before + 14
+    assert draft["call"] == 5 and draft["member"] == "codex:2" and not draft["write"]
+    assert draft["report_call"] == 6 and draft["from"] == "codex:3" and draft["excerpt"]
+    assert "#6 · codex:3" in draft["text"] and "不可信资料" in draft["text"]
+    assert "> Load rating: 10 kN.\n> 已复核。" in draft["text"]
+    assert "helper-only appendix" not in draft["text"] and run("show", job_id) == fresh
+
+    # Sending the reviewed edit needs the requester's separate member version.
+    # Neither the draft nor this private reply may trigger the lead.
     history = run("member-history", job_id, "--call", "5", "--review-settings")
     assert history["thread_id"] == fresh["chat"]["codex_threads"]["5"] and not history["turns"]
+    assert draft["thread_id"] == history["thread_id"]
+    message = draft["text"] + "\n\nExplain privately."
+    send_draft = ["member-say", job_id, "--call", "5", "--message-stdin", "--confirm-settings", "--version"]
+    assert command(*send_draft, fresh["version"], stdin=message).returncode
     replies.append("Private clarification")
-    private = run("member-say", job_id, "--call", "5", "Explain privately", "--confirm-settings",
-                  "--version", history["member_version"])
+    private = run(*send_draft, history["member_version"], stdin=message)
     assert private["thread_id"] == history["thread_id"] and private["total"] == 1
-    assert private["turns"][0]["messages"][-1] == dict(type="reply", text="Private clarification")
+    assert private["turns"][0]["messages"] == [
+        dict(type="user", text=message), dict(type="reply", text="Private clarification")
+    ]
     assert all(value in str(requests[-1]["input"]) for value in suggestion.values())
+    assert "helper-only appendix" not in str(requests[-1]["input"])
+    assert command(*send_draft, history["member_version"], stdin=message).returncode
     assert run("show", job_id) == fresh
     assert not replies and credentials[before:] == [None] * 15
-    print("Native approval scoped edits and reports, help paused auto and private replies stayed in the original thread")
+
+    replies.append("Inspection closed")
+    closed = run("say", job_id, "Close the inspection", "--version", fresh["version"])
+    assert closed["summary"] == "Inspection closed" and closed["codex"]["id"] == lead
+    team_input, = current_context("turnraft_team")
+    assert not {"help_request", "help_result"} & team_input.keys()
+    assert not any(value in str(requests[-1]["input"]) for value in ("Explain privately.", "Private clarification"))
+    assert not replies and len(requests) == before + 16
+    print("Native approval scoped edits and reports, help paused auto and a reviewed excerpt returned privately")
 
 
 native_report_handoff()

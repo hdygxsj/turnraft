@@ -84,19 +84,29 @@ impl Conversation {
         }
     }
 
-    fn latest_help<'a>(&'a self, events: &'a [Event]) -> Option<(usize, &'a str, &'a Request)> {
+    pub(super) fn latest_help<'a>(
+        &'a self,
+        events: &'a [Event],
+    ) -> Option<(usize, &'a str, &'a Request)> {
         let [.., Event::Delegate { call, to, .. }, Event::Report {
             call: reported,
             from,
-            ..
+            text,
         }] = events
         else {
             return None;
         };
-        if call != reported || from != to {
+        let request = self.help_requests.get(call)?;
+        if call != reported
+            || from != to
+            || text.trim().is_empty()
+            || text.contains('\0')
+            || !guests::valid_role(&request.role)
+            || !edits::valid_task(&request.task)
+        {
             return None;
         }
-        Some((*call, from, self.help_requests.get(call)?))
+        Some((*call, from, request))
     }
 
     pub(super) fn offer_help(&self, input: &mut Value) -> &'static str {

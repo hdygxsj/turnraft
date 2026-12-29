@@ -90,6 +90,22 @@ pub enum TeamCommand {
     },
     /// Review assignments, progress or the final answer
     Show { run: String },
+    /// Draft a private follow-up to the original member who asked for help. Does not send
+    ReturnReport {
+        run: String,
+        /// Number of the helper's completed assignment
+        #[arg(long)]
+        call: usize,
+        /// Current conversation version from teams show
+        #[arg(long)]
+        version: String,
+        /// Quote the exact excerpt provided on stdin instead of the full report
+        #[arg(long)]
+        excerpt_stdin: bool,
+        /// Language of the introduction. The report keeps its original language
+        #[arg(long, default_value = "en", value_parser = ["en", "zh"])]
+        language: String,
+    },
     /// Send one private follow-up to a Codex, Claude Code or OpenCode member using the reviewed member_version
     MemberSay {
         /// Acknowledge the interrupted request is still in the model's context
@@ -101,7 +117,11 @@ pub enum TeamCommand {
         run: String,
         #[arg(long)]
         call: usize,
-        message: String,
+        #[arg(required_unless_present = "message_stdin")]
+        message: Option<String>,
+        /// Read the reviewed private message from stdin (UTF-8, up to 32 KiB)
+        #[arg(long, conflicts_with = "message")]
+        message_stdin: bool,
         #[arg(long)]
         version: String,
     },
@@ -188,6 +208,16 @@ pub enum TeamCommand {
     /// Remove a group without removing its run history
     Remove { team: String },
 }
+fn stdin_text(limit: usize, label: &str) -> Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "{label}: maximum {limit} UTF-8 bytes");
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("{label}: expected UTF-8 text"))
+}
+
 pub fn run(cmd: TeamCommand) -> Result<()> {
     use TeamCommand::*;
     let req = match cmd {
@@ -263,14 +293,39 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         }
         Codex { run } => json!({"action":"codex","id":run}),
         Show { run } => json!({"action":"show","id":run}),
+        ReturnReport {
+            run,
+            call,
+            version,
+            excerpt_stdin,
+            language,
+        } => {
+            let mut request = json!({"action":"return-report","id":run,"call":call,
+                "version":version,"language":language});
+            if excerpt_stdin {
+                request["excerpt"] = json!(stdin_text(128 * 1024, "Invalid report return")?);
+            }
+            request
+        }
         MemberSay {
             after_stop,
             confirm_settings,
             run,
             call,
             message,
+            message_stdin,
             version,
         } => {
+            let message = if message_stdin {
+                let text = stdin_text(32768, "Invalid private message")?;
+                ensure!(
+                    !text.contains('\0'),
+                    "Invalid private message: unexpected NUL"
+                );
+                text
+            } else {
+                message.ok_or_else(|| anyhow::anyhow!("Missing private message"))?
+            };
             json!({"action":"member-say","after_stop":after_stop,"confirm_settings":confirm_settings,"id":run,"call":call,"task":message,"version":version})
         }
         MemberHistory {
@@ -304,16 +359,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             let mut request = json!({"action":"approve","id":run,"version":version,"invite":invite,
                 "allow_write":allow_write,"share_reports":share_reports,"confirm_destination":confirm_destination});
             if task_stdin {
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                std::io::stdin().take(8193).read_to_end(&mut bytes)?;
-                ensure!(
-                    bytes.len() <= 8192,
-                    "Invalid task edit: maximum 8192 UTF-8 bytes"
-                );
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| anyhow::anyhow!("Invalid task edit: expected UTF-8 text"))?;
-                request["task_override"] = json!(text);
+                request["task_override"] = json!(stdin_text(8192, "Invalid task edit")?);
             }
             request
         }

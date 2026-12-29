@@ -52,6 +52,8 @@ async function check(browser, en) {
         "Added a test for the exact coupon threshold.",
       ),
     },
+    { type: "delegate", call: 3, to: "claude", task: local("复核新增测试。", "Review the new test.") },
+    { type: "report", call: 3, from: "claude", text: local("复核通过。", "Verified.") },
   );
   events.push({ type: "reply", text: "Latest answer" });
   const job = {
@@ -61,6 +63,7 @@ async function check(browser, en) {
     state: "done",
     chat: {
       events, help_for: {2:1},
+      shared_reports: {3:[2]},
       help_requests: {1:{role:"Regression tester", task:"Test " + "x".repeat(8187)}},
     },
     desktop: { messages: [
@@ -194,6 +197,12 @@ async function check(browser, en) {
   await active.locator(".team-help-link").click();
   await helper.locator("summary").waitFor();
   assert.equal(await active.count(), 0);
+  const followup = page.locator('.team-call[data-call="3"]');
+  await followup.locator("summary").click();
+  await followup.locator(".team-attachments button").click();
+  assert.match(await page.locator(".team-return-marker").innerText(), /#1$/);
+  assert.equal(await page.locator(".team-report-source").count(), 1);
+  await page.keyboard.press("Escape");
   await helper.locator(".team-help-link").press("Enter");
   assert(await active.locator(".team-help").evaluate(n => n === document.activeElement));
   assert.equal(await draft.inputValue(), saved);

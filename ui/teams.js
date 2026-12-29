@@ -1685,6 +1685,7 @@ function renderConversation(job, team, clients) {
       const text = el("p", "team-text team-report", report);
       detail.append(text);
       if (quotable) detail.append(teamQuoteButton(job, e.to, e.call, text));
+      if (quotable && requester && sameTeam) TeamReturn.render(detail, job, e, requester, text);
       if (help) {
         detail.classList.add("team-requesting");
         detail.append(helpRequest(job, e, help, quotable, jump));

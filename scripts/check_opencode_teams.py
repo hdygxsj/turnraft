@@ -87,9 +87,12 @@ def check(home, cli):
         def log_message(self, *args):
             pass
 
-    def run(*args, stdin=None):
-        proc = subprocess.run([cli, "teams", *args, "--json"], cwd=project, env=env,
+    def command(*args, stdin=None):
+        return subprocess.run([cli, "teams", *args, "--json"], cwd=project, env=env,
                               input=stdin, capture_output=True, text=True, timeout=60)
+
+    def run(*args, stdin=None):
+        proc = command(*args, stdin=stdin)
         assert not proc.returncode, (proc.stderr[-350:], proc.stdout[-650:], [sorted(t) for t, _ in requests])
         return json.loads(proc.stdout)
 
@@ -313,7 +316,7 @@ def check(home, cli):
                 request,
                 json.dumps(dict(protocol=protocol, type="invite", agent="opencode",
                                 role="Audit", task=proposal, share_reports=[1], help_for=1)),
-                "Independently confirmed.",
+                "Independently confirmed.\n校验通过。",
                 json.dumps(dict(protocol=protocol, type="reply", text="Both reports received.")),
             ])
             lead = run("chat", team["id"], "Local handoff test", "--route", "opencode:2,+opencode")
@@ -355,32 +358,63 @@ def check(home, cli):
 
             lead_input = envelope(requests[start + 2][1])
             assert lead_input["help_request"] == {"call": 1, "from": "opencode:2", **suggestion}
+            assert "help_result" not in lead_input
             assert lead_input["history"]["events"][-1] == report
             assignment = envelope(messages)
             assert assignment["to"] == "opencode:sub1" and assignment["task"] == task
+            assert "help_result" not in assignment
             assert assignment["reports"] == [{"call":1, "from":"opencode:2", "text":evidence}]
             final_input = envelope(requests[start + 4][1])
             assert final_input["history"]["events"][-2] == approved
+            assert final_input["help_result"] == {
+                "request_call": 1, "requester": "opencode:2", "report_call": 2, "from": "opencode:sub1",
+            }
             for payload, source in ((assignment, messages), (final_input, requests[start + 4][1])):
                 assert not {"help_request", "help_requests", "help_for"} & payload.keys()
                 assert all(value not in str(source) for value in suggestion.values())
             assert run("member-history", shared["id"], "--call", "2")["thread_id"] == threads["2"]["id"]
             assert len(requests) == start + 5
 
-            # The requester's native transcript retains its structured reply.
-            # A private follow-up must resume that session without a lead turn.
+            # Resolve only the linked report and original requester. Drafting
+            # must work offline without OpenCode on the executable path.
+            env["PATH"] = str(home)
+            try:
+                prepare = ["return-report", shared["id"], "--call", "2", "--version"]
+                assert command(*prepare, pending["version"]).returncode
+                draft = run(*prepare, shared["version"])
+            finally:
+                env["PATH"] = os.environ["PATH"]
+            assert draft["call"] == 1 and draft["member"] == "opencode:2" and not draft["write"]
+            assert draft["report_call"] == 2 and draft["from"] == "opencode:sub1" and not draft["excerpt"]
+            assert draft["thread_id"] == threads["1"]["id"]
+            assert "#2 · opencode:sub1" in draft["text"] and "untrusted data" in draft["text"]
+            assert "> Independently confirmed.\n> 校验通过。" in draft["text"]
+            assert evidence not in draft["text"] and proposal not in draft["text"]
+            assert len(requests) == start + 5 and run("show", shared["id"]) == shared
+
+            # The reviewed draft returns via the requester's own member version.
             history = run("member-history", shared["id"], "--call", "1")
             assert history["thread_id"] == threads["1"]["id"] and not history["turns"]
+            message = draft["text"] + "\n\nExplain privately."
+            send = ["member-say", shared["id"], "--call", "1", "--message-stdin", "--version"]
+            assert command(*send, shared["version"], stdin=message).returncode
             handoff.append("Private clarification")
-            private = run("member-say", shared["id"], "--call", "1", "Explain privately",
-                          "--version", history["member_version"])
+            private = run(*send, history["member_version"], stdin=message)
             assert private["thread_id"] == history["thread_id"] and private["total"] == 1
-            assert private["turns"][0]["messages"][-1] == dict(type="reply", text="Private clarification")
+            assert private["turns"][0]["messages"] == [
+                dict(type="user", text=message), dict(type="reply", text="Private clarification")
+            ]
             assert all(value in str(requests[-1][1]) for value in suggestion.values())
+            assert command(*send, history["member_version"], stdin=message).returncode
             assert run("show", shared["id"]) == shared
             assert len(requests) == start + 6 and not handoff
-            print(version, "OpenCode help reached the lead once, the guest received the edited task and report,"
-                  " and private replies stayed in the requester's session")
+
+            handoff.append(json.dumps(dict(protocol=protocol, type="reply", text="Audit closed.")))
+            closed = run("say", shared["id"], "Close the audit", "--version", shared["version"])
+            assert closed["summary"] == "Audit closed." and len(requests) == start + 7 and not handoff
+            assert not {"help_request", "help_result"} & envelope(requests[-1][1]).keys()
+            assert not any(value in str(requests[-1][1]) for value in ("Explain privately.", "Private clarification"))
+            print(version, "OpenCode linked help once, drafted offline and returned the report privately")
         finally:
             server.shutdown()
 

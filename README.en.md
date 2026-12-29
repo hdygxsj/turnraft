@@ -283,7 +283,7 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 ## Multi-agent chat
 
-**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. The lead can invite up to four more subagents per chat, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. By default, each member receives its own assignment and can see changes in the shared workspace.
+**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. Each chat can have up to four additional subagents at a time, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. Each user message allows up to four assignments, including the first task for each new helper. By default, each member receives its own assignment and can see changes in the shared workspace.
 
 **Let the lead choose a helper.** Describe the task in chat. The lead can assign a teammate or propose a new instance. Even with just a Codex lead, you can ask for a second opinion.
 
@@ -292,6 +292,8 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 Check the client, role and task, then select **Invite and run**. Subagents start with read-only access by default and need approval for every assignment. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
 
 **Members can [ask for help](docs/team-help-en.png).** A reviewer who spots a gap in refund coverage can ask the lead for a tester. The lead can assign an existing teammate, propose a new subagent or answer you directly. Select **View request** on the proposed assignment to read the original report. You approve the next assignment and choose any reports to share.
+
+**Hand the results back.** The lead can assign a new review to the requester. Select **Attach reports** to include the test results. To continue in the requester's original Codex, Claude Code or OpenCode thread, choose **Return to** on the helper's report. Review the full report or a selected excerpt in the [private draft](docs/team-return-draft-en.png) before sending.
 
 **Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 

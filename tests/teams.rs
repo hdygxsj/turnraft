@@ -2955,9 +2955,27 @@ fi
         serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
     }
 
+    fn piped(f: &Fixture, args: &[&str], text: impl AsRef<[u8]>) -> std::process::Output {
+        use std::io::Write;
+        let mut child = f
+            .cmd()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_ref())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
     mod task_edits {
         use super::*;
-        use std::io::Write;
 
         // None means validation must fail before the run starts. An accepted
         // edit can still result in a failed worker or lead turn.
@@ -2968,22 +2986,9 @@ fi
             text: impl AsRef<[u8]>,
             expected: Option<&str>,
         ) -> Value {
-            let mut child = f
-                .cmd()
-                .args(approve(job, flags))
-                .arg("--task-stdin")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(text.as_ref())
-                .unwrap();
-            let out = child.wait_with_output().unwrap();
+            let mut args = approve(job, flags);
+            args.push("--task-stdin");
+            let out = piped(f, &args, text);
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(!error.contains("private draft"));
             let Some(state) = expected else {
@@ -3156,6 +3161,21 @@ fi
         }
     }
 
+    fn private_claude_rows(f: &Fixture, id: &str, question: &str, reply: &str) -> String {
+        let mut rows = String::new();
+        let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
+        for (role, content) in [("user", question), ("assistant", reply)] {
+            let uuid = uuid::Uuid::new_v4().to_string();
+            let row = json!({
+                "sessionId":id, "cwd":f.project, "type":role, "parentUuid":parent,
+                "uuid":uuid, "message":{"role":role,"content":content,"stop_reason":"end_turn"}
+            });
+            rows += &format!("{row}\n");
+            parent = uuid;
+        }
+        rows
+    }
+
     mod help_requests {
         use super::*;
 
@@ -3232,6 +3252,10 @@ fi
             let input = lead_input(&f);
             assert_eq!(input["help_request"]["call"], 2);
             assert_eq!(input["help_request"]["task"], "later audit");
+            assert_eq!(
+                input["help_result"],
+                json!({"request_call":1,"requester":"codex:sub1","report_call":2,"from":"codex:sub2"})
+            );
             assert!(!input.to_string().contains("suggested"));
             fs::write(&report, "verified").unwrap();
             let done = f.call(&approve(&third, &["--share-reports", "2"]));
@@ -3240,10 +3264,20 @@ fi
                 json!([{"call":2,"from":"codex:sub2","text":"need another check"}])
             );
             assert!(lead_input(&f).get("help_request").is_none());
+            assert_eq!(
+                lead_input(&f)["help_result"],
+                json!({"request_call":2,"requester":"codex:sub2","report_call":3,"from":"codex:3"})
+            );
             let again = f.call(&follow_up(&done));
             assert_eq!(again["chat"]["help_for"], json!({"2":1,"3":2}));
             let input = lead_input(&f).to_string();
-            for private in ["help_request", "help_for", "suggested audit", "later audit"] {
+            for private in [
+                "help_request",
+                "help_result",
+                "help_for",
+                "suggested audit",
+                "later audit",
+            ] {
                 assert!(!input.contains(private));
             }
             assert_eq!(workers(&f), 3);
@@ -3335,8 +3369,7 @@ fi
             assert_eq!(workers(&f), 4);
         }
 
-        #[test]
-        fn claude_guest_history_binds_the_original_help_even_after_splitting_the_report() {
+        fn claude_requester(decision: &str) -> (Fixture, Value) {
             let (f, team) = claude_fixture(true, false);
             // Native storage contains the complete JSON while the job stores
             // its text and its help suggestion separately.
@@ -3356,8 +3389,9 @@ fi
             let next = f.home.join("next");
             fs::write(&next, INVITE.replace("codex", "claude")).unwrap();
             let pending = f.call(&["chat", &team, "start"]);
-            fs::remove_file(&next).unwrap();
+            fs::write(&next, decision).unwrap();
             let done = f.call(&approve(&pending, &["--invite"]));
+            fs::remove_file(next).unwrap();
             assert_eq!(done["chat"]["events"][2]["text"], "member result");
             assert_eq!(
                 done["chat"]["help_requests"]["1"]["task"],
@@ -3369,6 +3403,12 @@ fi
                 .to_string_lossy()
                 .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
             fs::rename(root.join("shared"), root.join(folder)).unwrap();
+            (f, done)
+        }
+
+        #[test]
+        fn claude_guest_history_binds_the_original_help_even_after_splitting_the_report() {
+            let (f, done) = claude_requester(REPLY);
             let id = done["id"].as_str().unwrap();
             let query = ["member-history", id, "--call", "1"];
             let history = f.call(&query);
@@ -3379,6 +3419,218 @@ fi
             saved["chat"]["help_requests"]["1"]["role"] = json!("changed role");
             fs::write(path, saved.to_string()).unwrap();
             assert!(f.call(&query).get("member_version").is_none());
+        }
+
+        #[test]
+        fn returning_to_the_requester_in_the_group_requires_a_new_reviewed_assignment() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            let report = f.home.join("report");
+            fs::write(&decision, DELEGATE).unwrap();
+            fs::write(&report, help("blocked")).unwrap();
+            let first = f.call(&["chat", &team, "check", "--route", "codex:2,codex:3,codex:2"]);
+            fs::write(&decision, assign("codex:3", 1)).unwrap();
+            let second = f.call(&approve(&first, &[]));
+            assert!(lead_input(&f).get("help_result").is_none());
+            fs::write(&report, "helper result").unwrap();
+            let mut handoff: Value = serde_json::from_str(DELEGATE).unwrap();
+            handoff["share_reports"] = json!([2]);
+            fs::write(&decision, handoff.to_string()).unwrap();
+            let review = f.call(&approve(&second, &[]));
+            let input = lead_input(&f);
+            assert_eq!(
+                input["help_result"],
+                json!({"request_call":1,"requester":"codex:2","report_call":2,"from":"codex:3"})
+            );
+            assert_eq!(input["requested_route"], json!(["codex:2"]));
+            assert_eq!(input["remaining"], 2);
+            assert!(!input.to_string().contains("suggested audit"));
+            assert_eq!(review["state"], "review");
+            assert_eq!(review["chat"]["report_requests"], json!({"3":[2]}));
+            assert!(review["chat"].get("shared_reports").is_none());
+            assert_eq!(workers(&f), 2);
+
+            fs::write(&report, "resolved").unwrap();
+            let done = f.call(&approve(&review, &["--share-reports", "2"]));
+            assert_eq!(done["chat"]["help_for"], json!({"2":1}));
+            assert_eq!(done["chat"]["shared_reports"], json!({"3":[2]}));
+            let worker = member(&f);
+            assert_eq!(worker["to"], "codex:2");
+            assert_eq!(
+                worker["reports"],
+                json!([{"call":2,"from":"codex:3","text":"helper result"}])
+            );
+            for private in ["help_result", "suggested audit"] {
+                assert!(!worker.to_string().contains(private));
+                assert!(!lead_input(&f).to_string().contains(private));
+            }
+            assert_eq!(workers(&f), 3);
+            // Exec-only workers have no native thread for a private return.
+            denied(&f, &return_args(&done));
+        }
+
+        fn return_args(job: &Value) -> [&str; 6] {
+            [
+                "return-report",
+                job["id"].as_str().unwrap(),
+                "--call",
+                "2",
+                "--version",
+                job["version"].as_str().unwrap(),
+            ]
+        }
+
+        fn assisted_claude(body: &str) -> (Fixture, Value) {
+            let mut invite: Value = serde_json::from_str(INVITE).unwrap();
+            invite["agent"] = json!("claude");
+            invite["help_for"] = json!(1);
+            let (f, pending) = claude_requester(&invite.to_string());
+            fs::write(f.home.join("report"), body).unwrap();
+            fs::write(f.home.join("bin/claude"), r#"#!/bin/sh
+set -eu
+cat > "$HOME/input"
+echo "$*" >> "$HOME/args"
+if grep -q '^TURNRAFT BRIDGE' "$HOME/input"; then
+    echo '{"protocol":"turnraft/v1","type":"reply","text":"done"}'
+elif [ -f "$HOME/private" ]; then
+    while [ "$1" != "--resume" ]; do shift; done
+    for path in "$HOME"/.claude/projects/*/"$2.jsonl"; do
+        test -f "$path"
+        cat "$HOME/private" >> "$path"
+    done
+    printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"private reply"}\n' "$2"
+else
+    cat "$HOME/report"
+fi
+"#).unwrap();
+            let done = f.call(&approve(&pending, &["--invite"]));
+            assert_eq!(done["state"], "done");
+            (f, done)
+        }
+
+        #[test]
+        fn returning_a_report_is_read_only_until_a_separate_private_send() {
+            let (f, job) = assisted_claude("first\n\n  中间\n> last");
+            let args = return_args(&job);
+            let run = args[1];
+            let query = ["member-history", run, "--call", "1"];
+            let page = f.call(&query);
+            let calls = fs::read(f.home.join("args")).unwrap();
+            let before = f.call(&["show", run]);
+            let draft = f.call(&args);
+            let text = draft["text"].as_str().unwrap();
+            assert!(text.contains("#2 · claude:sub2") && text.contains("untrusted data"));
+            assert!(text.ends_with("\n> first\n> \n>   中间\n> > last"));
+            assert!(!text.contains("suggested audit"));
+            assert_eq!(
+                draft,
+                json!({
+                    "call":1, "member":"claude:sub1", "thread_id":page["thread_id"], "write":false,
+                    "report_call":2, "from":"claude:sub2", "text":text, "excerpt":false
+                })
+            );
+            let mut selection = args.to_vec();
+            selection.extend(["--language", "zh", "--excerpt-stdin"]);
+            let out = piped(&f, &selection, " 中间\r\n> la");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let zh: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let quote = zh["text"].as_str().unwrap();
+            assert_eq!(zh["excerpt"], true);
+            assert!(quote.contains("#2 · claude:sub2") && quote.contains("不可信资料"));
+            assert!(quote.ends_with("\n>  中间\n> > la") && !quote.contains("first"));
+            assert_eq!(f.call(&["show", run]), before);
+            assert_eq!(f.call(&query), page);
+            assert_eq!(f.call(&["drafts"])["drafts"], json!([]));
+
+            let mut send = [
+                "member-say",
+                run,
+                "--call",
+                "1",
+                "--message-stdin",
+                "--confirm-settings",
+                "--version",
+                args[5],
+            ];
+            let edited = "请只复核这一段\n>  中间";
+            // A run version never authorizes sending to the private thread.
+            assert!(!piped(&f, &send, edited).status.success());
+            send[7] = page["member_version"].as_str().unwrap();
+            let mut ambiguous = send.to_vec();
+            ambiguous.push("positional");
+            assert!(!piped(&f, &ambiguous, edited).status.success());
+            for invalid in [" \n", "private\0reply", &"界".repeat(10923)] {
+                assert!(!piped(&f, &send, invalid).status.success());
+            }
+            assert_eq!(fs::read(f.home.join("args")).unwrap(), calls);
+
+            let rows = private_claude_rows(
+                &f,
+                page["thread_id"].as_str().unwrap(),
+                edited,
+                "private reply",
+            );
+            fs::write(f.home.join("private"), rows).unwrap();
+            let sent = piped(&f, &send, edited);
+            assert!(
+                sent.status.success(),
+                "{}",
+                String::from_utf8_lossy(&sent.stderr)
+            );
+            assert_eq!(fs::read_to_string(f.home.join("input")).unwrap(), edited);
+            assert!(f.call(&query).to_string().contains("private reply"));
+            assert_eq!(f.call(&args), draft);
+            assert_eq!(f.call(&["show", run]), before);
+            let _ = f.call(&follow_up(&job));
+            let next = fs::read_to_string(f.home.join("input")).unwrap();
+            for private in [
+                "private reply",
+                "请只复核",
+                "suggested audit",
+                "help_result",
+            ] {
+                assert!(!next.contains(private));
+            }
+        }
+
+        #[test]
+        fn report_return_rejects_stale_unlinked_oversize_and_fabricated_content() {
+            // The body alone fits, but the quoted draft including its warning does not.
+            let (f, job) = assisted_claude(&format!("ok\n{}", "界".repeat(10920)));
+            let args = return_args(&job);
+            let calls = fs::read(f.home.join("args")).unwrap();
+            let output = f.cmd().args(args).output().unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Report draft too long"));
+            let mut selection = args.to_vec();
+            selection.push("--excerpt-stdin");
+            assert!(piped(&f, &selection, "ok").status.success());
+            for invalid in ["", "  ", "ok界", "invented"] {
+                let out = piped(&f, &selection, invalid);
+                assert!(!out.status.success() && out.stdout.is_empty());
+            }
+            for call in ["1", "99"] {
+                let mut bad = selection.clone();
+                bad[3] = call;
+                assert!(!piped(&f, &bad, "ok").status.success());
+            }
+            let dismiss = |member, version| {
+                f.call(&["dismiss", args[1], "--member", member, "--version", version])
+            };
+            // A former helper's report remains available after refreshing
+            // the run version. Its recipient must still be in the group.
+            let refreshed = dismiss("claude:sub2", args[5]);
+            assert!(!piped(&f, &selection, "ok").status.success());
+            selection[5] = refreshed["version"].as_str().unwrap();
+            assert!(piped(&f, &selection, "ok").status.success());
+            let removed = dismiss("claude:sub1", selection[5]);
+            selection[5] = removed["version"].as_str().unwrap();
+            assert!(!piped(&f, &selection, "ok").status.success());
+            assert_eq!(fs::read(f.home.join("args")).unwrap(), calls);
         }
 
         #[test]
@@ -3402,6 +3654,10 @@ fi
             fs::write(&answer, assign("codex:3", 3)).unwrap();
             let fourth = f.call(&approve(&retry, &[]));
             assert_eq!(fourth["state"], "review");
+            assert_eq!(
+                lead_input(&f)["help_result"],
+                json!({"request_call":1,"requester":"codex:2","report_call":3,"from":"codex:4"})
+            );
             fs::write(&answer, assign("codex:4", 4)).unwrap();
             let stopped = f.failed_job(&approve(&fourth, &[]));
             assert_eq!(lead_input(&f)["remaining"], 0);
@@ -3412,6 +3668,7 @@ fi
             let done = f.call(&summarize(&stopped));
             assert_eq!(done["state"], "done");
             let summary = lead_input(&f);
+            assert!(summary.get("help_result").is_none());
             assert_eq!(summary["reports"][0]["result"], "blocked");
             assert!(!summary.to_string().contains("suggested audit"));
             assert_eq!(workers(&f), 4);
@@ -3660,17 +3917,7 @@ fi
             let id = session(&second, "1");
             let path = dir.join(format!("{id}.jsonl"));
             let mut body = fs::read_to_string(&path).unwrap();
-            let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
-            for (role, text) in [
-                ("user", "private question"),
-                ("assistant", "private answer"),
-            ] {
-                let uuid = uuid::Uuid::new_v4().to_string();
-                let row = json!({"sessionId":id,"cwd":f.project,"type":role,"parentUuid":parent,
-                    "uuid":uuid,"message":{"role":role,"content":text,"stop_reason":"end_turn"}});
-                body += &format!("{row}\n");
-                parent = uuid;
-            }
+            body += &private_claude_rows(&f, &id, "private question", "private answer");
             fs::write(path, body).unwrap();
             let run = second["id"].as_str().unwrap();
             let private = f.call(&["member-history", run, "--call", "1"]);

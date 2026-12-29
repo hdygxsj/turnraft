@@ -19,7 +19,17 @@ const TeamReports = (() => {
     return reports;
   }
 
-  function show(event, reports, suggested, selected, apply) {
+  function repliesTo(chat, choices, member) {
+    const requests = new Set(), replies = new Map();
+    for (const {call, from} of choices) {
+      const source = chat.help_for?.[call];
+      if (from !== member && requests.has(source)) replies.set(call, source);
+      if (from === member && chat.help_requests?.[call]) requests.add(call);
+    }
+    return replies;
+  }
+
+  function show(event, reports, suggested, selected, replies, apply) {
     const title = apply ? txt("附带报告", "Attach reports") : txt("已授权附带的报告", "Approved attachments");
     const panel = sheet(title);
     panel.d.classList.add("team-reports");
@@ -48,6 +58,8 @@ const TeamReports = (() => {
       const {call, from, text} = report;
       const section = el("section", "team-report-source");
       const heading = group(el("span", "", "#" + call), instanceBadge(from));
+      if (replies.has(call))
+        heading.append(el("small", "team-return-marker", txt("回应这位成员的求助 #", "Answers this member’s request #") + replies.get(call)));
       if (suggested.includes(call))
         heading.append(el("small", "", txt("主 Agent 建议", "Suggested by lead")));
       if (apply) {
@@ -89,14 +101,15 @@ const TeamReports = (() => {
     if (!selection && !approved.length && !requested.length) return;
     const choices = prior(chat.events, index);
     if (!choices.length) return;
+    const replies = repliesTo(chat, choices, event.to);
     const bar = el("div", "team-attachments");
     const open = action("", "team-path", () => {
       if (!selection) {
         const sources = approved.map(call => choices.find(r => r.call === call));
         if (sources.some(r => !r)) return feedback(txt("找不到原报告。", "Original report unavailable."));
-        return show(event, sources, requested, approved);
+        return show(event, sources, requested, approved, replies);
       }
-      show(event, choices, requested, selection, ids => {
+      show(event, choices, requested, selection, replies, ids => {
         if (!detail.isConnected) throw Error(txt("指派已更新，请重新选择。", "The assignment changed. Choose reports again."));
         selection.splice(0, selection.length, ...ids);
         draw();
@@ -119,6 +132,6 @@ const TeamReports = (() => {
     draw();
     detail.append(bar);
   }
-  return {render, prior, bytes, numbers};
+  return {render, prior, bytes, numbers, repliesTo};
 })();
 if (typeof module !== "undefined") module.exports = TeamReports;

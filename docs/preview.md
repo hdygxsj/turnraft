@@ -1,8 +1,8 @@
-# Turnraft 0.126.0 预览
+# Turnraft 0.127.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.126.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.127.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,8 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[把报告交回求助者](guide.md#把报告交回求助者)。** 0.127.0 起，可在群聊里给原成员指派新任务并附带帮手的报告，也可以把全文或节选放进原会话的私聊草稿，核对后再发。
+
 - **[查看成员求助](guide.md#成员请求协助)。** 0.126.0 起，成员可以向主 Agent 说明卡点和需要的专长。在求助报告与关联的指派间跳转，确认后再交给下一位成员。
 
 - **[派发前修改任务](guide.md#修改待确认的任务)。** 0.125.0 起，待确认的指派、子 Agent 邀请和重派都能改正文。确认前可恢复原文，之后可查看两版内容。命令行用 `teams approve --task-stdin` 读取替换正文。
@@ -37,7 +39,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.126.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.127.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -57,6 +59,8 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 3. **Refresh scripted previews.** Discard old copy approvals. For one chat, run `copy --dry-run`, then replace `--dry-run` with `--review TOKEN`, keeping the same filters and image options. Running `copy` directly can still write immediately.
 
 ### What to try next
+
+- **[Hand results back to the requester](team-return-draft-en.png).** In 0.127.0, attach the helper's report to a new assignment or review it in the requester's original private thread. Select an excerpt first to share just that part privately.
 
 - **[Follow a help request](team-help-en.png).** In 0.126.0, a member can ask the lead for help. Jump from the request to the proposed handoff and review it before anyone starts work.
 

@@ -741,6 +741,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 req["confirm_settings"] == true,
             )
         }
+        "return-report" => bridge::return_report(req, record, revision),
         "member-history" => {
             let number = |v: &Value| -> Result<usize> {
                 Ok(usize::try_from(

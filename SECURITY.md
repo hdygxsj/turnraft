@@ -8,6 +8,8 @@
 
 ## 本地数据与网络边界
 
+- 从 0.127.0 起，[交回协助报告](docs/bridge.md#交回协助报告)时，`help_result` 只向主 Agent 标明两次指派的编号和成员。群聊中再次指派要审批，附带报告要单独选中。原线程私聊的 `return-report` 只在本机生成草稿，标准输出含报告全文或节选，请勿写入公开日志。
+- 求助者须仍在组内，原线程可续聊且保留原权限。协助者离组后，其已完成的报告仍可交回。发送前请核对引用内容、接收服务和权限。显式发送私信后，正文和原线程历史可能交给该成员的模型服务商。Turnraft 不会自动把私聊回复转给主 Agent。
 - 从 0.126.0 起，成员可在报告中[请求协助](docs/bridge.md#成员请求协助)。Turnraft 将请求作为不可信数据交给主 Agent，关闭本轮自动指派。只有主 Agent 能提出后续指派。审批时请核对任务、接收人和附件。格式不符的内容会完整保留在普通报告中，附带报告前请检查原文。
 - 识别出的求助建议单独保存在本机协作记录，附带报告时仅转交报告正文。主 Agent 可能把求助内容写进任务。原生客户端可能保留或重放过往上下文，后续决策仍有可能读到先前的请求。系统通知和桌宠提醒不包含求助正文。
 - **Member help requests.** Turnraft pauses automatic delegation and passes the request to the lead as untrusted data. A shared report contains the parsed report body. Review the proposed task separately. Native clients may retain or replay earlier context.

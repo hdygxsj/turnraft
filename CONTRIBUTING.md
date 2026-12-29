@@ -139,6 +139,8 @@ python3 scripts/package_macos.py
 
 修改[成员求助](docs/bridge.md#成员请求协助)后，运行 `cargo test --locked -p turnraft --test teams help_requests` 和 `node --test tests/team-history.test.cjs`。核对求助者身份、主 Agent 的接单关联、逐次确认和报告隔离。界面测试 `group_chat`、`team_history` 和 `inbox` 涵盖双向跳转、引用、查找和提醒。启用 `GROUP_SCREENSHOTS=1` 可生成 `target/team-help-{zh,en}.png` 及小窗口版本。
 
+验证[交回协助报告](docs/bridge.md#交回协助报告)时，`help_requests` 还会检查 `help_result` 只出现一次、群聊审批、节选与大小限制、离组和版本过期。运行 `node scripts/run_ui.cjs --cli target/release/turnraft claude_member`，核对生成或追加草稿时没有发送，确认后只有求助者的原线程收到私信。
+
 改动[审批时修改任务](docs/bridge.md#审批时修改任务)时，运行 `cargo test --locked -p turnraft --test teams task_edits` 和 `node --test tests/team-task-edit.test.cjs`。确认成员和汇总收到实际批准稿，原提议保留在本地。界面测试 `group_chat` 覆盖改稿、撤销、对照原文、邀请及报告选择，`team_destination` 检查外部续聊后保留改稿、旧审批失效和接收服务复核。
 
 改动[报告交接](docs/bridge.md#同轮报告交接)时，先确认主 Agent 建议的编号与用户实际勾选的编号可以不同。检查成员收到的请求正文，不能只看协作记录。

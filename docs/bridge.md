@@ -186,11 +186,37 @@ Turnraft 在发给成员的提示中注明权限。以下是非交互 CLI 收到
 
 **Member help requests.** A member may return a single `help` object. Turnraft treats it as untrusted data, pauses automatic delegation and gives the lead one chance to reference it with `help_for`. Only a lead decision can propose another assignment. The user approves the recipient, task and any attachments.
 
+## 交回协助报告
+
+从 0.127.0 起，协助者提交关联报告后，Turnraft 只在紧接着的主 Agent 决策中附加 `help_result`。沿用上例，`codex:3` 在第 2 次指派中求助，`claude:sub1` 在第 3 次指派中完成协助。
+
+```json
+{"help_result":{"request_call":2,"requester":"codex:3","report_call":3,"from":"claude:sub1"}}
+```
+
+**在群聊继续。** 主 Agent 可以直接答复。点名顺序和剩余次数允许时，也可以向 `codex:3` 提议一次普通 `delegate`，带上 `"share_reports":[3]`，不能复用旧的 `help_for`。这会占用一次指派。用户审批时选中报告 3 或在 CLI 审批时加 `--share-reports 3` 才会附带正文，详见[同轮报告交接](#同轮报告交接)。
+
+**在原线程私聊。** 求助者须仍在组内，且原 Codex、Claude Code 或 OpenCode 线程可续聊。桌面端点「交回」可将全文或选中片段放进私聊草稿。已有草稿时先确认追加。CLI 用 `teams show` 返回的 `version` 和协助报告编号生成草稿。
+
+```sh
+turnraft teams return-report RUN_ID --call 3 --version V --language zh
+```
+
+默认使用英文引言。`--excerpt-stdin` 从标准输入读取一段连续原文，统一换行为 LF 后核对。整份草稿含引言和逐行引用标记，最多 32768 个 UTF-8 字节。返回的 `text` 可编辑，`excerpt` 标识节选，`report_call` 和 `from` 标识来源，`call`、`member`、`thread_id` 和 `write` 标识原求助者的指派、实例、线程和写权限。此命令只输出草稿，不保存或发送。
+
+发送时改用求助者的指派编号 2。先用 `turnraft teams member-history RUN_ID --call 2` 核对原线程和接收服务。Codex 需加 `--review-settings` 才能取得 `member_version`。将核对过的 `text` 以纯文本保存为 `reviewed.txt`，用最新的 `member_version` 发送。
+
+```sh
+turnraft teams member-say RUN_ID --call 2 --message-stdin --version MEMBER_VERSION < reviewed.txt
+```
+
+`--message-stdin` 与位置参数正文互斥。按提示复核配置变更或中断的请求后，再加 `--confirm-settings` 或 `--after-stop`。私聊沿用原权限，不占用群聊指派次数，回复不会自动回到群聊。
+
 ## 同轮报告交接
 
 从 0.124.0 起，审批协作对话中的指派时，可以把本轮已完成的报告交给下一位成员。主 Agent 可以提议，用户决定实际附带哪些。审批时省略 `share_reports` 或传入 `[]` 都不附带报告。即便开启 `--auto`，有效的非空提议也会让固定成员的指派停在 `review`，关闭本轮自动执行。
 
-上例中，主 Agent 建议把开发成员的第 1 份报告交给新邀请的测试审查员。先用 `turnraft teams show RUN_ID` 核对接收人、权限、任务和报告全文。要批准这次只读邀请并附带报告 1，可使用以下命令。
+[主 Agent 接口](#主-agent-接口)中的示例建议把开发成员的第 1 份报告交给新邀请的测试审查员。先用 `turnraft teams show RUN_ID` 核对接收人、权限、任务和报告全文。要批准这次只读邀请并附带报告 1，可使用以下命令。
 
 ```sh
 turnraft teams approve RUN_ID --version V --invite --share-reports 1

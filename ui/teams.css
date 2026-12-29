@@ -609,6 +609,7 @@
   color: var(--muted);
   font-size: 13px;
   gap: 10px;
+  flex-wrap: wrap;
 }
 .team-reports .badge { color: var(--ink); font-size: 14px; font-weight: 600; }
 .team-reports .team-reports-task, .team-reports .team-report-body {
@@ -925,6 +926,15 @@
   font-size: 14px;
   line-height: 1.5;
 }
+.team-chat .team-return {
+  margin-inline-start: 16px;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 560;
+  padding: 4px 0;
+  vertical-align: middle;
+}
+.team-chat .team-return:hover { text-decoration: underline; text-underline-offset: 3px; }
 .team-chat .member-quote {
   color: var(--green);
   font-size: 12px;
@@ -995,6 +1005,14 @@
   height: 62px;
   resize: none;
 }
+.direct-member.member-return .member-input {
+  height: clamp(148px, 23vh, 168px);
+  font-family: inherit;
+  line-height: 1.55;
+}
+.member-return .team-note[role=status] { color: var(--green); }
+.member-return-append .team-task-copy { color: var(--ink); }
+.member-return-append .desk-body { gap: 10px; }
 .direct-member .team-buttons {
   margin-top: 4px;
 }
