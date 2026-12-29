@@ -184,9 +184,10 @@ pub enum TeamCommand {
         /// Allow the invited subagent to edit files in this chat (first approval only)
         #[arg(long, requires = "invite")]
         allow_write: bool,
-        /// Attach completed reports from this chat turn by call number (e.g. 1,2). Default: none
-        #[arg(long, value_delimiter = ',')]
-        share_reports: Vec<usize>,
+        /// Attach reports by CALL or CALL:START:END (e.g. 1:2:8,2).
+        /// Excerpts use zero-based Unicode scalar indices, end exclusive. Default: none
+        #[arg(long, value_delimiter = ',', value_parser = report_selection)]
+        share_reports: Vec<serde_json::Value>,
         /// Read the replacement chat assignment from stdin (UTF-8, up to 8192 bytes)
         #[arg(long)]
         task_stdin: bool,
@@ -212,6 +213,27 @@ pub enum TeamCommand {
     /// Remove a group without removing its run history
     Remove { team: String },
 }
+
+fn report_selection(input: &str) -> Result<serde_json::Value, &'static str> {
+    const INVALID: &str = "Invalid report sharing: expected CALL or CALL:START:END";
+    let number = |raw: &str| {
+        if raw.bytes().all(|b| b.is_ascii_digit()) {
+            raw.parse::<usize>().map_err(|_| INVALID)
+        } else {
+            Err(INVALID)
+        }
+    };
+    let mut parts = input.split(':');
+    let call = number(parts.next().ok_or(INVALID)?)?;
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => Ok(json!(call)),
+        (Some(start), Some(end), None) => {
+            Ok(json!({"call":call, "start":number(start)?, "end":number(end)?}))
+        }
+        _ => Err(INVALID),
+    }
+}
+
 fn stdin_text(limit: usize, label: &str) -> Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();

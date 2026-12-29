@@ -32,8 +32,8 @@ async function check(browser, en) {
   const revised = text("验证部分退款的计算，重点核对优惠券与会员折扣的顺序。", "Verify partial refunds, focusing on coupon and member discount order.");
   const guestTask = text("核对返券次数 <只读>。", "Check coupon counts <read-only>.");
   const reports = en
-    ? ["Removed the duplicate coupon deduction on checkout retries.", "Verified the member discount applies before the coupon.", "All three refund cases passed, including a partial refund."]
-    : ["已修复结算重试时重复抵扣优惠券的问题。", "已核对抵扣顺序，先计算会员折扣，再抵扣优惠券。", "全额退款、部分退款和重复退款三项测试都通过了。"];
+    ? ["Updated checkout. Retrying now applies the coupon only once.", "Verified the member discount applies before the coupon.", "All three refund cases passed, including a partial refund."]
+    : ["已更新结算逻辑。重试时只抵扣一次优惠券。", "已核对抵扣顺序，先计算会员折扣，再抵扣优惠券。", "全额退款、部分退款和重复退款三项测试都通过了。"];
   const answer = text("优惠券现在只抵扣一次，折扣顺序正确。三项退款测试均通过。", "The coupon applies once, after the member discount. All three refund tests passed.");
   const log = join(home, "turns");
   const invite = {
@@ -44,6 +44,9 @@ async function check(browser, en) {
   const result = text("重试只返还一次。建议补充并发退款测试。", "The coupon was restored once. Add a concurrent refund test.");
   const summary = text("退款重试没有重复返券。需要我安排一次并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I arrange a concurrency test?");
   const audit = "<b>审计</b> · Remboursement ✓";
+  const prefix = text("📋 内部复核笔记\r\n", "📋 Internal notes\r\n");
+  const excerpt = text("部分退款时先计算会员折扣，再分摊优惠券。\r\n重试只返还一次。", "Apply the member discount before splitting the coupon.\r\nRetry restores it once.");
+  const offsets = {start:[...prefix].length, end:[...prefix + excerpt].length};
   const help = {
     role: text("退款测试", "Refund testing"),
     task: text("请补测部分退款，确认会员折扣与优惠券的抵扣顺序。", "Check the discount order on a partial refund."),
@@ -86,11 +89,17 @@ async function check(browser, en) {
       }
       if (fs.existsSync(process.env.HOME + "/handoff")) {
         const audit = ${JSON.stringify(audit)};
-        if (input.to === "codex:sub1") return console.log("🔍".repeat(8192));
+        if (input.to === "codex:sub1") {
+          const start = ${JSON.stringify(prefix + excerpt + "\nRestricted\n")};
+          return console.log(start + "x".repeat(32768 - Buffer.byteLength(start)));
+        }
         if (input.to === "codex:sub2") return console.log(ask(audit));
         if (input.to === "claude:sub3") {
           if (input.task !== ${JSON.stringify(guestTask)}) process.exit(12);
-          require("node:assert/strict").deepEqual(input.reports, [{call:2,from:"codex:sub2",text:audit}]);
+          require("node:assert/strict").deepEqual(input.reports, [
+            {call:1,from:"codex:sub1",text:${JSON.stringify(excerpt)},excerpt:true},
+            {call:2,from:"codex:sub2",text:audit}
+          ]);
           return console.log(text);
         }
         const count = input.history.events.filter(e => e.type === "report").length;
@@ -211,7 +220,8 @@ async function check(browser, en) {
     }
     if (action === "approve") {
       const flags = ["approve", id, "--version", version,
-        ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.join(",")] : []),
+        ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.map(item =>
+          typeof item === "number" ? item : [item.call,item.start,item.end].join(":")).join(",")] : []),
         ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : [])];
       if (args.req.task_override === undefined) return runTurn(...flags);
       const proc = exec(binary, ["teams", ...flags, "--task-stdin"], cliOptions);
@@ -253,7 +263,7 @@ async function check(browser, en) {
   const shot = async (key) => {
     if (process.env.GROUP_SCREENSHOTS) {
       await page.mouse.move(4, 4);
-      await page.screenshot({path: join("target", key + "-" + lang + ".png")});
+      await page.screenshot({path: join("target", key + "-" + lang + ".png"), animations:"disabled"});
     }
   };
   await shot("group-edit");
@@ -314,6 +324,24 @@ async function check(browser, en) {
         await chooseReports.first().uncheck();
         await chooseReports.last().check();
         await shot("team-reports");
+        const firstPick = attachments.locator(".team-report-pick").first();
+        const editExcerpt = page.locator(".team-excerpt[open]");
+        await firstPick.click();
+        await editExcerpt.locator("textarea").press("Shift+ArrowRight");
+        await editExcerpt.locator("button.primary:enabled").waitFor();
+        await page.keyboard.press("Escape");
+        assert(!(await chooseReports.first().isChecked()));
+        await firstPick.click();
+        await editExcerpt.locator("textarea").evaluate((area, start) => {
+          area.setSelectionRange(start, area.value.length);
+        }, en ? "Updated checkout. ".length : "已更新结算逻辑。".length);
+        await editExcerpt.locator(".primary").click();
+        assert(await chooseReports.first().isChecked());
+        assert.equal(await attachments.locator(".team-report-clipped").count(), 1);
+        await shot("team-excerpt");
+        await attachments.locator(".team-report-whole").first().click();
+        assert(!(await chooseReports.first().isChecked()));
+        assert.equal(await attachments.locator(".team-report-body").first().textContent(), reports[0]);
         await page.setViewportSize({width:820, height:540});
         await page.emulateMedia({colorScheme:"dark"});
         await noOverflow(".team-reports .desk-body");
@@ -668,7 +696,31 @@ async function check(browser, en) {
   assert.match(await attachments.locator(".desk-error").innerText(), /32 KiB/);
   await noOverflow(".team-reports .desk-body");
   await chooseReports.first().uncheck();
+  const pickClip = attachments.locator(".team-report-pick").first();
+  const clip = page.locator(".team-excerpt[open]");
+  const clipEditor = clip.locator("textarea");
+  await pickClip.click();
+  assert(await clipEditor.evaluate(node => node.readOnly));
+  assert(await clip.locator(".primary").isDisabled());
+  await clipEditor.evaluate((area, needle) => {
+    const start = area.value.indexOf(needle);
+    area.setSelectionRange(start, start + needle.length);
+  }, excerpt.replaceAll("\r\n", "\n"));
+  await noOverflow(".team-excerpt .desk-body");
+  await clip.locator(".primary").click();
+  assert(await chooseReports.first().isChecked());
+  assert.equal(await attachments.locator(".team-report-body").first().textContent(), excerpt);
+  assert(await attachments.locator(".primary").isEnabled());
+  assert((await attachments.locator("[role=status]").innerText()).includes(String(Buffer.byteLength(excerpt + audit))));
   await attachments.locator(".primary").click();
+  const editReports = third.locator(".team-attachments button");
+  assert((await editReports.innerText()).includes(text("节选","excerpt")));
+  await editReports.click();
+  await pickClip.click();
+  assert.equal(await clipEditor.evaluate(t => t.value.slice(t.selectionStart,t.selectionEnd)), excerpt.replaceAll("\r\n","\n"));
+  await page.keyboard.press("Escape");
+  await attachments.locator(".team-report-whole").first().click();
+  await page.keyboard.press("Escape");
   assert.equal(await pending.getByRole("checkbox").isChecked(), false);
   assert.equal(calls().length, 25);
   await pending.locator("button.primary").click();
@@ -676,7 +728,16 @@ async function check(browser, en) {
   const handoff = cli("show", cli("list").jobs[0].id);
   assert.equal(handoff.summary, "done");
   assert.equal(handoff.chat.guests["claude:sub3"].write, false);
-  assert.deepEqual(handoff.chat.shared_reports, {"3":[2]});
+  assert.deepEqual(handoff.chat.shared_reports, {"3":[1,2]});
+  assert.deepEqual(handoff.chat.report_excerpts, {"3":{"1":offsets}});
+  const recorded = page.locator('.team-call[data-call="3"]');
+  await recorded.locator("summary").click();
+  await recorded.locator(".team-attachments button").click();
+  assert.equal(await chooseReports.count(), 0);
+  assert.deepEqual(await attachments.locator(".team-report-body").allTextContents(), [excerpt, audit]);
+  assert(!(await attachments.textContent()).includes("Restricted"));
+  await page.keyboard.press("Escape");
+  await recorded.locator("summary").click();
   assert.deepEqual(handoff.chat.original_tasks, {"3": invite.task});
   assert.deepEqual(handoff.chat.help_for, {"3":2});
   await page.click(".team-find-toggle");

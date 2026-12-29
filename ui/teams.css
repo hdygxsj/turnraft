@@ -638,9 +638,36 @@
   overflow: auto;
 }
 .team-report-source { border-top: 1px solid var(--rule); padding-top: 14px; }
-.team-report-source .desk-check { margin: 0; display: flex; gap: 10px; }
+.team-report-source .desk-check { margin: 0; display: flex; gap: 10px; flex: 1 1 176px; }
 .team-report-source small { color: var(--green); font-size: 12px; }
-.team-report-source label + .team-report-body { margin-inline-start: 25px; }
+.team-report-source > .desk-group:has(.desk-check) { justify-content: space-between; gap: 4px 12px; }
+.team-report-source .team-report-actions { margin-inline-start: auto; gap: 8px 14px; }
+.team-report-actions .team-path { min-height: 28px; padding-inline: 4px; font-size: 13px; }
+.team-report-actions .team-path:hover { text-decoration: underline; }
+.team-report-actions .team-report-pick { color: var(--green); font-weight: 560; }
+.team-report-source:has(.desk-check) .team-report-body { margin-inline-start: 25px; }
+.team-report-clipped .team-report-body {
+  border-inline-start: 2px solid var(--green);
+  padding-inline-start: 10px;
+}
+.team-report-mode { font-weight: 560; }
+.team-excerpt .desk-body { gap: 10px; }
+.team-excerpt .desk-body > .desk-group { gap: 10px; }
+.team-excerpt small, .team-excerpt .desk-group > svg { color: var(--muted); }
+.team-excerpt .desk-editor {
+  width: 100%;
+  height: clamp(160px, 41vh, 320px);
+  resize: none;
+  font: inherit;
+  line-height: 1.65;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.team-excerpt .desk-editor:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
+.team-excerpt .desk-editor::selection { background: var(--selected); color: var(--ink); }
+.team-excerpt > .desk-group { gap: 10px; }
+.team-excerpt > .desk-group small { flex: 1 1 154px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .team-reports .team-note { margin: 0; font-size: 13px; color: var(--muted); }
 .team-reports > .desk-group { justify-content: flex-end; gap: 10px; }
 .team-reports > .desk-group small { color: var(--muted); margin-right: auto; font-size: 13px; }

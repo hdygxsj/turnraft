@@ -168,7 +168,7 @@ enum Action {
     Approve {
         invite: bool,
         allow_write: bool,
-        share_reports: Vec<usize>,
+        share_reports: Vec<bridge::ReportSelection>,
         task_override: Option<String>,
     },
     Summarize,
@@ -620,16 +620,7 @@ pub fn run(req: &Value) -> Result<Value> {
         "--role requires reassignment to a new +client subagent"
     );
     let task_override = bridge::read_task_edit(req)?;
-    let share_reports: Vec<usize> = req
-        .get("share_reports")
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .context("Invalid report sharing: expected a list of call numbers")?
-        .unwrap_or_default();
-    ensure!(
-        share_reports.is_empty() || action == "approve",
-        "Invalid report sharing: chat approval only"
-    );
+    let share_reports = bridge::read_report_selections(req)?;
     if matches!(action, "drafts" | "save-draft" | "remove-draft") {
         return drafts::run(req);
     }

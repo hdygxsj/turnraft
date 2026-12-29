@@ -110,6 +110,7 @@ impl Conversation {
                     .is_some_and(|scope| !scope.write && scope.role == request.role)
                 && !self.report_requests.contains_key(&call)
                 && !self.shared_reports.contains_key(&call)
+                && !self.report_excerpts.contains_key(&call)
                 && !self.auto,
             "Subagent reassignment changed"
         );

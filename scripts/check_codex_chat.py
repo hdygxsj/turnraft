@@ -1389,6 +1389,105 @@ def native_report_handoff():
 
 native_report_handoff()
 
+
+def native_report_excerpts():
+    before = len(requests)
+    group = run("create", "extracts", "--workspace", str(work), "--lead", "codex",
+                "--members", "codex:2,codex:3")
+    prompt = "Compare the two charts"
+    # Both the prefix and selection include non-BMP characters. The combining
+    # mark counts separately. Repeat the exact selection at another offset.
+    excerpt = "潮🌊e\u0301北岸"
+    source = "㊙🍀" + excerpt + "withheld-middle" + excerpt + "withheld-end"
+    assert source[2:8] == excerpt and len(excerpt) == 6
+    proposal, edited = "Proposal-only chart task", "核对图例\n保留原始单位。\n"
+    calls = [
+        ("codex:2", "Read the shoreline", source),
+        ("codex:3", "Read the scale", "scale-marker 全文"),
+        ("codex:sub1", edited, None),
+        ("codex:sub2", edited, "Legend verified"),
+    ]
+    for member, task, text in calls[:2]:
+        replies.extend([json.dumps(dict(protocol="turnraft/v1", type="delegate", to=member, task=task)), text])
+    replies.append(invite("Cartographer", proposal, share_reports=[1, 2]))
+    review = run("chat", group["id"], prompt, "--auto")
+    job_id, lead = review["id"], review["codex"]["id"]
+    assert review["state"] == "review" and review["chat"]["report_requests"] == {"3": [1, 2]}
+    assert len(requests) == before + 5 and not replies
+    assert excerpt not in str(requests[before + 3]["input"])
+    args = ["approve", job_id, "--version", review["version"], "--invite", "--share-reports"]
+    selected = "1:2:8,2"
+    other = source.rindex(excerpt)
+    same_text = f"1:{other}:{other + len(excerpt)},2"
+    settings.write_text(changed)
+    try:
+        # Identical text from a different position needs its own consent,
+        # both with the original assignment and with an explicit task edit.
+        token = blocked(*args, selected)["token"]
+        assert blocked(*args, same_text, "--confirm-destination", token)["expired"]
+        revised = blocked(*args, selected, "--task-stdin", "--confirm-destination", token, stdin=edited)
+        assert revised["expired"] and revised["token"] != token
+        confirm = ["--confirm-destination", revised["token"]]
+        for changed_selection in (same_text, "1:2:9,2", "1,2", "2,1:2:8"):
+            assert blocked(*args, changed_selection, "--task-stdin", *confirm, stdin=edited)["expired"]
+        approval = [*args, selected, "--task-stdin", *confirm]
+        assert blocked(*approval, stdin=edited.rstrip())["expired"]
+        assert blocked(*approval, "--allow-write", stdin=edited)["expired"]
+        # Even a fresh run version cannot carry a review over to different
+        # source text at the same offsets. Modify only this temporary fixture.
+        record = home / ".turnraft/teams" / (job_id + ".run")
+        saved = record.read_bytes()
+        altered = json.loads(saved)
+        event = next(e for e in altered["chat"]["events"] if e["type"] == "report" and e["call"] == 1)
+        event["text"] = source.replace("潮", "浪", 1)
+        try:
+            record.write_text(json.dumps(altered))
+            version = run("show", job_id)["version"]
+            assert version != review["version"]
+            assert blocked(*approval[:3], version, *approval[4:], stdin=edited)["expired"]
+        finally:
+            record.write_bytes(saved)
+        assert run("show", job_id) == review
+
+        # Fail only after the selected attachments reached the actual Codex
+        # model request. A replacement is a separate disclosure decision.
+        replies.append(MODEL_ERROR)
+        attempt = command(*approval, stdin=edited)
+        assert attempt.returncode and len(requests) == before + 6 and not replies
+        failed = json.loads(attempt.stdout)
+        assert failed["reassignable_call"] == 3 and failed["chat"]["original_tasks"] == {"3": proposal}
+        assignment, = current_context("turnraft_assignment")
+        assert assignment["to"] == "codex:sub1" and assignment["call"] == 3
+        assert not {"report_excerpts", "shared_reports", "report_requests"} & assignment.keys()
+        assert assignment["reports"] == [
+            {"call": 1, "from": "codex:2", "text": excerpt, "excerpt": True},
+            {"call": 2, "from": "codex:3", "text": calls[1][2]},
+        ]
+        body = str(requests[-1]["input"])
+        assert all(marker not in body for marker in ("㊙🍀", "withheld-middle", "withheld-end", prompt, proposal))
+        retry = run("reassign", job_id, "--to", "+codex", "--role", "Reviewer", "--version", failed["version"])
+        assert retry["state"] == "review" and len(requests) == before + 6
+        replies.extend([calls[3][2], "Chart check complete"])
+        done = run("approve", job_id, "--version", retry["version"], "--invite")
+    finally:
+        settings.write_text(original)
+    assert done["state"] == "done" and done["codex"]["id"] == lead
+    chat = done["chat"]
+    assert chat["shared_reports"] == {"3": [1, 2]}
+    assert chat["report_excerpts"] == {"3": {"1": {"start": 2, "end": 8}}}
+    assert [e["text"] for e in chat["events"] if e["type"] == "report"] == [source, calls[1][2], calls[3][2]]
+    replacement, = current_context("turnraft_assignment", -2)
+    assert replacement["to"] == "codex:sub2" and "reports" not in replacement
+    body = str(requests[-2]["input"])
+    assert all(marker not in body for marker in (excerpt, "withheld-middle", "scale-marker", "report_excerpts"))
+    check_native_threads(done, prompt, calls, lead_turns=4)
+    assert ports[before:] == [srv.server_port] * 5 + [second.server_port] * 3
+    assert not replies and credentials[before:] == [None] * 8
+    print("Codex received a Unicode excerpt and a whole report once. Changed approvals expired and retries stayed isolated")
+
+
+native_report_excerpts()
+
 # Native Codex sessions are pinned to the provider that created them.
 alternate = changed.replace("loopback", "alternate")
 settings.write_text(alternate)

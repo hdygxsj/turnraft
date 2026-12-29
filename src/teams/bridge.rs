@@ -14,6 +14,7 @@ use guests::{Invitation, INVITE};
 pub(super) use reassign::Reassignment;
 pub(super) use returns::return_report;
 pub(super) use route::check_route_syntax;
+pub(super) use sharing::{read_report_selections, ReportSelection};
 
 const PROTOCOL: &str = "turnraft/v1";
 const MAX_CALLS: usize = 4;
@@ -57,6 +58,8 @@ pub(super) struct Conversation {
     report_requests: BTreeMap<usize, Vec<usize>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     shared_reports: BTreeMap<usize, Vec<usize>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    report_excerpts: BTreeMap<usize, BTreeMap<usize, sharing::Excerpt>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     help_requests: BTreeMap<usize, help::Request>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -243,6 +246,7 @@ impl Conversation {
             self.help_for.remove(&call);
         }
         self.shared_reports.remove(&call);
+        self.report_excerpts.remove(&call);
         if share_reports.is_empty() {
             self.report_requests.remove(&call);
         } else {

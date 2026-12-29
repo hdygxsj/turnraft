@@ -281,6 +281,35 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
     swap.querySelector(".desk-body").scrollWidth <= swap.querySelector(".desk-body").clientWidth + 1 &&
     swap.querySelector(".team-task-copy").textContent === "Review refunds", "Replacement review offscreen");
   swap.querySelector("button.secondary").click();
+  const clipDetail = document.createElement("section");
+  get("workspace").append(clipDetail);
+  const attachmentSelection = [];
+  TeamReports.render(clipDetail, {events:[
+    {type:"user", text:"Check coupons"},
+    {type:"delegate", call:1, to:"claude", task:"Review"},
+    {type:"report", call:1, from:"claude", text:"🛶\r\n复核🔍\r\n已通过"},
+    {type:"delegate", call:2, to:"codex:2", task:"Verify"},
+  ]}, 3, attachmentSelection);
+  clipDetail.querySelector("button").click();
+  const sources = document.querySelector(".team-reports[open]");
+  sources.querySelector(".team-report-pick").click();
+  const excerptSheet = document.querySelector(".team-excerpt[open]");
+  const clipArea = excerptSheet.querySelector("textarea");
+  const useClip = excerptSheet.querySelector("button.primary");
+  require(clipArea.readOnly && useClip.disabled && clipArea.selectionStart === 0, "Original report or selection");
+  clipArea.setSelectionRange(3, 7);
+  clipArea.dispatchEvent(new Event("select"));
+  require(!useClip.disabled && useClip.getBoundingClientRect().bottom <= innerHeight &&
+    excerptSheet.scrollWidth <= excerptSheet.clientWidth + 1, "Excerpt review offscreen");
+  useClip.click();
+  await wait();
+  require(sources.querySelector(".team-report-body").textContent === "复核🔍" &&
+    sources.querySelector("input").checked && !attachmentSelection.length, "Preview before attaching");
+  sources.querySelector("button.primary").click();
+  await wait();
+  require(attachmentSelection.length === 1 && attachmentSelection[0].call === 1 &&
+    attachmentSelection[0].start === 3 && attachmentSelection[0].end === 6, "Original Unicode offsets");
+  clipDetail.remove();
   get("view-usage").click();
   await wait();
   document.querySelector(".usage-drill").click();

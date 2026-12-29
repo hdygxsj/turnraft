@@ -335,6 +335,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn report_approval_binds_the_order_and_exact_ranges_even_for_identical_text() {
+        let job: Job = serde_json::from_value(json!({
+            "id":"run","task":"review","state":"review","created":1,"current":"codex",
+            "team":{"id":"team","workspace":"/test","name":"team","lead":"codex",
+                "members":["codex:2","codex:3"],"writers":[]},
+            "assignments":[],"results":[],"summary":"","error":"",
+            "chat":{"auto":false,"events":[
+                {"type":"user","text":"review"},
+                {"type":"delegate","call":1,"to":"codex:2","task":"check"},
+                {"type":"report","call":1,"from":"codex:2","text":"abcabc"},
+                {"type":"delegate","call":2,"to":"codex:3","task":"test"},
+                {"type":"report","call":2,"from":"codex:3","text":"abc"},
+                {"type":"delegate","call":3,"to":"codex:2","task":"follow up"}
+            ]}
+        }))
+        .unwrap();
+        let scope = |items: Value, edit: Option<&str>| {
+            let request = json!({"action":"approve", "share_reports":items});
+            let selections = bridge::read_report_selections(&request).unwrap();
+            job.approve_reports(&selections).unwrap();
+            let action = Action::Approve {
+                invite: false,
+                allow_write: false,
+                share_reports: selections,
+                task_override: edit.map(str::to_owned),
+            };
+            Destination::scope(&job, &action, false, "endpoint").unwrap()
+        };
+        let first = json!({"call":1,"start":0,"end":3});
+        let last = json!({"call":1,"start":3,"end":6});
+        for edit in [None, Some("revised")] {
+            let original = scope(json!([first, 2]), edit);
+            for changed in [
+                json!([last, 2]),
+                json!([2, first]),
+                json!([1, 2]),
+                json!([first]),
+            ] {
+                assert_ne!(scope(changed, edit), original);
+            }
+            assert_ne!(scope(json!([first, 2]), Some("other task")), original);
+        }
+    }
+
+    #[test]
     fn only_origin_is_disclosed_and_paths_are_bound() {
         let config = |path: &str, token: &str| json!({"model_provider":"demo","model_providers":{"demo":{"base_url":format!("https://user:password@chat.example:8080/{path}?key=secret"),"experimental_bearer_token":token}}});
         let dest = |path: &str, token: &str| {

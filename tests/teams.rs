@@ -3264,11 +3264,14 @@ fi
             );
             assert!(!input.to_string().contains("suggested"));
             fs::write(&report, "verified").unwrap();
-            let done = f.call(&approve(&third, &["--share-reports", "2"]));
+            let done = f.call(&approve(&third, &["--share-reports", "2:5:18"]));
+            let helper = member(&f);
             assert_eq!(
-                member(&f)["reports"],
-                json!([{"call":2,"from":"codex:sub2","text":"need another check"}])
+                helper["reports"],
+                json!([{"call":2,"from":"codex:sub2","text":"another check","excerpt":true}])
             );
+            assert!(!helper.to_string().contains("later audit"));
+            assert!(helper.get("help_for").is_none());
             assert!(lead_input(&f).get("help_request").is_none());
             assert_eq!(
                 lead_input(&f)["help_result"],
@@ -3800,11 +3803,84 @@ fi
         }
 
         #[test]
+        fn only_the_approved_unicode_slice_and_full_report_reach_an_edited_invitation() {
+            // The first two scalars occupy three UTF-16 code units. Keep the
+            // combining mark and CRLF as separate scalars in the original text.
+            let excerpt = "🚀e\u{301}\r\n甲";
+            let original = format!("🔐私{excerpt}敏感尾");
+            let (f, second) = review(&original);
+            fs::write(f.home.join("report"), "full second").unwrap();
+            fs::write(f.home.join("decision"), propose("+codex", &[2, 1])).unwrap();
+            let pending = f.call(&approve(&second, &[]));
+            let selection = "1:2:8,2";
+            denied(
+                &f,
+                &approve(&second, &["--invite", "--share-reports", selection]),
+            );
+            denied(&f, &approve(&pending, &["--share-reports", selection]));
+            denied(
+                &f,
+                &approve(&pending, &["--invite", "--share-reports", "1:2:12,2"]),
+            );
+            assert_eq!(workers(&f), 2);
+            let done = task_edits::edit(
+                &f,
+                &pending,
+                &["--invite", "--share-reports", selection],
+                "复核",
+                Some("done"),
+            );
+            let worker = member(&f);
+            assert_eq!(worker["task"], "复核");
+            assert_eq!(
+                worker["reports"],
+                json!([
+                    {"call":1,"from":"codex:2","text":excerpt,"excerpt":true},
+                    {"call":2,"from":"codex:3","text":"full second"}
+                ])
+            );
+            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+            for private in ["🔐私", "敏感尾", "1:2:8", "report_excerpts"] {
+                assert!(!prompt.contains(private));
+            }
+            assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], false);
+            let saved = f.call(&["show", done["id"].as_str().unwrap()]);
+            let chat = &saved["chat"];
+            assert_eq!(chat["events"][2]["text"], original);
+            assert_eq!(chat["report_requests"]["3"], json!([2, 1]));
+            assert_eq!(chat["shared_reports"], json!({"3":[1,2]}));
+            assert_eq!(
+                chat["report_excerpts"],
+                json!({"3":{"1":{"start":2,"end":8}}})
+            );
+            assert!(!lead_input(&f).to_string().contains("report_excerpts"));
+        }
+
+        #[test]
         fn proposals_and_approvals_must_refer_to_completed_calls_in_this_turn() {
             let (f, second) = review("only report");
             let id = second["id"].as_str().unwrap();
             fs::remove_file(f.home.join("member")).unwrap();
-            for invalid in ["0", "1,1", "2", "3", "1,3"] {
+            for invalid in [
+                "0",
+                "1,1",
+                "2",
+                "3",
+                "1,3",
+                "1:0",
+                "1:0:1:2",
+                "1::2",
+                "1:0:-1",
+                "1:0:18446744073709551616",
+                "1:0:0",
+                "1:2:1",
+                "1:4:5",
+                "1:0:12",
+                "2:0:1",
+                "1:0:1,1",
+                "1,1:0:1",
+                "1:0:1,1:1:2",
+            ] {
                 denied(&f, &approve(&second, &["--share-reports", invalid]));
             }
             assert_eq!(f.call(&["show", id])["version"], second["version"]);
@@ -3817,6 +3893,7 @@ fi
             fs::write(&decision, DELEGATE).unwrap();
             let fresh = f.call(&say);
             denied(&f, &approve(&fresh, &["--share-reports", "1"]));
+            denied(&f, &approve(&fresh, &["--share-reports", "1:0:1"]));
             assert!(!f.home.join("member").exists());
             fs::write(&decision, propose("codex:3", &[1])).unwrap();
             let failed = f.failed_job(&follow_up(&fresh));
@@ -3838,6 +3915,26 @@ fi
                 assert_eq!(stopped["summary_reports"], 1);
                 assert_eq!(member(&f)["call"], 1);
             }
+        }
+
+        #[test]
+        fn only_the_user_can_select_an_excerpt() {
+            let (f, team) = setup();
+            for proposal in [DELEGATE, INVITE] {
+                let mut next: Value = serde_json::from_str(proposal).unwrap();
+                next["share_reports"] = json!([{"call":1,"start":0,"end":2}]);
+                fs::write(f.home.join("decision"), DELEGATE).unwrap();
+                fs::write(f.home.join("answer"), next.to_string()).unwrap();
+                let stopped = f.failed_job(&["chat", &team, "review", "--auto"]);
+                assert!(stopped["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Invalid report sharing"));
+                assert_eq!(stopped["summary_reports"], 1);
+                assert!(stopped["chat"].get("report_excerpts").is_none());
+                assert!(stopped["chat"].get("invites").is_none());
+            }
+            assert_eq!(workers(&f), 2);
         }
 
         #[test]
@@ -3866,11 +3963,13 @@ fi
             // A recovered audit entry alone is never a new disclosure grant.
             let mut stale = original;
             stale["chat"]["shared_reports"] = json!({"2":[1]});
+            stale["chat"]["report_excerpts"] = json!({"2":{"1":{"start":1,"end":3}}});
             fs::write(path, stale.to_string()).unwrap();
             let fresh = f.call(&["show", id]);
             let done = f.call(&approve(&fresh, &[]));
             assert!(member(&f).get("reports").is_none());
             assert!(done["chat"].get("shared_reports").is_none());
+            assert!(done["chat"].get("report_excerpts").is_none());
         }
 
         #[test]
@@ -3914,11 +4013,39 @@ fi
         }
 
         #[test]
+        fn excerpt_budget_counts_only_the_combined_utf8_bytes_sent() {
+            let selected = format!("{}a", "🚀".repeat(8191));
+            assert_eq!(selected.len() + "汉".len(), 32768);
+            let (f, second) = review(&format!("{selected}b private tail"));
+            fs::write(f.home.join("report"), "前汉后").unwrap();
+            fs::write(f.home.join("decision"), propose("codex:4", &[])).unwrap();
+            let third = f.call(&approve(&second, &[]));
+            for oversized in ["1", "1:0:8193,2:1:2"] {
+                denied(&f, &approve(&third, &["--share-reports", oversized]));
+            }
+            assert_eq!(workers(&f), 2);
+            let done = f.call(&approve(&third, &["--share-reports", "1:0:8192,2:1:2"]));
+            assert_eq!(
+                member(&f)["reports"],
+                json!([
+                    {"call":1,"from":"codex:2","text":selected,"excerpt":true},
+                    {"call":2,"from":"codex:3","text":"汉","excerpt":true}
+                ])
+            );
+            assert_eq!(
+                done["chat"]["report_excerpts"],
+                json!({"3":{
+                    "1":{"start":0,"end":8192},"2":{"start":1,"end":2}
+                }})
+            );
+        }
+
+        #[test]
         fn manual_reassignment_never_inherits_previous_disclosure() {
             let (f, second) = review("first body");
             fs::remove_file(f.home.join("report")).unwrap();
-            let failed = f.failed_job(&approve(&second, &["--share-reports", "1"]));
-            assert_eq!(member(&f)["reports"][0]["text"], "first body");
+            let failed = f.failed_job(&approve(&second, &["--share-reports", "1:0:5"]));
+            assert_eq!(member(&f)["reports"][0]["text"], "first");
             let retry = f.call(&[
                 "reassign",
                 failed["id"].as_str().unwrap(),
@@ -3935,6 +4062,10 @@ fi
             assert!(member(&f).get("reports").is_none());
             assert_eq!(done["chat"]["report_requests"], json!({"2":[1]}));
             assert_eq!(done["chat"]["shared_reports"], json!({"2":[1]}));
+            assert_eq!(
+                done["chat"]["report_excerpts"],
+                json!({"2":{"1":{"start":0,"end":5}}})
+            );
         }
 
         #[test]

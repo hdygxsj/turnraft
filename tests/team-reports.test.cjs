@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { prior, bytes, repliesTo } = require("../ui/team-reports.js");
+const { prior, bytes, repliesTo, fromEditor, toEditor, excerpt, receipt } = require("../ui/team-reports.js");
 
 const user = {type: "user", text: "Inspect"};
 const task = call => ({type: "delegate", call, to: "codex:2", task: "Read"});
@@ -31,6 +31,33 @@ test("the selection limit counts UTF-8 report bodies only", () => {
   const full = {call:1, from:"codex:2", text:"🔍".repeat(8192)};
   assert.equal(bytes([full]), 32768);
   assert.equal(bytes([full, {text:"字"}]), 32771);
+});
+
+test("map textarea selections back to exact source positions across emoji and CRLF", () => {
+  const text = "🛶\r\n先验\rA🛶\r\nB\nA🛶\r\nB";
+  const range = fromEditor(text, 12, 17);
+  assert.deepEqual(range, {start: 12, end: 17});
+  assert.equal(excerpt(text, range), "A🛶\r\nB");
+  assert.deepEqual(toEditor(text, range), [12, 17]);
+  assert.equal(excerpt(text, fromEditor(text, 3, 6)), "先验\r");
+  for (const [start,end] of [[-1,2],[0,1],[1,2],[0,0],[0,99],[2,1],[1.5,2]])
+    assert.equal(fromEditor(text, start, end), null);
+});
+
+test("receipts preserve order and never expand invalid excerpts", () => {
+  const choices = [{...report(1),text:"🌙  复核"},report(2)];
+  const span = {start:3,end:5};
+  const state = {shared_reports:{4:[2,1]},report_excerpts:{4:{1:span}}};
+  assert.deepEqual(receipt(state,4,choices),[2,{call:1,...span}]);
+  assert.deepEqual(receipt({shared_reports:{4:[2,1]}},4,choices),[2,1]);
+  assert.equal(receipt(state,4,choices.slice(1)),null);
+  for (const invalid of [null,{}, {...span, text:"fake"}, {start:1,end:3}, {start:5,end:1}, {start:0,end:10}, {start:-1,end:3}]) {
+    state.report_excerpts[4][1] = invalid;
+    assert.equal(receipt(state,4,choices),null);
+  }
+  for (const ledger of [false, null, [], {4:null}, {4:[]}, {4:""}, {4:{3:span}}])
+    assert.equal(receipt({...state, report_excerpts:ledger},4,choices),null);
+  assert.equal(receipt({shared_reports:{4:[1,1]}},4,choices),null);
 });
 
 test("only a linked response to this recipient's earlier request is marked", () => {
