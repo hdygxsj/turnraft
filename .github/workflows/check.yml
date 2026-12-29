@@ -1,5 +1,16 @@
 name: Check
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS runner architecture
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - intel
 permissions:
   contents: read
 jobs:
@@ -7,15 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - run: python3 scripts/check_source.py
       - run: python3 scripts/package_source.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
@@ -23,21 +35,22 @@ jobs:
       - run: rustup component add rustfmt
       - run: cargo fmt --all -- --check
   test:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos == 'intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup component add clippy
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --locked --workspace --features turnraft-desktop/custom-protocol
+      - run: swift scripts/check_webkit.swift
   linux-cli:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup component add clippy
@@ -48,44 +61,14 @@ jobs:
       - run: python3 scripts/bench_library.py target/release/turnraft --count 50 --cursor 10 --messages 300 --runs 1 --pages
       - run: python3 scripts/bench_search.py target/release/turnraft --mib 64 --runs 1 --max-rss-mib 48
       - run: python3 scripts/bench_copies.py target/release/turnraft --count 8 --pairs 10 --runs 1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - run: npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
       - name: Check conversation browsing, team recovery and API profiles
         run: |
-          if command -v google-chrome >/dev/null; then
-            CHROME_BIN=$(command -v google-chrome)
-          else
+          if ! command -v google-chrome >/dev/null; then
             scripts/node_modules/.bin/playwright-core install chromium
-            CHROME_BIN=$(node -p 'require("./scripts/node_modules/playwright-core").chromium.executablePath()')
           fi
-          export CHROME_BIN
-          node scripts/check_reader.cjs target/release/turnraft
-          node scripts/check_activity.cjs target/release/turnraft
-          node scripts/check_usage.cjs target/release/turnraft
-          node scripts/check_brand.cjs target/release/turnraft
-          node scripts/check_discovery.cjs target/release/turnraft
-          node scripts/check_resume.cjs target/release/turnraft
-          node scripts/check_images.cjs target/release/turnraft
-          node scripts/check_teams.cjs target/release/turnraft
-          node scripts/check_team_history.cjs
-          node scripts/check_team_destination.cjs target/release/turnraft
-          node scripts/check_claude_member.cjs target/release/turnraft
-          node scripts/check_opencode_member.cjs target/release/turnraft
-          node scripts/check_single.cjs target/release/turnraft
-          node scripts/check_single_pending.cjs target/release/turnraft
-          node scripts/check_privacy.cjs target/release/turnraft
-          node scripts/check_tool_review.cjs target/release/turnraft
-          node scripts/check_additions.cjs target/release/turnraft
-          node scripts/check_export.cjs target/release/turnraft
-          node scripts/check_codex_list.cjs target/release/turnraft
-          node scripts/check_codex_batch.cjs target/release/turnraft
-          node scripts/check_batch.cjs target/release/turnraft
-          node scripts/check_project_filters.cjs
-          node scripts/check_large_project.cjs target/release/turnraft
-          node scripts/check_project_stop.cjs target/release/turnraft
-          node scripts/check_pending.cjs
-          node scripts/check_profiles.cjs target/release/turnraft
-          node scripts/check_mcp.cjs target/release/turnraft
-          node scripts/check_provider_impact.cjs target/release/turnraft
+          node scripts/run_ui.cjs

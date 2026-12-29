@@ -17,7 +17,7 @@ cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 
 运行 `cargo run --locked -p turnraft -- demo --language zh` 可以离线走完一次会话复制。修改示例时运行 `cargo test --locked --test demo`，再运行下方的 `check_discovery.cjs`，检查中英文、交换方向、工具字段、失败重试和清理。打包脚本会用解压出来的 CLI 复测两个方向。
 
-GitHub Actions 的 Check 工作流分开运行源码、macOS 桌面端和 Linux CLI 检查。源码任务在 Ubuntu 上校验锁文件、链接、打包输入、格式及前端和 Python 单元测试。桌面任务仍需 macOS 运行器。必要时可在 Actions 页面手动运行 Check。
+GitHub Actions 的 Check 工作流分开运行源码、macOS 桌面端和 Linux CLI 检查。源码任务在 Ubuntu 上校验锁文件、链接、打包输入、格式及前端和 Python 单元测试。桌面任务还会用系统 WKWebView 验证最小窗口。自动检查和默认打包使用 Apple Silicon。如 GitHub 提示未分配到 macOS 运行器，可在 Actions 页面选择 Check → Run workflow，选择同一分支和 `intel`。这会重新运行完整检查。Intel 通过只说明该架构通过，请另行确认 Apple Silicon 的结果。Package 也支持选择架构，Intel 生成的 macOS ZIP 文件名包含 `x86_64`。
 
 桌面开发用 `cargo run --locked -p turnraft-desktop`。前端文件位于 `ui/`。UI 改动请检查浅色与深色、中英文、键盘操作及 820 × 540 最小窗口。下拉菜单沿用 `ui/picker.js`。
 
@@ -155,6 +155,28 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 `cargo test --test migration interrupt_project_cli` 在 Unix 上用临时 SQLite 写锁控制复制进度，收到首条进度后向测试子进程发送 SIGINT，检查未开始清单和再次复制的结果。`scripts/check_project_stop.cjs` 在临时主目录中用真实 CLI 复制会话，用模拟进度通道控制停止时机，验证重载后的选择、暂时缺失的会话、来源变化、图片排除和清除记录。另用 `scripts/check_privacy.cjs` 检查重试会沿用隐藏选项，敏感会话仍需手动勾选。`scripts/check_pending.cjs` 使用虚构目录和内存中的会话列表，检查同名项目、归档、刷新、失效来源和损坏的本地记录。设置 `BATCH_STOP_SCREENSHOTS=1` 可生成中英文截图。
 
+## 界面回归
+
+安装 Node.js 22 和 Chrome 后，在仓库根目录运行以下命令。未安装 Chrome 时，可在安装依赖后运行 `scripts/node_modules/.bin/playwright-core install chromium`。也可以把 `CHROME_BIN` 设为现有 Chrome 或 Chromium 的可执行文件路径。
+
+```sh
+cargo build --release --locked -p turnraft
+npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+node scripts/run_ui.cjs
+```
+
+本地和 CI 共用这个入口，按文件名顺序运行 `scripts/check_*.cjs`。每项启动独立进程，单项失败后会继续检查其余项目，最后列出失败项并返回非零退出码。GitHub 运行摘要列出名称、结果和耗时。诊断输出留在任务日志里，测试只能用虚构数据。
+
+```sh
+# 只查看可选名称，无需浏览器
+node scripts/run_ui.cjs --list
+# 重跑指定项目，或改用解压后的 CLI
+node scripts/run_ui.cjs discovery reader usage
+node scripts/run_ui.cjs --cli /path/to/turnraft brand
+```
+
+新增浏览器检查请使用小写字母、数字和下划线命名，接收第一个参数作为 CLI 路径，支持 `CHROME_BIN`，失败时返回非零退出码。只在单独运行对应脚本时启用 `NATIVE_CODEX_LIST=1`，统一入口始终使用模拟客户端。
+
 其余界面测试使用 Chrome 和锁定版本的 Playwright Core。协作查找脚本用 8,000 条合成消息检查分页、成员筛选、折叠指派、草稿和来自 Codex 的续聊。设置 `TEAM_HISTORY_SCREENSHOTS=1` 可以生成查找及跳转截图。
 
 用 `cargo test --test stores isolation` 验证损坏的工作区、缓存块、会话头和重复 ID 不会覆盖正常记录。`node scripts/check_discovery.cjs target/release/turnraft` 使用模拟会话和独立主目录检查批量确认时的来源范围，输出 `target/project-scan-zh.png` 和 `target/project-scan-en.png`。
@@ -162,35 +184,6 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 用 `cargo test --test teams partial_summary` 检查缺失任务确认、改派和只读限制。`SUMMARY_SCREENSHOTS=1 node scripts/check_teams.cjs target/release/turnraft` 生成完整和部分汇总的中英文截图。`swift scripts/check_webkit.swift` 检查最小窗口的费用提示与取消操作。`scripts/check_codex_chat.py` 用本机 Codex 和回环模型验证部分汇总及追问沿用原主线程，成员未被重复调用。
 
 协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。协作列表测试使用真实的 Turnraft CLI 和模拟的 Codex 客户端，验证仅刷新选中的成员、拒绝打开账号不可见的主会话，并模拟向 macOS 发送打开请求。用 `MEMBER_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文截图。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。
-
-```sh
-npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
-node scripts/check_reader.cjs target/release/turnraft
-node scripts/check_brand.cjs target/release/turnraft
-node scripts/check_discovery.cjs target/release/turnraft
-node scripts/check_resume.cjs target/release/turnraft
-node scripts/check_images.cjs target/release/turnraft  # 逐图选择、恢复、切换目标及写入回读
-node scripts/check_teams.cjs target/release/turnraft
-node scripts/check_team_history.cjs
-node scripts/check_team_destination.cjs target/release/turnraft
-node scripts/check_claude_member.cjs target/release/turnraft
-node scripts/check_opencode_member.cjs target/release/turnraft
-node scripts/check_single.cjs target/release/turnraft
-node scripts/check_single_pending.cjs target/release/turnraft
-node scripts/check_privacy.cjs target/release/turnraft
-node scripts/check_tool_review.cjs target/release/turnraft
-node scripts/check_additions.cjs target/release/turnraft
-node scripts/check_export.cjs target/release/turnraft
-node scripts/check_codex_list.cjs target/release/turnraft
-node scripts/check_codex_batch.cjs target/release/turnraft
-node scripts/check_batch.cjs target/release/turnraft
-node scripts/check_project_filters.cjs
-node scripts/check_large_project.cjs target/release/turnraft
-node scripts/check_project_stop.cjs target/release/turnraft
-node scripts/check_pending.cjs
-node scripts/check_profiles.cjs target/release/turnraft
-node scripts/check_provider_impact.cjs target/release/turnraft
-```
 
 安装 Codex CLI 后可运行 `python3 scripts/check_provider_history.py target/release/turnraft`。脚本在临时主目录创建两个回环配置，核对默认列表、切换和快照预览、恢复结果及文件字节。它会显式续聊一次，检查新地址收到的两轮测试消息，随后由本地服务拒绝生成。
 

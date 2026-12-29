@@ -1,5 +1,14 @@
 name: Package
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS runner architecture
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - intel
 permissions:
   contents: read
 jobs:
@@ -9,10 +18,10 @@ jobs:
       sha256: ${{ steps.source.outputs.sha256 }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
@@ -27,7 +36,7 @@ jobs:
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat Turnraft-*-source.zip.sha256 >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Turnraft-source
           path: |
@@ -36,33 +45,35 @@ jobs:
           if-no-files-found: error
   macos:
     needs: source
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos == 'intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Require the source job's exact Git snapshot
         env:
           SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
         run: python3 scripts/package_source.py --prepare build --expect-sha256 "$SOURCE_SHA256"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - working-directory: build
         run: |
           python3 scripts/check_source.py
           node --test tests/*.test.cjs
           cargo test --workspace --locked
+          swift scripts/check_webkit.swift
           cargo install tauri-cli --version '=2.10.1' --locked
           python3 scripts/package_macos.py --prepared
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat target/dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Turnraft-macOS-${{ runner.arch }}
           path: |
@@ -74,10 +85,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Require the source job's exact Git snapshot
@@ -92,7 +103,7 @@ jobs:
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat target/dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Turnraft-Linux-CLI-${{ runner.arch }}
           path: |
