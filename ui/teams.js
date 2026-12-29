@@ -1073,8 +1073,8 @@ function composer(team, job = null, clients = [], note = null) {
         "New instructions replace the pending delegation…",
       )
     : txt(
-        "给 " + lead + " 发消息，也可以让它邀请子 Agent…",
-        "Message " + lead + " or ask it to invite a subagent…",
+        "给 " + lead + " 发消息，输入 @ 点名或邀请子 Agent…",
+        "Message " + lead + ". Type @ to assign or invite a subagent…",
       );
   box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
   const saveDraft = TeamDrafts.bind(box, team, draft);
@@ -1144,7 +1144,8 @@ function composer(team, job = null, clients = [], note = null) {
     submit.disabled = !!invalid || !box.value.trim();
   };
   box.onkeydown = (e) => {
-    if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (!e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
+        (e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
       submit.click();
     }

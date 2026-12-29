@@ -96,6 +96,40 @@ const TeamRoute = (() => {
     const available = clients.filter(c => c.path).map(c => c.agent);
     const slots = limit - Object.keys(guests).length;
     const problem = route => issue(route, members, available, slots);
+    const role = id => guests[id]?.role || team.roles?.[id] || "";
+    const writable = id => guests[id]?.write ?? team.writers.includes(id);
+    const permission = id => writable(id) ? txt("可写", "Write") : txt("只读", "Read only");
+    const offline = () => txt("未找到客户端", "CLI unavailable");
+    function candidates(route) {
+      const choices = members.map(id => ({
+        id, name: instanceName(id), client: teamClient(id), role: role(id),
+        detail: permission(id), unavailable: !available.includes(teamClient(id)),
+      }));
+      for (const [i, id] of route.entries()) {
+        if (!invited(id)) continue;
+        const client = base(id);
+        choices.push({id: "@" + (i + 1), name: instanceName(client), client,
+          detail: txt("再请第 " + (i + 1) + " 步", "Reuse step " + (i + 1)), role: "",
+          unavailable: !available.includes(client)});
+      }
+      for (const client of available)
+        choices.push({id: "+" + client, name: instanceName(client), client,
+          detail: txt("邀请新实例", "Invite new"), role: ""});
+      for (const item of choices) {
+        item.disabled = !!problem([...route, item.id]);
+        if (item.unavailable) item.detail = offline();
+        else if (invited(item.id) && countNew(route) >= slots)
+          item.detail = txt("名额已满", "No seats left");
+      }
+      return {choices, limit, warning: problem(route) ||
+        (route.length >= limit ? txt("本条消息已排满 4 步", "All 4 steps assigned") : "")};
+    }
+    if (job?.state !== "review")
+      TeamMentions.bind(box, candidates, id => {
+        if (!box.isConnected || box.readOnly || problem([...box.teamRoute, id])) return false;
+        box.teamRoute = [...box.teamRoute, id];
+        return true;
+      });
     const label = members.length
       ? txt("指派或邀请子 Agent", "Assign or invite a subagent")
       : txt("邀请子 Agent", "Invite subagent");
@@ -106,6 +140,7 @@ const TeamRoute = (() => {
     trigger.append(icon("inviteAgent"));
     if (!team.members.length) trigger.append(members.length ? txt("安排任务", "Assign a task") : label);
     const strip = el("div", "team-route-strip");
+    strip.setAttribute("aria-live", "polite");
     let previous;
     function refresh() {
       const route = box.teamRoute;
@@ -149,11 +184,9 @@ const TeamRoute = (() => {
       if (members.length) {
         d.body.append(el("h3", "", txt("指派给现有成员", "Assign to a member")));
         for (const id of members) {
-          const write = guests[id]?.write ?? team.writers.includes(id);
           add(id, available.includes(teamClient(id))
-            ? [guests[id]?.role || team.roles?.[id],
-              write ? txt("可写", "Write") : txt("只读", "Read only")].filter(Boolean).join(" · ")
-            : txt("未找到客户端", "CLI unavailable"));
+            ? [role(id), permission(id)].filter(Boolean).join(" · ")
+            : offline());
         }
       }
       if (available.length) {

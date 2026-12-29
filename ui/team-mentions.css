@@ -1,0 +1,78 @@
+.team-mentions {
+  position: fixed;
+  z-index: 20;
+  width: min(430px, 93vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--floating);
+  border: 1px solid var(--field);
+  box-shadow: var(--shadow);
+  border-radius: 13px;
+  padding: 0 5px 5px;
+  color: var(--ink);
+  font-size: 13px;
+  user-select: none;
+}
+.team-mention-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.team-mention-heading > :first-child { font-weight: 580; overflow-wrap: anywhere; }
+.team-mention-heading > :last-child { white-space: nowrap; }
+.team-mention-list {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.team-mention-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  min-height: 40px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.team-mention-option[aria-selected=true] {
+  background: var(--pool);
+  color: var(--green);
+  box-shadow: inset 3px 0 var(--green);
+}
+.team-mention-option > .agent-logo { width: 19px; height: 19px; flex: none; }
+.team-mention-name { font-weight: 560; white-space: nowrap; }
+.team-mention-role {
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.team-mention-option small {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.team-mention-option small svg { height: 15px; width: 15px; }
+.team-mention-option[data-id^="+"] small, .team-mention-option[data-id^="@"] small,
+.team-mention-option[aria-selected=true] small { color: var(--green); }
+.team-mention-option[aria-disabled=true] { cursor: default; color: var(--muted); }
+.team-mention-option[aria-disabled=true] small { color: var(--muted); }
+.team-mention-option[aria-disabled=true] img { filter: grayscale(1); opacity: .65; }
+@media (max-height: 620px) {
+  .team-mention-option { min-height: 35px; }
+}
+@media (forced-colors: active) {
+  .team-mentions { border-color: CanvasText; }
+  .team-mention-option[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .team-mention-option[aria-disabled=true] { color: GrayText; }
+}

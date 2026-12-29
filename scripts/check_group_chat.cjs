@@ -26,6 +26,7 @@ async function check(browser, en) {
   const name = text("书店结算", "Bookstore checkout");
   const roles = en ? ["Coordinate", "Fix", "Review", "Test"] : ["统筹", "修复", "复核", "测试"];
   const request = text("先修复重复扣券，再复核折扣顺序，最后验证退款并汇总。", "Fix duplicate coupon deductions, review discount order, then test refunds and summarize.");
+  const addressed = "📦 qa+returns@example.org \n" + request;
   const tasks = en
     ? ["Fix duplicate deductions.", "Check the deduction order.", "Verify partial refunds."]
     : ["修复优惠券重复抵扣。", "复核优惠券与会员折扣的顺序。", "验证部分退款的计算。"];
@@ -81,6 +82,7 @@ async function check(browser, en) {
         }
         const n = input.history.events.filter(e => e.type === "report").length;
         const order = ["+codex", "+claude", n ? "codex:sub1" : "@1"];
+        require("node:assert/strict").deepEqual(input.history.events[0], {type:"user", text:${JSON.stringify(addressed)}});
         require("node:assert/strict").deepEqual(input.requested_route, order.slice(n));
         const decision = n === 3 ? {type:"reply",text:answer}
           : n === 2 ? {type:"delegate",to:order[n],task:tasks[n]}
@@ -212,6 +214,7 @@ async function check(browser, en) {
     if (action === "chat") {
       assert.equal(id, saved.id);
       assert.equal(auto, mode === "invite");
+      assert.equal(args.req.auto_invite, undefined);
       if (mode === "create") assert.deepEqual(args.req.route, agents.slice(1));
       if (mode === "solo") assert.deepEqual(args.req.route,
         fs.existsSync(join(home,"reuse")) ? ["+codex","+claude","@1"] :
@@ -789,6 +792,24 @@ async function check(browser, en) {
   await applyOrder.click();
   assert.equal(await box.inputValue(), request);
   assert.deepEqual(await box.evaluate(b => b.teamRoute), ["+codex","+claude","@1"]);
+  // Rebuild the same order inline. Only the chosen mention is removed,
+  // leaving the address and the text after the caret intact for the real CLI.
+  await strip.locator("button").click();
+  for (let i = 0; i < 3; i++) await slots.last().locator('[data-move="0"]').click();
+  await applyOrder.click();
+  await box.fill(addressed);
+  await box.evaluate(b => b.setSelectionRange(b.value.indexOf("\n"), b.value.indexOf("\n")));
+  const order = ["+codex", "+claude", "@1"];
+  for (const [i, token] of ["@+codex", "@+claude", "@#1"].entries()) {
+    await box.pressSequentially(token);
+    const option = page.locator('.team-mentions:not([hidden]) [role=option][data-id="' + order[i] + '"]');
+    await option.waitFor();
+    if (i === 1) await option.click();
+    else await box.press("Enter");
+    assert.equal(await box.inputValue(), addressed);
+    assert.deepEqual(await box.evaluate(b => b.teamRoute), order.slice(0, i + 1));
+    assert.equal(await strip.locator(".team-route-summary > span").count(), i + 1);
+  }
   assert.equal(calls().length, 27);
   await page.click(".team-buttons .primary");
   for (const n of [1,2,3]) {

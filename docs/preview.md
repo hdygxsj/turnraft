@@ -1,8 +1,8 @@
-# Turnraft 0.133.0 预览
+# Turnraft 0.134.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.133.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.134.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,7 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[在输入框里点名](guide.md#在输入框里点名)。** 0.134.0 起，在主对话输入 `@` 选择成员、邀请新实例或再请前面邀请的帮手。回车只把这一步加入草稿。
 - **[查看群聊用量](guide.md#查看群聊用量)。** 0.133.0 起，点群聊顶部「用量」，展开成员查看 Token、费用和每次指派的记录。统计包含关联原生会话里的后续追问。
 - **[让主 Agent 自动邀请只读成员](guide.md#让主-agent-自动邀请只读成员)。** 0.132.0 起，在邀请窗口按客户端设置人数上限。主 Agent 按需邀请，每位新成员自动执行一项只读任务。只对这条消息有效。
 - **[只附带报告片段](guide.md#只附带报告片段)。** 0.131.0 起，可以选中报告里的几行原文，和另一份完整报告一起交给新邀请的子 Agent。展开历史指派可核对当时的选择。
@@ -46,7 +47,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.133.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.134.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -67,6 +68,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 
 ### What to try next
 
+- **[Type `@` in the lead chat](team-mention-en.png).** In 0.134.0, pick a teammate, invite a new instance with `@+codex`, or reuse a helper with `@#1`. Enter adds a step to the draft. Approval still happens after sending.
 - **[Check team chat usage](team-usage-en.png).** In 0.133.0, open **Usage** in a chat to compare members and jump to an assignment. Counts include follow-ups in linked threads. Missing logs and unpriced tokens are flagged separately.
 - **[Let the lead invite read-only helpers](auto-invite-en.png).** In 0.132.0, set a limit per client for one message. The lead decides whom to invite. Each new helper can run one read-only assignment.
 - **[Share a report excerpt](team-excerpt-en.png).** In 0.131.0, send a new subagent just the failed test case from one report and the full review from another. Open the assignment later to check the approved text.

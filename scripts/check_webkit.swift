@@ -223,6 +223,32 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   const draft = document.querySelector(".team-input");
   draft.value = "Check again";
   const auto = document.querySelector(".team-compose input");
+  // A mention only edits the draft. Test the same editable element and
+  // selection offsets used by a physical keyboard in the desktop WebView.
+  draft.focus();
+  draft.setSelectionRange(6, 6);
+  const insertMention = text => {
+    for (const c of text) {
+      draft.setRangeText(c, draft.selectionStart, draft.selectionEnd, "end");
+      draft.dispatchEvent(new InputEvent("input", {bubbles:true,inputType:"insertText",data:c}));
+    }
+  };
+  auto.checked = true;
+  insertMention("＠+co");
+  const mentionItem = get(draft.getAttribute("aria-activedescendant"));
+  require(mentionItem?.dataset.id === "+codex", "Missing invitation suggestion");
+  const mr = mentionItem.getBoundingClientRect();
+  require(mr.top >= 0 && mr.bottom <= innerHeight &&
+    mentionItem.contains(document.elementFromPoint(mr.x + 12, mr.y + mr.height / 2)), "Mention menu clipped");
+  require(!key(draft, "Enter", true) && !draft.teamRoute.length && !draft.readOnly, "Premature mention send");
+  key(draft, "Enter");
+  require(draft.value === "Check again" && draft.selectionStart === 6 && draft.teamRoute[0] === "+codex" &&
+    !auto.checked && auto.disabled && !document.querySelector(".team-mentions"), "Mention changed text or authority");
+  insertMention("@#1");
+  key(draft, "Enter");
+  require(draft.teamRoute.join(",") === "+codex,@1" && draft.value === "Check again", "Mention reference");
+  draft.teamRoute = [];
+  draft.dispatchEvent(new Event("input", {bubbles:true}));
   auto.checked = true;
   const inviteMenu = document.querySelector(".team-request-draft");
   inviteMenu.click();
