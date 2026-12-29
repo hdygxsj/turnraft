@@ -38,6 +38,7 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
     if (args.req.action !== "show") throw new Error("Unexpected team command");
     if (args.req.id==="partial") return {
       id:"partial", team, version:"2", current:"claude", state:"failed",
+      reassign_clients:["codex","claude","qoder-cli","opencode"],
       summary_reports:1, summary_missing_call:2, reassignable_call:2, chat:{events:[
         {type:"user",text:"Review receipts and refunds"},
         {type:"delegate",call:1,to:"claude",task:"Check totals"},
@@ -268,6 +269,18 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
     confirm.innerText.includes("#2"), "Partial summary confirmation offscreen");
   dialog.querySelector("button.secondary").click();
   require(document.querySelector(".team-reassign"), "Cannot reassign after dismissing summary");
+  document.querySelector(".team-invite-replacement").click();
+  const swap = document.querySelector(".team-replacement[open]");
+  const role = swap.querySelector(".team-field input");
+  require(swap.querySelector("button.primary").disabled, "Replacement approved by default");
+  swap.querySelector("input[value=codex]").click();
+  role.value = "Second reviewer";
+  role.dispatchEvent(new Event("input"));
+  const next = swap.querySelector("button.primary");
+  require(!next.disabled && next.getBoundingClientRect().bottom <= innerHeight &&
+    swap.querySelector(".desk-body").scrollWidth <= swap.querySelector(".desk-body").clientWidth + 1 &&
+    swap.querySelector(".team-task-copy").textContent === "Review refunds", "Replacement review offscreen");
+  swap.querySelector("button.secondary").click();
   get("view-usage").click();
   await wait();
   document.querySelector(".usage-drill").click();

@@ -152,8 +152,12 @@ pub enum TeamCommand {
     /// Queue a failed assignment for fresh review. Does not execute any agent
     Reassign {
         run: String,
+        /// Existing member ID or +client for a new subagent (e.g. +codex)
         #[arg(long)]
         to: String,
+        /// Required only for a new subagent. Up to 120 characters without controls
+        #[arg(long)]
+        role: Option<String>,
         #[arg(long)]
         version: String,
     },
@@ -336,8 +340,17 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         } => {
             json!({"action":"member-history","review_settings":review_settings,"id":run,"call":call,"before":before})
         }
-        Reassign { run, to, version } => {
-            json!({"action":"reassign","id":run,"to":to,"version":version})
+        Reassign {
+            run,
+            to,
+            role,
+            version,
+        } => {
+            let mut request = json!({"action":"reassign","id":run,"to":to,"version":version});
+            if let Some(role) = role {
+                request["role"] = json!(role);
+            }
+            request
         }
         Summarize {
             run,

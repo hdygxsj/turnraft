@@ -1,8 +1,8 @@
-# Turnraft 0.129.0 预览
+# Turnraft 0.130.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.129.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.130.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,7 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[邀请新成员接手](guide.md#邀请新成员接手失败的任务)。** 0.130.0 起，成员执行失败时可直接邀请新的子 Agent，继续原任务并向同一位主 Agent 回报。
 - **[再指派给刚邀请的子 Agent](guide.md#同一轮再请刚邀请的成员)。** 0.129.0 起，在邀请行点「再指派」，一条消息就能安排 Codex 初审、Claude Code 复核、原来的 Codex 验收。每一步单独确认。
 - **[按成员查看指派记录](guide.md#按成员查看指派记录)。** 0.128.0 起，点名单中的成员名就能查它负责的任务。用关键词或编号找到报告，跳回原文或打开该次指派的成员会话。
 
@@ -42,7 +43,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.129.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.130.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -63,6 +64,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 
 ### What to try next
 
+- **[Invite a replacement](team-replacement-en.png).** In 0.130.0, a new subagent can take over a failed assignment and report back to the same lead. Review the task and choose permissions before running it.
 - **[Bring the first reviewer back](route-reuse-en.png).** In 0.129.0, choose **Use again** on an invitation to give that same subagent another task later in the order. Approve each step separately.
 - **[Find a member's assignments](team-assignments-en.png).** In 0.128.0, select a teammate in the roster, search by keyword or assignment number, and open the report or the linked member thread.
 

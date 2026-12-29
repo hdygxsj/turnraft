@@ -365,7 +365,9 @@ For verified OpenCode assignments, open [Chat with member](docs/opencode-member-
 
 After Stop or Ctrl+C, check the interrupted request and any file changes. OpenCode retains the request in context. When history shows `after_stop: true`, confirm the next message in the app or add `--after-stop` in the CLI. Turnraft never retries automatically. Unverified interruptions may leave the session read-only.
 
-If a member fails, choose the same member or another teammate and click **Reassign**. Review the task, permissions and existing file changes before approving. This action never reuses automatic approval.
+If a member fails, choose an existing teammate and click **Reassign**, or select [**Invite a replacement**](docs/team-replacement-en.png) for a fresh subagent in the same chat. Check the workspace for partial changes first. Pick a client, enter its responsibility and click **Review invitation**. The replacement starts read-only. Choose reports and permissions again before approving.
+
+In the CLI, pick a client from `reassign_clients` in `turnraft teams show RUN_ID`. Run `turnraft teams reassign RUN_ID --to '+codex' --role 'Coupon verification' --version FAILED_VERSION`. This queues the task for review. To run it, use `turnraft teams approve RUN_ID --version REVIEW_VERSION --invite` with the new version. The replacement takes one assignment and one subagent seat. Later steps keep their original recipients.
 
 If the lead fails after members report back, open the run and choose **Retry summary only**. Review the request and saved reports before confirming. Turnraft invokes the original lead with read-only permissions and skips all member calls. A native Codex lead resumes its thread, which can send prior history to the provider. Model charges may apply.
 

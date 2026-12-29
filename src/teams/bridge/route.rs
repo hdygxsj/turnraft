@@ -40,17 +40,10 @@ pub(super) fn target_client(id: &str) -> Option<&str> {
 }
 
 fn failed_task(events: &[Event], original: usize) -> Result<&str> {
-    let index = events
-        .iter()
-        .rposition(|e| !matches!(e, Event::Stopped { .. }));
-    match index.map(|i| &events[i..]) {
-        Some([Event::Delegate { call, task, .. }, Event::Stopped { reason }, ..])
-            if *call == original && reason == "failed" =>
-        {
-            Ok(task)
-        }
-        _ => bail!("Routing mismatch: invalid reassignment"),
-    }
+    reassign::failure(events)
+        .filter(|failed| failed.call == original)
+        .map(|failed| failed.task)
+        .context("Routing mismatch: invalid reassignment")
 }
 
 impl Job {
@@ -112,9 +105,6 @@ impl Conversation {
         else {
             return Ok(None);
         };
-        if route.is_empty() {
-            return Ok(None);
-        }
         check_route_syntax(route).context("Routing mismatch: invalid saved route")?;
 
         // A manual reassignment spends a call but neither consumes a step
@@ -126,19 +116,30 @@ impl Conversation {
                     call,
                     retry_of: Some(failed),
                     task,
-                    ..
+                    to,
                 } => {
                     let previous = failed_task(&events[..i], *failed)?;
                     ensure!(
-                        !self.invites.contains_key(call)
+                        failed.checked_add(1) == Some(*call)
+                            && (!self.invites.contains_key(call)
+                                || self.invitation_matches(*call, to))
                             && self.matches_retry(*call, task, previous),
                         "Routing mismatch: invalid reassignment"
                     );
                 }
-                Event::Delegate { .. } => steps.push(i),
+                Event::Delegate { .. } => {
+                    ensure!(
+                        !matches!(events[i - 1], Event::Stopped { .. }),
+                        "Routing mismatch: stopped assignment needs reassignment"
+                    );
+                    steps.push(i);
+                }
                 Event::Reply { .. } => bail!("Routing mismatch: turn already closed"),
                 _ => {}
             }
+        }
+        if route.is_empty() {
+            return Ok(None);
         }
         // Resolve only unconsumed references. A dismissed guest's completed
         // work can still be summarized after an unrelated manual retry.
@@ -245,10 +246,14 @@ impl Conversation {
             // Check the proposal before applying any user edits, including
             // on turns where the lead was free to choose the first member.
             ensure!(
-                failed_task(prior, *original)? == task,
+                original.checked_add(1) == Some(*call) && failed_task(prior, *original)? == task,
                 "Routing mismatch: invalid reassignment"
             );
-            self.requested_route(prior)?;
+            if let Some(invite) = self.invites.get(call) {
+                self.check_replacement_invite(prior, *call, to, invite)?;
+            } else {
+                self.requested_route(prior)?;
+            }
             return Ok(());
         }
         ensure!(

@@ -1219,48 +1219,6 @@ function codexControls(job, controls, main) {
   if (job.codex && !teamBusy(job.state) && /Mac/.test(navigator.platform))
     controls.append(openTeamThread(job, job.codex.id));
 }
-function memberRecovery(job, team) {
-  const bar = el("div", "team-reassign");
-  const guests = job.chat.guests || {};
-  const source = job.chat.help_for?.[job.reassignable_call];
-  const requester = source && job.chat.events.find(e => e.type === "report" && e.call === source)?.from;
-  const members = [...team.members, ...Object.keys(guests)].filter(id => id !== requester).map((id) => [
-    id,
-    instanceName(id) +
-      " · " +
-      (team.writers.includes(id) || guests[id]?.write
-        ? txt("可写", "Write")
-        : txt("只读", "Read only")),
-  ]);
-  const failed = job.chat.events.find((e) => e.type === "delegate" && e.call === job.reassignable_call);
-  const previous = failed?.to || job.current;
-  if (!members.some(([id]) => id === previous))
-    members.unshift(["", txt("请选择替代成员", "Choose a replacement")]);
-  const member = picker(members, previous, null, {
-    label: txt("重新指派给", "Reassign to"),
-  });
-  const prepare = button(txt("重新指派", "Reassign"), async () => {
-    member.disabled = true;
-    try {
-      const next = await teamRequest("reassign", {
-        id: job.id,
-        version: job.version,
-        to: member.value,
-      });
-      logTeamNotice(next);
-      if (toolPage === "teams" && teamPage.run === job.id) await refreshPage();
-    } catch (err) {
-      if (!String(err).includes("Codex conversation changed")) throw err;
-      await refreshChangedThread(job.id);
-    } finally {
-      member.disabled = false;
-    }
-  });
-  prepare.disabled = !member.value;
-  member.addEventListener("change", () => { prepare.disabled = !member.value; });
-  bar.append(member, prepare);
-  return bar;
-}
 
 // The latest native user message can change the scope of an older assignment.
 // Only show messages since the lead's last Turnraft turn. Never route them.
@@ -1744,7 +1702,7 @@ function renderConversation(job, team, clients) {
   if (
     sameTeam &&
     job.reassignable_call &&
-    (team.members.length || Object.keys(job.chat.guests || {}).length) &&
+    (team.members.length || Object.keys(job.chat.guests || {}).length || job.reassign_clients?.length) &&
     !job.desktop?.busy &&
     !job.desktop_error
   )

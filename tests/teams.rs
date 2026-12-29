@@ -3679,6 +3679,36 @@ fi
             assert!(!summary.to_string().contains("suggested audit"));
             assert_eq!(workers(&f), 4);
         }
+
+        #[test]
+        fn invited_replacements_keep_the_requester_across_two_failures() {
+            let (f, team) = setup();
+            let report = f.home.join("report");
+            fs::write(&report, help("blocked")).unwrap();
+            fs::write(f.home.join("decision"), DELEGATE).unwrap();
+            fs::write(f.home.join("answer"), assign("codex:3", 1)).unwrap();
+            let second = f.call(&["chat", &team, "review", "--auto"]);
+            fs::remove_file(&report).unwrap();
+            let failed = f.failed_job(&approve(&second, &[]));
+            let third = f.call(&replacement(&failed, "+codex", "Audit"));
+            let failed = f.failed_job(&approve(&third, &["--invite"]));
+            assert_eq!(failed["reassignable_call"], 3);
+            let fourth = f.call(&replacement(&failed, "+claude", "Review"));
+            assert_eq!(last(&fourth["chat"])["retry_of"], 3);
+            assert_eq!(fourth["chat"]["help_for"], json!({"2":1,"3":1,"4":1}));
+            assert_eq!(workers(&f), 3);
+            fs::write(&report, "found it").unwrap();
+            fs::write(f.home.join("answer"), REPLY).unwrap();
+            let done = f.call(&approve(&fourth, &["--invite"]));
+            assert_eq!(done["state"], "done");
+            assert_eq!(workers(&f), 4);
+            let input = lead_input(&f);
+            assert_eq!(input["remaining"], 0);
+            assert_eq!(
+                input["help_result"],
+                json!({"request_call":1,"requester":"codex:2","report_call":4,"from":"claude:sub2"})
+            );
+        }
     }
 
     mod report_sharing {
@@ -3987,6 +4017,327 @@ fi
             "--version",
             job["version"].as_str().unwrap(),
         ])
+    }
+
+    fn replacement<'a>(job: &'a Value, to: &'a str, role: &'a str) -> [&'a str; 8] {
+        let run = job["id"].as_str().unwrap();
+        let version = job["version"].as_str().unwrap();
+        [
+            "reassign",
+            run,
+            "--to",
+            to,
+            "--role",
+            role,
+            "--version",
+            version,
+        ]
+    }
+
+    mod replacements {
+        use super::*;
+
+        // Disable discovery as well as removing the fixture binary. The
+        // launcher can otherwise fall back to a system-wide installation.
+        fn offline(f: &Fixture, clients: &[&str], args: &[&str], success: bool) -> Value {
+            let output = f
+                .cmd()
+                .envs(clients.iter().map(|key| (*key, "relative")))
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                success,
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if success {
+                serde_json::from_slice(&output.stdout).unwrap()
+            } else {
+                Value::Null
+            }
+        }
+
+        // The failed worker had both write access and a private report.
+        fn failed_writer() -> (Fixture, Value) {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, DELEGATE.replace("codex:2", "codex:3")).unwrap();
+            fs::write(f.home.join("report"), "private findings").unwrap();
+            let first = f.call(&["chat", &team, "check"]);
+            fs::write(&decision, DELEGATE).unwrap();
+            let second = f.call(&approve(&first, &[]));
+            fs::remove_file(f.home.join("report")).unwrap();
+            let failed = task_edits::edit(
+                &f,
+                &second,
+                &["--share-reports", "1"],
+                "approved task",
+                Some("failed"),
+            );
+            assert_eq!(failed["reassignable_call"], 2);
+            assert_eq!(failed["chat"]["assignment_scopes"]["2"]["write"], true);
+            assert_eq!(member(&f)["reports"][0]["text"], "private findings");
+            (f, failed)
+        }
+
+        #[test]
+        fn replacement_requires_its_own_review_and_receives_only_the_approved_revision() {
+            let (f, failed) = failed_writer();
+            assert_eq!(
+                failed["reassign_clients"],
+                json!(["codex", "claude", "qoder-cli", "opencode"])
+            );
+            let args = replacement(&failed, "+codex", "复核");
+            let last_request = fs::read(f.home.join("request")).unwrap();
+            let review = f.call(&args);
+            assert_eq!(review["state"], "review");
+            assert!(review.get("reassign_clients").is_none());
+            assert_eq!(review["team"], failed["team"]);
+            let chat = &review["chat"];
+            assert_eq!(chat["auto"], false);
+            assert!(chat.get("guests").is_none());
+            assert_eq!(
+                last(chat),
+                &json!({
+                    "type":"delegate","call":3,"to":"codex:sub1","retry_of":2,"task":"approved task"
+                })
+            );
+            assert_eq!(chat["invites"]["3"], json!({"agent":"codex","role":"复核"}));
+            assert_eq!(
+                chat["assignment_scopes"]["3"],
+                json!({"write":false,"role":"复核"})
+            );
+            denied(&f, &args);
+            denied(&f, &approve(&review, &[]));
+            denied(&f, &approve(&review, &["--allow-write"]));
+            assert_eq!(fs::read(f.home.join("request")).unwrap(), last_request);
+            assert_eq!(workers(&f), 2);
+            fs::write(f.home.join("report"), "checked").unwrap();
+            let done = task_edits::edit(&f, &review, &["--invite"], "只检查输出", Some("done"));
+            let worker = member(&f);
+            assert_eq!(worker["to"], "codex:sub1");
+            assert_eq!(worker["responsibility"], "复核");
+            assert_eq!(worker["task"], "只检查输出");
+            assert!(worker.get("reports").is_none());
+            assert!(!worker.to_string().contains("private findings"));
+            assert_eq!(done["chat"]["shared_reports"], json!({"2":[1]}));
+            assert_eq!(done["chat"]["original_tasks"]["3"], "approved task");
+            assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], false);
+            let log = fs::read_to_string(f.home.join("log")).unwrap();
+            assert_eq!(log.lines().count(), 3);
+            assert!(log.lines().last().unwrap().contains("--sandbox read-only"));
+            denied(&f, &approve(&review, &["--invite", "--allow-write"]));
+        }
+
+        #[test]
+        fn refreshing_a_modified_replacement_cannot_authorize_a_different_assignment() {
+            let (f, failed) = failed_writer();
+            let pending = f.call(&replacement(&failed, "+codex", "review"));
+            let run = pending["id"].as_str().unwrap();
+            let path = f.home.join(format!(".turnraft/teams/{run}.run"));
+            let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for (key, value) in [
+                ("to", Some(json!("codex:sub99"))),
+                ("retry_of", Some(json!(1))),
+                ("retry_of", None),
+            ] {
+                let mut saved = original.clone();
+                let events = saved["chat"]["events"].as_array_mut().unwrap();
+                let proposal = events.last_mut().unwrap().as_object_mut().unwrap();
+                if let Some(value) = value {
+                    proposal.insert(key.to_owned(), value);
+                } else {
+                    proposal.remove(key);
+                }
+                fs::write(&path, saved.to_string()).unwrap();
+                let fresh = f.call(&["show", run]);
+                assert_ne!(fresh["version"], pending["version"]);
+                denied(&f, &approve(&fresh, &["--invite", "--allow-write"]));
+                assert_eq!(workers(&f), 2, "{key}");
+            }
+        }
+
+        #[test]
+        fn invalid_or_stale_replacements_leave_the_failed_task_recoverable() {
+            let (f, failed) = failed_writer();
+            let run = failed["id"].as_str().unwrap();
+            let version = failed["version"].as_str().unwrap();
+            denied(
+                &f,
+                &["reassign", run, "--to", "+codex", "--version", version],
+            );
+            for (to, role) in [
+                ("codex:2", "review"),
+                ("codex:2", ""),
+                ("+codex", ""),
+                ("+codex", "  "),
+                ("+codex", "one\ntwo"),
+                ("+codex", &"字".repeat(121)),
+                ("+unknown", "audit"),
+                ("+codex:2", "audit"),
+                ("+codex:sub1", "audit"),
+                ("@1", "audit"),
+            ] {
+                denied(&f, &replacement(&failed, to, role));
+            }
+            fs::remove_file(f.home.join("bin/claude")).unwrap();
+            let unavailable = ["CLAUDE_CONFIG_DIR"];
+            offline(
+                &f,
+                &unavailable,
+                &replacement(&failed, "+claude", "review"),
+                false,
+            );
+            let current = offline(&f, &unavailable, &["show", run], true);
+            assert_eq!(current["version"], version);
+            assert_eq!(
+                current["reassign_clients"],
+                json!(["codex", "qoder-cli", "opencode"])
+            );
+            let existing = reassign(&f, &current, "codex:4");
+            assert_eq!(last(&existing["chat"])["to"], "codex:4");
+            denied(&f, &replacement(&failed, "+codex", "review"));
+            assert_eq!(workers(&f), 2);
+        }
+
+        #[test]
+        fn declining_the_replacement_preserves_partial_summary_and_never_admits_it() {
+            let (f, failed) = failed_writer();
+            let retry = f.call(&replacement(&failed, "+claude", "review"));
+            let run = retry["id"].as_str().unwrap();
+            f.call(&[
+                "cancel",
+                run,
+                "--version",
+                retry["version"].as_str().unwrap(),
+            ]);
+            let cancelled = f.call(&["show", run]);
+            assert_eq!(cancelled["summary_reports"], 1);
+            assert_eq!(cancelled["summary_missing_call"], 3);
+            assert!(cancelled.get("reassign_clients").is_none());
+            denied(&f, &approve(&retry, &["--invite"]));
+            let mut args = summarize(&cancelled).to_vec();
+            args.extend(["--skip-call", "2"]);
+            denied(&f, &args);
+            args[5] = "3";
+            let done = f.call(&args);
+            assert_eq!(last(&done["chat"])["skipped_call"], 3);
+            assert!(done["chat"].get("guests").is_none());
+            let input = lead_input(&f);
+            assert_eq!(input["reports"][0]["call"], 1);
+            assert_eq!(
+                input["unreported"],
+                json!({"agent":"claude:sub1","task":"approved task","call":3})
+            );
+            assert_eq!(workers(&f), 2);
+        }
+
+        #[test]
+        fn only_the_failed_client_may_go_offline_during_an_invited_retry() {
+            let f = clients();
+            let team = f.team();
+            fs::write(
+                f.home.join("decision"),
+                DELEGATE.replace("codex:2", "claude"),
+            )
+            .unwrap();
+            fs::remove_file(f.home.join("report")).unwrap();
+            let failed = f.failed_job(&["chat", &team, "review", "--auto"]);
+            assert_eq!(failed["current"], "claude");
+            fs::remove_file(f.home.join("bin/claude")).unwrap();
+            let unavailable = ["CLAUDE_CONFIG_DIR"];
+            let multiple = ["CLAUDE_CONFIG_DIR", "QODER_CONFIG_DIR"];
+            let run = failed["id"].as_str().unwrap();
+            let version = failed["version"].as_str().unwrap();
+            offline(
+                &f,
+                &unavailable,
+                &["reassign", run, "--to", "qoder-cli", "--version", version],
+                false,
+            );
+            let args = replacement(&failed, "+codex", "review");
+            let blocked = offline(&f, &multiple, &["show", run], true);
+            assert_eq!(blocked["reassign_clients"], json!([]));
+            offline(&f, &multiple, &args, false);
+            let retry = offline(&f, &unavailable, &args, true);
+            let approve = approve(&retry, &["--invite"]);
+            offline(&f, &multiple, &approve, false);
+            assert_eq!(workers(&f), 1);
+            fs::write(f.home.join("report"), "recovered").unwrap();
+            let done = offline(&f, &unavailable, &approve, true);
+            assert_eq!(done["state"], "done");
+            assert_eq!(member(&f)["to"], "codex:sub1");
+            assert_eq!(workers(&f), 2);
+        }
+
+        #[test]
+        fn replacements_reserve_only_the_invitations_still_within_the_call_budget() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, INVITE).unwrap();
+            let mut pending =
+                f.call(&["chat", &team, "prepare", "--route", "+codex,+codex,+codex"]);
+            for _ in 0..2 {
+                fs::write(&decision, INVITE).unwrap();
+                pending = f.call(&approve(&pending, &["--invite"]));
+            }
+            let ready = f.call(&approve(&pending, &["--invite"]));
+            assert_eq!(lead_input(&f)["guest_slots"], 1);
+            fs::remove_file(f.home.join("report")).unwrap();
+            let fail = |job: &Value, route: &str| {
+                fs::write(&decision, DELEGATE).unwrap();
+                let first = f.call(&routed_follow_up(job, route));
+                f.failed_job(&approve(&first, &[]))
+            };
+            // A retry would leave two calls. The last guest slot belongs to Claude.
+            let reserved = fail(&ready, "codex:2,codex:3,+claude");
+            assert_eq!(reserved["reassignable_call"], 4);
+            assert_eq!(reserved["reassign_clients"], json!([]));
+            denied(&f, &replacement(&reserved, "+codex", "review"));
+            // Now Claude is three steps away, beyond the budget after a retry.
+            let available = fail(&reserved, "codex:2,codex:3,codex:4,+claude");
+            assert!(available["reassign_clients"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("codex")));
+            let review = f.call(&replacement(&available, "+codex", "review"));
+            assert_eq!(last(&review["chat"])["to"], "codex:sub4");
+            let full = f.failed_job(&approve(&review, &["--invite"]));
+            assert_eq!(full["chat"]["guests"].as_object().unwrap().len(), 4);
+            assert_eq!(full["reassign_clients"], json!([]));
+            denied(&f, &replacement(&full, "+codex", "review"));
+            let existing = reassign(&f, &full, "codex:3");
+            assert_eq!(last(&existing["chat"])["retry_of"], 6);
+            assert_eq!(workers(&f), 6);
+        }
+
+        #[test]
+        fn return_targets_the_original_guest_when_the_replacement_uses_the_same_client() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, INVITE).unwrap();
+            let invite = f.call(&["chat", &team, "review", "--route", "+codex,@1"]);
+            fs::remove_file(f.home.join("report")).unwrap();
+            let failed = f.failed_job(&approve(&invite, &["--invite"]));
+            let retry = f.call(&replacement(&failed, "+codex", "Implement"));
+            fs::write(f.home.join("report"), "recovered").unwrap();
+            fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+            let back = f.call(&approve(&retry, &["--invite", "--allow-write"]));
+            assert_eq!(member(&f)["to"], "codex:sub2");
+            assert_eq!(back["chat"]["guests"]["codex:sub2"]["write"], true);
+            assert_eq!(lead_input(&f)["requested_route"], json!(["codex:sub1"]));
+            assert_eq!(last(&back["chat"])["to"], "codex:sub1");
+            denied(&f, &approve(&back, &[]));
+            let done = f.call(&approve(&back, &["--invite"]));
+            assert_eq!(
+                done["chat"]["assignment_scopes"]["3"],
+                json!({"write":false,"role":"Audit"})
+            );
+            assert_eq!(member(&f)["to"], "codex:sub1");
+            assert_eq!(lead_input(&f)["remaining"], 1);
+        }
     }
 
     #[test]

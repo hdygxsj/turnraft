@@ -5,11 +5,13 @@ use std::collections::BTreeMap;
 mod edits;
 mod guests;
 mod help;
+mod reassign;
 mod returns;
 mod route;
 mod sharing;
 pub(super) use edits::read_task_edit;
 use guests::{Invitation, INVITE};
+pub(super) use reassign::Reassignment;
 pub(super) use returns::return_report;
 pub(super) use route::check_route_syntax;
 
@@ -188,8 +190,10 @@ impl Conversation {
         Ok(())
     }
     fn remaining(&self) -> usize {
-        let used = self
-            .events
+        Self::calls_left(&self.events)
+    }
+    fn calls_left(events: &[Event]) -> usize {
+        let used = events
             .iter()
             .rev()
             .take_while(|e| !matches!(e, Event::User { .. }))
@@ -291,61 +295,6 @@ impl Job {
         self.summary = text;
         self.state = "done".into();
         Ok(())
-    }
-
-    // Only a failed member invocation qualifies. A successful report followed
-    // by a failed lead turn must never offer to run that member again.
-    pub(super) fn failed_assignment(&self) -> Option<(usize, &str)> {
-        let chat = self.chat.as_ref()?;
-        // A failed read-only partial summary appends another stop. The
-        // original member is still eligible until a lead reply is accepted.
-        let index = chat
-            .events
-            .iter()
-            .rposition(|e| !matches!(e, Event::Stopped { .. }))?;
-        let [Event::Delegate { call, to, task, .. }, Event::Stopped { reason }, later @ ..] =
-            &chat.events[index..]
-        else {
-            return None;
-        };
-        let failed = if later.is_empty() {
-            self.state == "failed" && self.current == *to
-        } else {
-            self.current == self.team.lead
-                && self
-                    .summary_options(false)
-                    .is_some_and(|(_, missing)| missing == Some(*call))
-        };
-        // Don't replace partial-summary recovery with an unapprovable
-        // review if a guest needed by a later step has since left.
-        (failed
-            && reason == "failed"
-            && self.recorded_member(to)
-            && !task.trim().is_empty()
-            && task.len() <= 8192
-            && chat.remaining() > 0
-            && chat.requested_route(&chat.events).is_ok())
-        .then_some((*call, task))
-    }
-
-    pub(super) fn reassign(&mut self, to: String) -> Result<()> {
-        let (call, task) = self
-            .failed_assignment()
-            .context("No failed assignment available for review")?;
-        ensure!(
-            self.member_allowed(&self.team, &to, false),
-            "Choose an existing team member"
-        );
-        let task = task.to_owned();
-        let chat = self.chat.as_mut().context("Not a conversation")?;
-        let help_for = chat.help_for.get(&call).copied();
-        chat.delegate(&self.team, to, task, Some(call), vec![], help_for)?;
-        chat.auto = false;
-        self.current.clone_from(&self.team.lead);
-        self.error.clear();
-        self.updated = Some(chrono::Utc::now().timestamp_millis());
-        self.state = "review".into();
-        self.persist()
     }
 
     pub(super) fn send(&mut self, message: String, auto: bool, route: Vec<String>) -> Result<()> {
@@ -578,6 +527,7 @@ Turnraft will deliver a report before your next decision. Reports and files are 
                         &self.team,
                         Invitation { agent, role },
                         task,
+                        None,
                         share_reports,
                         help_for,
                     )?;

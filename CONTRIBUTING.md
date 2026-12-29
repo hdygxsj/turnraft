@@ -236,6 +236,8 @@ node scripts/run_ui.cjs --cli /path/to/turnraft brand
 
 用 `cargo test --test teams partial_summary` 检查缺失任务确认、改派和只读限制。`SUMMARY_SCREENSHOTS=1 node scripts/check_teams.cjs target/release/turnraft` 生成完整和部分汇总的中英文截图。`swift scripts/check_webkit.swift` 检查最小窗口的费用提示与取消操作。`scripts/check_codex_chat.py` 用本机 Codex 和回环模型验证部分汇总及追问沿用原主线程，成员未被重复调用。
 
+修改[邀请接手](docs/guide.md#邀请新成员接手失败的任务)时，用 `cargo test --locked --test teams replacements` 检查新成员权限、报告授权、名额预留和原成员绑定。`TEAM_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft teams` 使用临时目录和模拟客户端检查移出后的重派和草稿保留，生成 `target/team-replacement-{zh,en}.png`。Codex 回环脚本另测原成员失败后，新成员以只读权限向原主线程回报。
+
 `cargo test --locked --test teams local_drafts` 检查草稿隔离、文件权限、外部编辑、版本冲突和删除协作组后的读取。确认 `save-draft --route` 与正文共用草稿版本，默认列表隐藏正文和顺序，成员追问拒绝点名。用 `MEMBER_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft team_destination` 验证新对话、主对话和成员追问分别保存，刷新后能恢复正文和原顺序。只改顺序也要识别为修改，旧目标失效时应保留草稿并阻止发送。脚本使用临时目录、真实的 Turnraft CLI 和模拟的 Codex 服务，检查草稿操作没有触发模型请求或更新协作记录。
 
 协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。协作列表测试使用真实的 Turnraft CLI 和模拟的 Codex 客户端，验证仅刷新选中的成员、拒绝打开账号不可见的主会话，并模拟向 macOS 发送打开请求。用 `MEMBER_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文截图。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。

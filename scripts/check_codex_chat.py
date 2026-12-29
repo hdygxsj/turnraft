@@ -22,6 +22,7 @@ requests = []
 ports = []
 credentials = []
 replies = []
+MODEL_ERROR = object()
 pending = threading.Event()
 release = threading.Event()
 
@@ -41,6 +42,13 @@ class Model(http.server.BaseHTTPRequestHandler):
         credentials.append(self.headers.get("Authorization"))
         requests.append(req)
         text = replies.pop(0) if replies else "Native reply"
+        if text is MODEL_ERROR:
+            # Non-retryable failure after the native worker has opened a turn.
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":{"type":"invalid_request_error","message":"local Codex failure"}}')
+            return
         if slow_member and text == "member sample":
             time.sleep(31)
         if text is None:
@@ -556,11 +564,12 @@ def check_native_threads(result, prompt, calls, lead_turns):
             assert thread["id"] == thread_id and thread["cwd"] == str(work)
             turns = thread["turns"]
             assert len(turns) == (1 if n else lead_turns)
-            assert all(turn["status"] == "completed" for turn in turns)
+            failed = n > 0 and report is None
+            assert all(turn["status"] == ("failed" if failed else "completed") for turn in turns)
             assert [item["content"][0]["text"] for item in turns[0]["items"]
                     if item["type"] == "userMessage"] == [task]
             assert [item["text"] for item in turns[-1]["items"]
-                    if item["type"] == "agentMessage"] == [report]
+                    if item["type"] == "agentMessage"] == ([] if failed else [report])
     finally:
         p.terminate()
         p.wait()
@@ -821,6 +830,76 @@ def lead_only_codex_team():
 
 
 lead_only_codex_team()
+
+
+def invite_replacement_after_failure():
+    # No permanent workers. The original and its replacement use the same
+    # client, but the replacement must receive a fresh identity and grant.
+    before = len(requests)
+    group = run("create", "relief", "--workspace", str(work), "--lead", "codex")
+    prompt, task = "Ask the watch officer for an inspection", "Check the harbor lights"
+    original, replacement = "codex:sub1", "codex:sub2"
+    replies.append(invite("Watch officer", task))
+    first = run("chat", group["id"], prompt, "--route", "+codex")
+    job_id, lead = first["id"], first["codex"]["id"]
+    replies.append(MODEL_ERROR)
+    attempt = command("approve", job_id, "--version", first["version"], "--invite", "--allow-write")
+    assert attempt.returncode
+    failed = json.loads(attempt.stdout)
+    assert failed["state"] == "failed" and failed["reassignable_call"] == 1
+    assert "codex" in failed["reassign_clients"]
+    assert "local Codex failure" in failed["error"] and failed["codex"]["id"] == lead
+    assert failed["chat"]["guests"] == {original: dict(role="Watch officer", write=True)}
+    assert failed["chat"]["codex_permissions"] == {"1": True}
+    assert current_context("turnraft_assignment")[0]["to"] == original
+    assert len(requests) == before + 2 and not replies
+
+    retry = ["reassign", job_id, "--to", "+codex", "--role", "复核", "--version", failed["version"]]
+    review = run(*retry)
+    chat = review["chat"]
+    assert review["state"] == "review" and not chat["auto"] and review["codex"]["id"] == lead
+    assert chat["events"] == failed["chat"]["events"] + [
+        dict(type="delegate", call=2, to=replacement, task=task, retry_of=1)
+    ]
+    assert chat["invites"]["2"] == dict(agent="codex", role="复核")
+    assert chat["assignment_scopes"]["2"] == dict(role="复核", write=False)
+    assert chat["guests"] == failed["chat"]["guests"]
+    assert chat["codex_threads"] == failed["chat"]["codex_threads"]
+    approve = ["approve", job_id, "--version", review["version"]]
+    assert command(*retry).returncode and command(*approve).returncode
+    assert run("show", job_id) == review and len(requests) == before + 2 and not replies
+
+    report = "Lights operational"
+    replies.extend([report, "Inspection complete"])
+    result = run(*approve, "--invite")
+    assert result["state"] == "done" and result["summary"] == "Inspection complete"
+    assert result["team"] == group and result["codex"]["id"] == lead
+    chat = result["chat"]
+    assert chat["codex_threads"]["1"] == failed["chat"]["codex_threads"]["1"]
+    assert chat["codex_permissions"] == {"1": True, "2": False}
+    assert chat["guests"] == {
+        original: dict(role="Watch officer", write=True), replacement: dict(role="复核", write=False)
+    }
+    assignment, = current_context("turnraft_assignment", -2)
+    assert assignment["call"] == 2 and assignment["to"] == replacement and assignment["responsibility"] == "复核"
+    body = str(requests[-2]["input"])
+    assert all(value not in body for value in (original, prompt, "Watch officer", "turnraft_reassignment"))
+    assert "local Codex failure" not in str(requests[before + 2:])
+    assert current_context("turnraft_reassignment") == [
+        dict(failed_call=1, approved_call=2, member=replacement, task=task)
+    ]
+    assert current_context("turnraft_report") == [
+        {"type": "report", "call": 2, "from": replacement, "text": report}
+    ]
+    roster, = current_context("turnraft_team")
+    assert roster["requested_route"] == [] and roster["remaining"] == roster["guest_slots"] == 2
+    assert {m["agent"]: dict(role=m["responsibility"], write=m["write"]) for m in roster["members"]} == chat["guests"]
+    check_native_threads(result, prompt, [(original, task, None), (replacement, task, report)], lead_turns=2)
+    assert not replies and ports[before:] == [srv.server_port] * 4 and credentials[before:] == [None] * 4
+    print("A failed writable Codex guest stayed stopped while a reviewed read-only replacement reported to the same lead")
+
+
+invite_replacement_after_failure()
 
 
 def invited_codex_member(write):

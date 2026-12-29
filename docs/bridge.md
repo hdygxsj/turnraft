@@ -59,11 +59,19 @@ turnraft teams approve RUN_ID --version V --invite --share-reports 1 --task-stdi
 
 仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定固定成员或仍在对话中的子 Agent。Turnraft 追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
 
+从 0.130.0 起，`reassignable_call` 同时带有 `reassign_clients`，列出可邀请来接手的客户端。新邀请用 `to: "+codex"` 和必填的 `role`，职责限 1–120 个字符，不能含控制字符。指定已有成员时省略 `role`。以下示例是用户在本地发出的请求，主 Agent 无法自行提交重派。
+
+```json
+{"action":"reassign","id":"RUN_ID","to":"+codex","role":"优惠券验证","version":"FAILED_VERSION"}
+```
+
+新邀请会同时记录 `retry_of`、`chat.invites` 和默认只读的职责快照。审批使用新版本并传 `invite: true`。只有这次首次审批可以传 `allow_write: true`。拒绝邀请后如果需要部分汇总，`skip_call` 须使用最新的 `summary_missing_call`。邀请新成员接手时，原失败成员的 CLI 可以离线，仍需检查主 Agent、其他固定成员和新客户端。
+
 改派以失败那次的批准稿为起点。再次审批时可以继续修改，新的 `original_tasks` 条目会记录本次修改前的正文。即便重试同一位成员，也要重新选择附带的报告。改派不继承此前的报告建议或授权。
 
 重新指派后，Codex 主 Agent 在收到回报时也会收到 `turnraft_reassignment`，标明失败编号、新编号、成员和任务。原始 CLI 错误不作为报告转交。其他主 Agent 可从历史事件中的 `retry_of` 识别改派。该字段由 Turnraft 生成，模型返回的指派仍只接受下方列出的字段。
 
-每次指派都消耗一次 `remaining`。点名时，只有不含 `retry_of` 的 `delegate` 推进名单。手动改派可以把同一任务交给其他现有成员，仍须确认，不会跳过下一个目标。例如点名四步，第一步失败后改派成功，名单还剩三步，额度只剩两次。`remaining` 为零或 `requested_route` 为空数组时，主 Agent 都应直接回答并说明未完成的工作。需要继续时，请在新消息中重新点名。
+每次指派都消耗一次 `remaining`。点名时，只有不含 `retry_of` 的 `delegate` 推进名单。邀请接手需为本轮剩余次数内的 `+client` 预留名额，`@N` 仍引用原成员。例如点名四步，第一步失败后改派成功，名单还剩三步，额度只剩两次。`remaining` 为零或 `requested_route` 为空数组时，主 Agent 都应直接回答并说明未完成的工作。需要继续时，请在新消息中重新点名。
 
 ## 主 Agent 汇总恢复
 

@@ -361,7 +361,7 @@ turnraft teams member-history RUN_ID --call 2 --before 11
 
 ### 成员执行失败后重新指派
 
-如果 Claude Code 报模型不可用，可以检查配置后重试，或改选组内其他成员。先检查工作区，失败的成员可能已改动文件。
+如果 Claude Code 报模型不可用，可以检查配置后重试、改选组内其他成员，或[邀请新成员接手](#邀请新成员接手失败的任务)。先检查工作区，失败的成员可能已改动文件。
 
 1. 在失败记录下方选择成员。列表标出读写权限，默认选中原成员。
 2. 点「重新指派」。Turnraft 保留原任务，生成新的待确认指派，此时不会调用模型。
@@ -378,6 +378,27 @@ turnraft teams show RUN_ID
 turnraft teams reassign RUN_ID --to codex:2 --version FAILED_VERSION
 turnraft teams approve RUN_ID --version REVIEW_VERSION
 ```
+
+### 邀请新成员接手失败的任务
+
+从 0.130.0 起，失败的任务可以交给一位新子 Agent。比如负责退款复核的 Claude Code 执行失败，可以直接找 Codex 接手。即使你已移出失败的成员，只要剩余步骤不再需要它，也能在原对话中继续。
+
+1. 点失败记录下方的「邀请接手」。核对任务编号、原成员和上次批准的任务正文。
+2. 选客户端，填写或修改职责，点「核对邀请」。这一步会保存待确认的邀请，不会调用模型。
+3. 在群聊里检查任务，按需编辑正文、选择报告或允许写入。新成员默认只读。点「邀请并执行」后，报告交回原来的主 Agent。
+
+![把 Claude Code 未完成的退款检查交给新的 Codex。使用临时工作区和模拟客户端](team-replacement-zh.png)
+
+接手会用掉一次指派和一个子 Agent 名额。Turnraft 会给本轮剩余次数内排好的邀请预留名额。原成员留在对话里，除非你主动移出。后面的「再指派」仍找原先点名的成员。如果拒绝接手邀请，已收到的报告仍可汇总。
+
+命令行先运行 `turnraft teams show RUN_ID`。有 `reassignable_call` 时，从 `reassign_clients` 里选一个客户端。将 `FAILED_VERSION` 换成当前版本，再用第一条命令返回的新版本替换 `REVIEW_VERSION`。
+
+```sh
+turnraft teams reassign RUN_ID --to '+codex' --role '优惠券验证' --version FAILED_VERSION
+turnraft teams approve RUN_ID --version REVIEW_VERSION --invite
+```
+
+如果列表为空，请检查客户端是否可用、子 Agent 名额是否已满或已留给后面的邀请。仍可按情况选择现有成员重试，或汇总已收到的报告。
 
 ### 只重新汇总已保存的报告
 

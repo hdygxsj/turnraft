@@ -7,7 +7,7 @@ pub(super) const INVITE: &str = r#"For this Turnraft request only: when the user
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Invitation {
+pub(in crate::teams) struct Invitation {
     pub agent: String,
     pub role: String,
 }
@@ -30,8 +30,8 @@ impl Conversation {
     }
 
     // Even declined or replaced proposals remain searchable in the transcript.
-    fn next_guest_number(&self) -> Result<usize> {
-        self.events
+    pub(super) fn next_guest_number(&self, events: &[Event]) -> Result<usize> {
+        events
             .iter()
             .filter_map(|event| match event {
                 Event::Delegate { call, to, .. } if self.invites.contains_key(call) => Some(to),
@@ -68,13 +68,21 @@ impl Conversation {
         team: &Team,
         mut invitation: Invitation,
         task: String,
+        retry_of: Option<usize>,
         share_reports: Vec<usize>,
         help_for: Option<usize>,
     ) -> Result<()> {
         invitation.role = invitation.role.trim().to_owned();
         self.validate_invitation(&invitation)?;
-        let id = format!("{}:sub{}", invitation.agent, self.next_guest_number()?);
-        let call = self.delegate(team, id, task, None, share_reports, help_for)?;
+        if retry_of.is_some() {
+            self.check_replacement_slot(&self.events)?;
+        }
+        let id = format!(
+            "{}:sub{}",
+            invitation.agent,
+            self.next_guest_number(&self.events)?
+        );
+        let call = self.delegate(team, id, task, retry_of, share_reports, help_for)?;
         self.assignment_scopes.insert(
             call,
             AssignmentScope {
@@ -146,12 +154,15 @@ impl Job {
         let mut guest = false;
         let mut first = false;
         if let Some(chat) = &self.chat {
-            let Some(Event::Delegate {
-                call,
-                to,
-                task,
-                retry_of,
-            }) = chat.events.last()
+            let Some((
+                Event::Delegate {
+                    call,
+                    to,
+                    task,
+                    retry_of,
+                },
+                prior,
+            )) = chat.events.split_last()
             else {
                 bail!("No pending delegation");
             };
@@ -160,12 +171,20 @@ impl Job {
                 "Invalid assignment length"
             );
             chat.check_pending_target()?;
+            if retry_of.is_some() {
+                ensure!(
+                    reassign::failure(prior)
+                        .is_some_and(|failed| self.recorded_member(failed.member))
+                        && (chat.invites.contains_key(call)
+                            || self.member_allowed(&self.team, to, false)),
+                    "Invalid reassignment member"
+                );
+            }
             if let Some(request) = chat.invites.get(call) {
                 // Keep the reviewed ID, including legacy proposals numbered by admissions.
                 chat.validate_invitation(request)?;
                 ensure!(
-                    retry_of.is_none()
-                        && chat.invitation_matches(*call, to)
+                    chat.invitation_matches(*call, to)
                         && !chat.guests.contains_key(to)
                         && !chat.dismissed.contains(to),
                     "Subagent invitation changed"

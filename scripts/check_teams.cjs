@@ -15,6 +15,10 @@ async function check(browser, en) {
   const home = join(root, en ? "en" : "zh");
   const project = join(home, "bookstore");
   const bin = join(home, "bin");
+  const duty = en ? "Refund audit" : "退款复核";
+  const task = en ? "Check whether retrying a partial refund can restore the coupon twice."
+    : "检查部分退款重试时，同一张优惠券是否会返还两次。";
+  const reply = en ? "The replacement verified the refund." : "接手的成员已核对退款。";
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(bin);
   for (const [name, body] of Object.entries({
@@ -26,6 +30,12 @@ if grep -q '^TURNRAFT SUMMARY' "$HOME/lead"; then
     echo "Checkout verified. Refunds remain unverified."
   else
     echo "Ready to merge."
+  fi
+elif test -f "$HOME/replacement"; then
+  if grep -q '"type":"report"' "$HOME/lead"; then
+    echo '${JSON.stringify({protocol:"turnraft/v1", type:"reply", text:reply})}'
+  else
+    echo '${JSON.stringify({protocol:"turnraft/v1", type:"invite", agent:"claude", role:duty, task})}'
   fi
 elif test -f "$HOME/partial"; then
   if grep -q '"type":"report"' "$HOME/lead"; then
@@ -93,7 +103,8 @@ fi`,
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.setDefaultTimeout(9000);
+  // The exposed bridge can wait for the CLI's 12s timeout inside a click.
+  page.setDefaultTimeout(15000);
   await page.exposeFunction("bridge", (cmd, args) => {
     if (cmd === "sessions") return { sessions: [], unreadable: 0 };
     if (cmd !== "desk_request" || args.req.op !== "teams") return {};
@@ -108,9 +119,14 @@ fi`,
       return cli("chat", id, task, "--auto");
     }
     if (action === "reassign")
-      return cli(action, id, "--to", to, "--version", version);
+      return cli(action, id, "--to", to, "--version", version,
+        ...(args.req.role ? ["--role", args.req.role] : []));
+    if (action === "dismiss")
+      return cli(action, id, "--member", args.req.member, "--version", version);
     if (action === "approve" || action === "summarize")
       return cli(action, id, "--version", version,
+        ...(args.req.invite ? ["--invite"] : []),
+        ...(args.req.allow_write ? ["--allow-write"] : []),
         ...(args.req.skip_call ? ["--skip-call", String(args.req.skip_call)] : []));
     throw new Error("Unexpected action " + action);
   });
@@ -301,6 +317,81 @@ fi`,
   assert((await hint.innerText()).includes(en ? "task was not sent" : "本次未发送任务"));
   assert((await hint.innerText()).includes("opencode --version"));
   assert.deepEqual(calls().filter((line) => line.startsWith("opencode ")), ["opencode --version"]);
+
+  // The only helper failed with a write grant. Removing it must leave an
+  // explicit, read-only path to invite a new instance in the original chat.
+  fs.writeFileSync(join(home, "replacement"), "");
+  const solo = cli("create", en ? "Bookstore" : "书店结算", "--workspace", project, "--lead", "qoder-cli");
+  const prompt = en ? "Find a reviewer for refund retries." : "找一位成员复核退款重试流程。";
+  const proposal = cli("chat", solo.id, prompt);
+  const failed = cli("approve", proposal.id, "--version", proposal.version, "--invite", "--allow-write");
+  const sinceFailure = calls().length;
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.chat.guests["claude:sub1"].write, true);
+  await page.reload();
+  await page.click("#view-teams");
+  await page.locator(".team-task").filter({hasText:prompt}).click();
+  await input.fill(draft);
+  const invite = retry.locator(".team-invite-replacement");
+  await invite.click();
+  const sheet = page.locator(".team-replacement[open]");
+  const choices = sheet.getByRole("radio");
+  const responsibility = sheet.getByRole("textbox");
+  const next = sheet.locator("button.primary");
+  assert.deepEqual(await choices.evaluateAll(nodes => nodes.map(node => node.value)), failed.reassign_clients);
+  assert.equal(await sheet.locator(".team-task-copy").textContent(), task);
+  assert.equal(await responsibility.inputValue(), duty);
+  assert(await next.isDisabled());
+  await page.keyboard.press("Escape");
+  assert.equal(calls().length, sinceFailure);
+  assert.equal(await input.inputValue(), draft);
+  await page.click(".team-dismiss");
+  await page.click("dialog[open] button.primary");
+  await page.locator(".team-guests").waitFor({state:"hidden"});
+  await invite.waitFor();
+  assert.equal(await retry.getByRole("combobox").count(), 0);
+  await invite.click();
+  const codex = sheet.getByRole("radio", {name:"Codex", exact:true});
+  await codex.press("Space");
+  assert(await codex.isChecked());
+  for (const invalid of ["   ", "猫".repeat(121), "audit\trole"]) {
+    await responsibility.fill(invalid);
+    assert(await next.isDisabled());
+  }
+  await responsibility.fill("🛶".repeat(120));
+  assert(await next.isEnabled());
+  const role = en ? "Coupon verification" : "优惠券验证";
+  await responsibility.fill(role);
+  assert(await sheet.evaluate(node => [node, node.querySelector(".desk-body")].every(d =>
+    d.scrollWidth <= d.clientWidth + 1) && node.querySelector(".primary").getBoundingClientRect().bottom <= innerHeight));
+  if (process.env.TEAM_SCREENSHOTS) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({
+      path: join("target", en ? "team-replacement-en.png" : "team-replacement-zh.png"),
+      animations: "disabled",
+    });
+  }
+  await next.click();
+  const pending = page.locator(".team-guest-pending");
+  await pending.waitFor();
+  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert((await pending.innerText()).includes(role));
+  assert.equal(await input.inputValue(), draft);
+  const queued = cli("show", failed.id);
+  assert.equal(queued.state, "review");
+  assert.deepEqual(queued.chat.events.at(-1), {type:"delegate", call:2, to:"codex:sub2", task, retry_of:1});
+  assert.equal(calls().length, sinceFailure);
+  await pending.locator("button.primary").click();
+  await page.getByText(reply, {exact:true}).waitFor();
+  const completed = cli("show", failed.id);
+  assert.deepEqual(completed.chat.guests, {"codex:sub2": {role,write:false}});
+  assert.equal(completed.chat.events.at(-2).from, "codex:sub2");
+  assert.equal(calls().length, sinceFailure + 2);
+  assert.match(calls()[sinceFailure], /^codex .*read-only/);
+  assert.match(calls().at(-1), /^qodercli /);
+  assert.equal(await input.inputValue(), draft);
+  assert.equal(await retry.count(), 0);
+  console.log(en ? "en" : "zh", "replacement after removal, explicit role, review, permissions and original lead passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

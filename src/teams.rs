@@ -43,7 +43,7 @@ struct Team {
     roles: std::collections::BTreeMap<String, String>,
 }
 impl Team {
-    fn check(&self, summary_only: bool) -> Result<()> {
+    fn check_clients(&self, summary_only: bool, unavailable: Option<&str>) -> Result<()> {
         ensure!(
             !self.name.trim().is_empty() && self.name.len() <= 200,
             "Name the team"
@@ -62,8 +62,13 @@ impl Team {
                 seen.insert(agent),
                 "Use distinct instance IDs, e.g. codex and codex:2"
             );
-            if !summary_only || agent == &self.lead {
+            if agent == &self.lead || (!summary_only && unavailable != Some(agent)) {
                 runner::check(agent)?;
+            } else if unavailable == Some(agent) {
+                ensure!(
+                    runner::supports_client(runner::client(agent)?),
+                    "Unknown agent"
+                );
             }
         }
         ensure!(
@@ -167,7 +172,7 @@ enum Action {
         task_override: Option<String>,
     },
     Summarize,
-    Reassign(String),
+    Reassign(bridge::Reassignment),
     FollowUp {
         text: String,
         team: Option<Value>,
@@ -263,8 +268,9 @@ impl Job {
         if let Some(chat) = data.get_mut("chat").and_then(Value::as_object_mut) {
             chat.remove("member_turns");
         }
-        if let Some((call, _)) = self.failed_assignment() {
-            data["reassignable_call"] = json!(call);
+        if let Some(failed) = self.failed_assignment() {
+            data["reassignable_call"] = json!(failed.call);
+            data["reassign_clients"] = json!(self.reassign_clients(failed.member));
         }
         if let Some(link) = &self.codex {
             data["codex_origin"] = json!(link.origin());
@@ -427,7 +433,10 @@ Assignments and results: {}"#,
             self.check_route(route)?;
         }
         let summary_only = matches!(action, Action::Summarize);
-        self.team.check(summary_only)?;
+        // Replacing an offline member must not depend on that member's CLI.
+        // The lead and every other fixed instance still need to be available.
+        self.team
+            .check_clients(summary_only, self.replaced_member(&action))?;
         let delivery = if let Action::Approve {
             invite,
             allow_write,
@@ -441,10 +450,10 @@ Assignments and results: {}"#,
         } else {
             None
         };
-        if let Action::Reassign(to) = action {
+        if let Action::Reassign(target) = action {
             // This transition only queues a new review. It cannot contact a
             // client, claim a native thread or dispatch a member.
-            self.reassign(to)?;
+            self.reassign(target)?;
             return self.view();
         }
         let stop = file(&self.id, "stop")?;
@@ -602,6 +611,14 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    ensure!(
+        req.get("retry_of").is_none(),
+        "Turnraft selects the failed assignment. Use reassign to choose a replacement."
+    );
+    ensure!(
+        action == "reassign" || req.get("role").is_none(),
+        "--role requires reassignment to a new +client subagent"
+    );
     let task_override = bridge::read_task_edit(req)?;
     let share_reports: Vec<usize> = req
         .get("share_reports")
@@ -652,7 +669,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 .workspace
                 .canonicalize()
                 .context("Choose an existing workspace")?;
-            team.check(false)?;
+            team.check_clients(false, None)?;
             save(&file(&team.id, "team")?, &team)?;
             Ok(json!(team))
         }
@@ -810,17 +827,13 @@ pub fn run(req: &Value) -> Result<Value> {
             )
         }
         "reassign" => {
+            let target = bridge::Reassignment::parse(req)?;
             let job = read_job(param("id")?)?;
             ensure!(
                 record == digest(&job)?,
                 "Conversation changed, refresh first"
             );
-            job.execute(
-                Action::Reassign(param("to")?.to_owned()),
-                false,
-                None,
-                revision,
-            )
+            job.execute(Action::Reassign(target), false, None, revision)
         }
         "summarize" => {
             let job = read_job(param("id")?)?;
