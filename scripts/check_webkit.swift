@@ -31,7 +31,8 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
   if (cmd === "migrate_project") throw new Error("Unexpected write");
   if (cmd === "desk_request" && args.req.op === "teams") {
     const team = { id:"group", lead:"codex", members:["claude"], writers:[], name:"Review", workspace:row.project };
-    if (args.req.action === "list") return {teams:[team], clients:[], jobs:[
+    const clients = ["codex","claude","qoder-cli","opencode"].map(agent => ({agent,path:"/fixture/"+agent}));
+    if (args.req.action === "list") return {teams:[team], clients, jobs:[
       {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
       {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
     ]};
@@ -216,6 +217,25 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   const draft = document.querySelector(".team-input");
   draft.value = "Check again";
   const auto = document.querySelector(".team-compose input");
+  auto.checked = true;
+  const inviteMenu = document.querySelector(".team-request-draft");
+  inviteMenu.click();
+  require(document.querySelector(".team-invite-modes button:last-child").disabled, "Competing auto approvals");
+  document.querySelector(".team-recipients[open] button.secondary").click();
+  auto.checked = false;
+  inviteMenu.click();
+  const limitDialog = document.querySelector(".team-recipients[open]");
+  limitDialog.querySelector(".team-invite-modes button:last-child").click();
+  const sendWithLimit = limitDialog.querySelector("button.primary");
+  require(sendWithLimit.disabled, "Empty auto invitation");
+  limitDialog.querySelector("[data-client=codex] [data-step='1']").click();
+  const boundsLimit = sendWithLimit.getBoundingClientRect();
+  require(!sendWithLimit.disabled && boundsLimit.bottom <= innerHeight &&
+    limitDialog.querySelector(".team-invite-warning").getBoundingClientRect().bottom <= boundsLimit.top &&
+    limitDialog.scrollWidth <= limitDialog.clientWidth + 1, "Auto invite clipping");
+  limitDialog.querySelector("button.secondary").click();
+  require(!limitDialog.open && !auto.checked && draft.value === "Check again" && !draft.teamRoute.length,
+    "Cancel retained permission");
   auto.checked = true;
   const assignments = document.querySelector(".team-assignments-toggle");
   const trigger = assignments.getBoundingClientRect();

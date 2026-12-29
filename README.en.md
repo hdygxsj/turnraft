@@ -289,7 +289,15 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 > Invite a Claude Code subagent to audit refunds independently.
 
-Check the client, role and task, then select **Invite and run**. Subagents start with read-only access by default and need approval for every assignment. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
+By default, review each assignment. Check the client, role and task, then select **Invite and run**. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
+
+**Let the lead invite helpers on its own.** Select the add-person icon and choose [Auto-invite](docs/auto-invite-en.png). Set a limit for each client, then select **Allow and send**. The lead chooses who to invite and can run one read-only task per new helper. Unused invitations expire at the first pause for review, a request for help or the end of this message. [See a lead collect two reports](docs/auto-invite-result-en.png).
+
+```sh
+turnraft teams chat TEAM_ID "Ask for separate reviews of refund retries and coupon stacking. Summarize the risks." --auto-invite codex,codex,claude
+```
+
+The example allows up to two new Codex instances and one Claude Code instance, in any order. The same option works with `teams say`. Existing members, follow-up assignments and suggested report attachments still require review. Use `--auto-invite` on its own, without `--route` or `--auto`. The lead keeps its existing permissions. Providers may receive tasks and files and charge for usage.
 
 **Members can [ask for help](docs/team-help-en.png).** A reviewer who spots a gap in refund coverage can ask the lead for a tester. The lead can assign an existing teammate, propose a new subagent or answer you directly. Select **View request** on the proposed assignment to read the original report. You approve the next assignment and choose any reports to share.
 

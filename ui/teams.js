@@ -760,7 +760,7 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   return root;
 }
 
-function reviewDestination(review, action, {route, share_reports, task_override} = {}) {
+function reviewDestination(review, action, {route, auto_invite, share_reports, task_override} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -849,6 +849,7 @@ function reviewDestination(review, action, {route, share_reports, task_override}
   }
   x.body.append(routes);
   if (route?.length) x.body.append(TeamRoute.summary(route));
+  if (auto_invite?.length) x.body.append(TeamAutoInvite.summary(auto_invite));
   if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
   if (task_override) {
     x.body.append(el("strong", "", txt("修改后的任务", "Edited task")),
@@ -986,6 +987,11 @@ async function launchTeam(action, options, team) {
       feedback(txt("无法应用改稿。请核对最新指派，任务正文须为 1 至 8192 字节且不能全为空白。", "Check the latest assignment and enter a nonblank task of up to 8192 UTF-8 bytes."));
     } else if (String(err).includes("Invalid report sharing:")) {
       feedback(txt("无法附带这些报告，请刷新后重新选择。", "Refresh and select available reports again."));
+    } else if (String(err).includes("Invalid auto invite:")) {
+      feedback(txt(
+        "可用客户端或名额已变化，请刷新后重新选择。草稿已保留。",
+        "Refresh Teams and check the available clients and seats. Your draft is still here.",
+      ));
     } else if (String(err).includes("Invalid route:")) {
       feedback(txt(
         "指派名单已不可用，请刷新后重新选择。草稿已保留。",
@@ -1072,18 +1078,21 @@ function composer(team, job = null, clients = [], note = null) {
       );
   box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
   const saveDraft = TeamDrafts.bind(box, team, draft);
-  const routing = TeamRoute.create(team, job, clients, box);
   const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
   const automatic = auto.querySelector("input");
   auto.title = txt(
-    "每条消息最多指派 4 次。邀请、子 Agent 的任务和附带报告的建议都需要确认。",
-    "Up to four assignments per message. Subagents and proposed report attachments always need approval.",
+    "仅自动执行固定成员的任务。要让主 Agent 自动邀请新成员，请取消勾选后打开邀请菜单。",
+    "Auto-approve fixed members only. Uncheck to allow new read-only helpers from the invitation menu.",
   );
-  const send = async (action) => {
+  const routing = TeamRoute.create(team, job, clients, box, {
+    automatic, send: clients => send(job ? "say" : "chat", clients),
+  });
+  const send = async (action, helpers = []) => {
     const task = box.value.trim();
     if (!task || box.readOnly || routing.refresh()) return;
     const route = [...box.teamRoute];
     if (route.length && action === "plan") return;
+    if (helpers.length && (route.length || automatic.checked || action === "plan" || pending)) return;
     box.readOnly = true;
     try {
       await launchTeam(
@@ -1094,6 +1103,7 @@ function composer(team, job = null, clients = [], note = null) {
             : { id: team.id, team }),
           task,
           ...(route.length ? {route} : {}),
+          ...(helpers.length ? {auto_invite: helpers} : {}),
           auto: !route.length && automatic.checked,
         },
         team,
@@ -1149,8 +1159,8 @@ function teamComposeNote(team, ordered) {
     "The lead follows your order. Each step needs approval. Tasks, files and reports may be sent to providers and incur charges.",
   );
   return !team.members.length ? txt(
-    "主 Agent 可提议邀请子 Agent。每次指派都需要确认。任务和文件内容可能发给模型服务商并产生费用。",
-    "The lead can propose subagents. Each assignment needs approval. Tasks and files may be sent to providers and incur charges.",
+    "默认逐次确认。可在邀请菜单里允许主 Agent 为这条消息自动邀请只读成员。任务和文件内容可能发给模型服务商并产生费用。",
+    "Review each task by default, or allow read-only invitations for one message. Providers may receive tasks and file contents and charge for usage.",
   ) : txt(
     "对话中可选择给成员附带哪些报告。「生成分工」会把原始需求和此前的报告发给后续成员。任务、文件和报告可能发给模型服务商并产生费用。",
     "In chat, you choose which reports to attach. Plan task shares your request and earlier reports with later members. Providers may receive tasks, files and reports and charge for usage.",
@@ -1601,7 +1611,8 @@ function renderConversation(job, team, clients) {
     summary.append(
       el("small", "team-call-id", "#" + e.call),
       instanceBadge(job.team.lead),
-      el("span", "", invitation ? txt("邀请", "invites") : "→"),
+      el("span", "", !invitation ? "→" : job.chat.auto_invited?.includes(e.call)
+        ? txt("自动邀请", "auto-invites") : txt("邀请", "invites")),
       instanceBadge(e.to),
     );
     const scope = (pending || declined) && invitation ? invitation.role : assignmentScope(job.chat, e);

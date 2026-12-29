@@ -2871,6 +2871,14 @@ name=${0##*/}
 if [ "$name" = opencode ] && [ "$1" = --version ]; then echo 1.3.3; exit; fi
 cat > "$HOME/request"
 if grep -Eq '^TURNRAFT (BRIDGE|SUMMARY)' "$HOME/request"; then
+    # Capture each lead request when several decisions run in one command.
+    for step in "$HOME"/decision.[0-9]; do
+        [ -f "$step" ] || break
+        cp "$HOME/request" "$step.input"
+        cat "$step"
+        rm "$step"
+        exit 0
+    done
     if [ -f "$HOME/decision" ]; then
         cat "$HOME/decision"
         rm "$HOME/decision"
@@ -3192,7 +3200,7 @@ fi
     mod help_requests {
         use super::*;
 
-        fn help(text: &str) -> String {
+        pub(super) fn help(text: &str) -> String {
             json!({"protocol":"turnraft/v1","type":"help","text":text,"role":"suggested auditor","task":"suggested audit"}).to_string()
         }
 
@@ -4137,6 +4145,232 @@ fi
     fn routed_follow_up<'a>(job: &'a Value, route: &'a str) -> [&'a str; 7] {
         let [say, id, task, flag, version, _] = follow_up(job);
         [say, id, task, flag, version, "--route", route]
+    }
+
+    mod auto_invite {
+        use super::*;
+
+        fn say<'a>(job: &'a Value, clients: &'a str) -> [&'a str; 7] {
+            let [say, id, task, flag, version, _] = follow_up(job);
+            [say, id, task, flag, version, "--auto-invite", clients]
+        }
+
+        #[test]
+        fn the_lead_spends_one_read_only_grant_per_matching_new_instance_in_any_order() {
+            let (f, team) = setup();
+            for (i, agent) in ["claude", "codex", "codex", "codex"]
+                .into_iter()
+                .enumerate()
+            {
+                fs::write(
+                    f.home.join(format!("decision.{i}")),
+                    INVITE.replace("codex", agent),
+                )
+                .unwrap();
+            }
+            let review = f.call(&[
+                "chat",
+                &team,
+                "check",
+                "--auto-invite",
+                "codex,claude,codex",
+            ]);
+            let chat = &review["chat"];
+            assert_eq!(review["state"], "review");
+            assert_eq!(chat["auto_invited"], json!([1, 2, 3]));
+            assert_eq!(chat["auto"], false);
+            assert_eq!(chat["guests"].as_object().unwrap().len(), 3);
+            assert_eq!(last(chat)["to"], "codex:sub4");
+            denied(&f, &approve(&review, &[]));
+            let log = fs::read_to_string(f.home.join("log")).unwrap();
+            assert_eq!(log.lines().count(), 3);
+            let targets = [
+                ("claude:sub1", "--permission-mode dontAsk"),
+                ("codex:sub2", "--sandbox read-only"),
+                ("codex:sub3", "--sandbox read-only"),
+            ];
+            for (i, (id, permission)) in targets.into_iter().enumerate() {
+                assert_eq!(chat["events"][2 * i + 1]["to"], id);
+                assert_eq!(chat["guests"][id]["write"], false);
+                assert_eq!(
+                    chat["assignment_scopes"][(i + 1).to_string()]["write"],
+                    false
+                );
+                assert!(log.lines().nth(i).unwrap().contains(permission));
+            }
+            for (i, remaining) in [
+                json!(["codex", "claude", "codex"]),
+                json!(["codex", "codex"]),
+                json!(["codex"]),
+                Value::Null,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let raw = fs::read_to_string(f.home.join(format!("decision.{i}.input"))).unwrap();
+                let input: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+                assert_eq!(input["auto_invite"], remaining);
+                assert_eq!(input["remaining"], 4 - i);
+                assert!(!input["history"].to_string().contains("auto_invite"));
+            }
+            assert!(!member(&f).to_string().contains("auto_invite"));
+            let done = f.call(&approve(&review, &["--invite"]));
+            assert_eq!(done["state"], "done");
+            assert_eq!(done["chat"]["auto_invited"], json!([1, 2, 3]));
+            assert_eq!(workers(&f), 4);
+        }
+
+        #[test]
+        fn the_first_review_ends_all_unused_grants() {
+            let claude = INVITE.replace("codex", "claude");
+            let mut with_report: Value = serde_json::from_str(&claude).unwrap();
+            with_report["share_reports"] = json!([1]);
+            for (next, guest) in [
+                (DELEGATE.to_owned(), false),
+                (DELEGATE.replace("codex:2", "codex:sub1"), true),
+                (INVITE.to_owned(), true),
+                (INVITE.replace("codex", "qoder-cli"), true),
+                (with_report.to_string(), true),
+            ] {
+                let (f, team) = setup();
+                fs::write(f.home.join("decision"), INVITE).unwrap();
+                fs::write(f.home.join("answer"), next).unwrap();
+                let review = f.call(&["chat", &team, "review", "--auto-invite", "codex,claude"]);
+                assert_eq!(review["state"], "review");
+                assert_eq!(workers(&f), 1);
+                assert_eq!(review["chat"]["auto_invited"], json!([1]));
+
+                // Even a matching new invitation now needs its own approval.
+                fs::write(f.home.join("answer"), &claude).unwrap();
+                let flags: &[&str] = if guest { &["--invite"] } else { &[] };
+                let again = f.call(&approve(&review, flags));
+                assert_eq!(again["state"], "review");
+                assert_eq!(last(&again["chat"])["call"], 3);
+                assert_eq!(again["chat"]["invites"]["3"]["agent"], "claude");
+                assert_eq!(again["chat"]["auto_invited"], json!([1]));
+                assert!(lead_input(&f).get("auto_invite").is_none());
+                assert!(member(&f).get("reports").is_none());
+                assert_eq!(workers(&f), 2);
+            }
+        }
+
+        #[test]
+        fn a_help_request_ends_grants_even_without_an_explicit_link() {
+            for linked in [false, true] {
+                let (f, team) = setup();
+                fs::write(f.home.join("decision"), INVITE).unwrap();
+                fs::write(f.home.join("report"), help_requests::help("blocked")).unwrap();
+                let mut helper: Value = serde_json::from_str(INVITE).unwrap();
+                if linked {
+                    helper["help_for"] = json!(1);
+                }
+                fs::write(f.home.join("answer"), helper.to_string()).unwrap();
+                let review = f.call(&["chat", &team, "help", "--auto-invite", "codex,codex"]);
+                let input = lead_input(&f);
+                assert_eq!(input["help_request"]["call"], 1);
+                assert!(input.get("auto_invite").is_none());
+                assert_eq!(review["state"], "review");
+                assert_eq!(review["chat"]["auto_invited"], json!([1]));
+                assert_eq!(last(&review["chat"])["to"], "codex:sub2");
+                assert_eq!(workers(&f), 1);
+            }
+        }
+
+        #[test]
+        fn failed_auto_invites_require_new_approval_for_replacements_and_later_invitations() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, INVITE).unwrap();
+            fs::remove_file(f.home.join("report")).unwrap();
+            let failed = f.failed_job(&["chat", &team, "review", "--auto-invite", "codex,claude"]);
+            assert_eq!(failed["chat"]["auto_invited"], json!([1]));
+            assert_eq!(failed["reassignable_call"], 1);
+            let retry = f.call(&replacement(&failed, "+claude", "Review"));
+            denied(&f, &approve(&retry, &[]));
+            assert_eq!(workers(&f), 1);
+            fs::write(f.home.join("report"), "recovered").unwrap();
+            fs::write(&decision, INVITE.replace("codex", "claude")).unwrap();
+            let review = f.call(&approve(&retry, &["--invite"]));
+            assert!(lead_input(&f).get("auto_invite").is_none());
+            assert_eq!(review["state"], "review");
+            assert_eq!(last(&review["chat"])["to"], "claude:sub3");
+            assert_eq!(review["chat"]["auto_invited"], json!([1]));
+            assert_eq!(workers(&f), 2);
+        }
+
+        #[test]
+        fn unused_grants_expire_on_reply_and_say_can_issue_fresh_ones() {
+            let f = clients();
+            let team = solo(&f);
+            let id = team["id"].as_str().unwrap();
+            let decision = f.home.join("decision");
+            fs::write(&decision, INVITE).unwrap();
+            let done = f.call(&[
+                "chat",
+                id,
+                "review",
+                "--auto-invite",
+                "codex,claude,qoder-cli,opencode",
+            ]);
+            assert_eq!(done["state"], "done");
+            assert_eq!(workers(&f), 1);
+            let run = done["id"].as_str().unwrap();
+            let saved = f.call(&["show", run]);
+            assert_eq!(saved["chat"]["auto_invited"], json!([1]));
+            assert!(saved["chat"].get("auto_invite").is_none());
+            fs::remove_file(f.home.join("request")).unwrap();
+            denied(&f, &say(&saved, "codex,claude,qoder-cli,opencode"));
+            let args = say(&saved, "claude");
+            denied(&f, &[&args[..], &["--auto"]].concat());
+            denied(&f, &[&args[..], &["--route", "+claude"]].concat());
+            assert!(!f.home.join("request").exists());
+
+            let claude = INVITE.replace("codex", "claude");
+            fs::write(&decision, &claude).unwrap();
+            let review = f.call(&follow_up(&saved));
+            assert_eq!(review["state"], "review");
+            assert!(lead_input(&f).get("auto_invite").is_none());
+            assert_eq!(workers(&f), 1);
+            fs::write(&decision, &claude).unwrap();
+            denied(&f, &say(&saved, "claude"));
+            let renewed = f.call(&say(&review, "claude"));
+            assert_eq!(renewed["state"], "done");
+            assert_eq!(member(&f)["to"], "claude:sub3");
+            assert_eq!(
+                f.call(&["show", run])["chat"]["auto_invited"],
+                json!([1, 3])
+            );
+            assert_eq!(workers(&f), 2);
+        }
+
+        #[test]
+        fn invalid_and_conflicting_grants_never_start_a_lead() {
+            let (f, team) = setup();
+            let base = ["chat", &team, "review", "--auto-invite"];
+            for invalid in [
+                "",
+                "codex,",
+                "codex,,claude",
+                "+codex",
+                "codex:2",
+                "unknown",
+                "codex,codex,codex,codex,codex",
+            ] {
+                denied(&f, &[&base[..], &[invalid]].concat());
+            }
+            denied(&f, &[&base[..], &["codex", "--auto"]].concat());
+            denied(&f, &[&base[..], &["codex", "--route", "codex:2"]].concat());
+            let unavailable = f
+                .cmd()
+                .env("CLAUDE_CONFIG_DIR", "relative")
+                .args(base)
+                .arg("codex,claude")
+                .output()
+                .unwrap();
+            assert!(!unavailable.status.success());
+            assert!(!f.home.join("request").exists());
+            assert_eq!(f.call(&["list"])["jobs"], json!([]));
+        }
     }
 
     fn reassign(f: &Fixture, job: &Value, to: &str) -> Value {

@@ -1186,6 +1186,114 @@ assert unchanged["codex"]["id"] == tid and len(requests) == before + 4
 print("Changed endpoints pause drafts and approvals, stale tokens rejected, same native ID retained")
 
 
+def native_auto_invites():
+    before = len(requests)
+    group = run("create", "lookout", "--workspace", str(work), "--lead", "codex")
+    prompt = "Check the navigation lights"
+    suggestion = dict(role="Pilot", task="Find the local reference level")
+    help_text = "Missing reference level"
+    help_request = json.dumps(dict(protocol="turnraft/v1", type="help", text=help_text, **suggestion))
+    calls = [
+        ("codex:sub1", "Inspect the bow light", "Bow light on"),
+        ("codex:sub2", "Inspect the stern light", "Stern light on"),
+        ("codex:sub3", "Check the tide gauge", help_request),
+        ("codex:sub2", "Look up the tide reference", "Reference verified"),
+        ("codex:sub4", "Check the tide table", "Table checked"),
+    ]
+
+    def team_input(index=-1):
+        roster, = current_context("turnraft_team", index)
+        return roster
+
+    # Duplicate grants permit independent initial assignments, never writes.
+    grants = ["--auto-invite", "codex,codex"]
+    start = ["chat", group["id"], prompt, *grants]
+    assert command(*start, "--auto").returncode and command(*start, "--route", "+codex").returncode
+    assert len(requests) == before
+    for role, (_, task, report) in zip(("Bow lookout", "Stern lookout"), calls[:2]):
+        replies.extend([invite(role, task), report])
+    replies.append("Lights checked")
+    done = run(*start)
+    job_id, lead = done["id"], done["codex"]["id"]
+    assert done["state"] == "done" and done["summary"] == "Lights checked"
+    assert done["chat"]["auto_invited"] == [1, 2] and not done["chat"]["auto"]
+    assert "auto_invite" not in done["chat"] and len(requests) == before + 5 and not replies
+    for i, (member, task, report) in enumerate(calls[:2]):
+        index = before + i * 2
+        assert team_input(index)["auto_invite"] == ["codex"] * (2 - i)
+        assignment, = current_context("turnraft_assignment", index + 1)
+        assert assignment["to"] == member and assignment["call"] == i + 1
+        body = str(requests[index + 1]["input"])
+        assert task in body and prompt not in body and "auto_invite" not in body
+        assert all(other not in body for _, _, other in calls[:2])
+        assert current_context("turnraft_report", index + 2) == [
+            {"type": "report", "call": i + 1, "from": member, "text": report}
+        ]
+    assert "auto_invite" not in team_input()
+
+    # The gateway review covers the exact allowance, even before a lead
+    # decides whether to use it. All denied requests must stay local.
+    say = ["say", job_id, "Check the tide", "--version", done["version"]]
+    settings.write_text(changed)
+    try:
+        confirm = ["--confirm-destination", blocked(*say, *grants)["token"]]
+        assert blocked(*say, *confirm)["expired"]
+        assert blocked(*say[:2], "A different request", *say[3:], *grants, *confirm)["expired"]
+        assert blocked(*say, "--auto-invite", "codex", *confirm)["expired"]
+        mixed = blocked(*say, "--auto-invite", "codex,claude", *confirm)
+        assert mixed["expired"]
+        assert blocked(*say, "--auto-invite", "claude,codex", "--confirm-destination", mixed["token"])["expired"]
+        assert run("show", job_id) == done
+
+        # A help request revokes the second slot immediately. Returning
+        # to an existing guest needs approval, as does a later clean invite.
+        helper = json.dumps(dict(protocol="turnraft/v1", type="delegate", to=calls[3][0],
+                                 task=calls[3][1], help_for=3))
+        replies.extend([invite("Observer", calls[2][1]), help_request, helper])
+        review = run(*say, *grants, *confirm)
+        assert review["state"] == "review" and review["chat"]["auto_invited"] == [1, 2, 3]
+        assert team_input(before + 5)["auto_invite"] == ["codex", "codex"]
+        assert "auto_invite" not in team_input() and team_input()["help_request"]["call"] == 3
+        assert review["chat"]["help_for"] == {"4": 3}
+        assert len(requests) == before + 8 and not replies
+        approve = ["approve", job_id, "--version", review["version"]]
+        assert command(*approve).returncode and command(*approve, "--invite", "--allow-write").returncode
+        replies.extend([calls[3][2], invite("Navigator", calls[4][1])])
+        next_review = run(*approve, "--invite")
+        assert next_review["state"] == "review" and "auto_invite" not in team_input()
+        assert next_review["chat"]["events"][-1]["to"] == calls[4][0]
+        assert len(requests) == before + 10 and not replies
+        replies.extend([calls[4][2], "Tides checked"])
+        done = run("approve", job_id, "--version", next_review["version"], "--invite")
+        assert done["state"] == "done" and done["summary"] == "Tides checked"
+        assert done["codex"]["id"] == lead and done["team"] == group
+        chat = done["chat"]
+        assert chat["auto_invited"] == [1, 2, 3] and "auto_invite" not in chat
+        assert all(not guest["write"] for guest in chat["guests"].values())
+        assert chat["codex_permissions"] == {str(n): False for n in range(1, 6)}
+        check_native_threads(done, prompt, calls, lead_turns=7)
+
+        # An unused grant from a completed turn must not start a worker on
+        # the next user message, even with the same lead and a free slot.
+        opened = run("dismiss", job_id, "--member", calls[4][0], "--version", done["version"])
+        replies.append("No further checks needed")
+        idle = run("say", job_id, "Anything left?", "--version", opened["version"], "--auto-invite", "codex")
+        assert team_input()["auto_invite"] == ["codex"] and idle["state"] == "done"
+        replies.append(invite("Surveyor", "Check one more berth"))
+        fresh = run("say", job_id, "Check another berth", "--version", idle["version"])
+        assert fresh["state"] == "review" and "auto_invite" not in team_input()
+        assert fresh["codex"]["id"] == lead and fresh["chat"]["auto_invited"] == [1, 2, 3]
+        assert fresh["chat"]["codex_threads"] == chat["codex_threads"]
+    finally:
+        settings.write_text(original)
+    assert ports[before:] == [srv.server_port] * 5 + [second.server_port] * 9
+    assert not replies and credentials[before:] == [None] * 14
+    print("Codex invited read-only guests within a reviewed allowance. Help and turn changes cleared unused grants")
+
+
+native_auto_invites()
+
+
 def native_report_handoff():
     group = run("create", "inspection", "--workspace", str(work), "--lead", "codex",
                 "--members", "codex:2,codex:3")

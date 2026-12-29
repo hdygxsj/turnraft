@@ -59,6 +59,10 @@ pub enum TeamCommand {
         /// Require an order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
+        /// Preapprove one new read-only first assignment per entry for this message only
+        /// (e.g. codex,claude,codex). Incompatible with --auto and --route
+        #[arg(long, value_delimiter = ',')]
+        auto_invite: Vec<String>,
         /// Allow fixed-member delegations without review for this message
         #[arg(long)]
         auto: bool,
@@ -73,6 +77,10 @@ pub enum TeamCommand {
         /// Require an order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
+        /// Preapprove one new read-only first assignment per entry for this message only
+        /// (e.g. codex,claude,codex). Incompatible with --auto and --route
+        #[arg(long, value_delimiter = ',')]
+        auto_invite: Vec<String>,
         #[arg(long)]
         version: String,
         /// Confirm the reviewed destination for this exact native Codex action
@@ -286,17 +294,21 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             message,
             auto,
             route,
-        } => json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route}),
+            auto_invite,
+        } => json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route,
+                    "auto_invite":auto_invite}),
         Say {
             run,
             message,
             version,
             auto,
             route,
+            auto_invite,
             use_current_team,
             confirm_destination,
         } => {
-            let mut req = json!({"action":"say","id":run,"task":message,"version":version,"auto":auto,"route":route});
+            let mut req = json!({"action":"say","id":run,"task":message,"version":version,
+                                 "auto":auto,"route":route,"auto_invite":auto_invite});
             req["confirm_destination"] = json!(confirm_destination);
             if use_current_team {
                 let job = teams::run(&json!({"action":"show","id":run}))?;

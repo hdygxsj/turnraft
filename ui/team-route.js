@@ -90,7 +90,7 @@ const TeamRoute = (() => {
     return summary(route, txt("已回报 ", "Reported ") + reports + "/" + route.length, seated);
   }
 
-  function create(team, job, clients, box) {
+  function create(team, job, clients, box, autoInvite) {
     const guests = job?.chat?.guests || {};
     const members = [...team.members, ...Object.keys(guests)];
     const available = clients.filter(c => c.path).map(c => c.agent);
@@ -189,6 +189,8 @@ const TeamRoute = (() => {
         (row?.querySelector('[data-move="' + move + '"]:enabled') || row?.querySelector("button:enabled") ||
           choices.find(c => !c.option.disabled)?.option || apply).focus();
       }
+      const syncModes = slots > 0 && available.length && autoInvite
+        ? TeamAutoInvite.install(d, team, box, available, slots, autoInvite) : null;
       function draw() {
         status.textContent = txt("指派顺序", "Assignment order") + " · " + route.length + " / " + limit;
         d.error.textContent = problem(route);
@@ -227,6 +229,7 @@ const TeamRoute = (() => {
         for (const {id, option} of choices)
           option.disabled = route.length >= limit || !available.includes(teamClient(base(id))) ||
             (invited(id) && countNew(route) >= slots);
+        syncModes?.(route.length > 0 || box.teamRoute.length > 0);
       }
       draw();
       (d.body.querySelector("button:enabled") || apply).focus();

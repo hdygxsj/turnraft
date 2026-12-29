@@ -305,6 +305,79 @@
   background: var(--wash);
 }
 .desk-sheet.team-recipients { width: min(486px, 92vw); }
+.team-invite-modes {
+  flex: none;
+  width: 100%;
+  margin: 0 0 12px;
+}
+.team-invite-modes .choice[aria-pressed=true] { font-weight: 600; }
+.team-invite-modes .choice:disabled { opacity: .58; }
+.team-invite-workspace, .team-invite-head, .team-invite-limit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-invite-workspace {
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.team-invite-workspace svg { width: 15px; height: 15px; flex: none; }
+.team-recipients .team-invite-message {
+  margin: 7px 0 12px;
+  padding: 9px 11px;
+  height: clamp(64px, 10vh, 84px);
+  min-height: 64px;
+  resize: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.team-invite-head {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 2px 0 8px;
+}
+.team-invite-head strong, .team-invite-limit { font-variant-numeric: tabular-nums; }
+.team-invite-head strong { color: var(--green); font-weight: 550; }
+.team-invite-limit {
+  min-height: 44px;
+  padding: 4px 0;
+  border-top: 1px solid var(--rule);
+}
+.team-invite-limit .badge { flex: 1; font-weight: 550; font-size: 14px; }
+.team-invite-limit .icon {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--field);
+  border-radius: 8px;
+  color: var(--ink);
+}
+.team-invite-limit .icon svg { width: 16px; height: 16px; }
+.team-invite-limit .icon:disabled { color: var(--muted); opacity: .5; }
+.team-invite-limit .icon:hover:enabled { background: var(--wash); }
+.team-invite-limit > span:not(.badge) {
+  min-width: 22px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.team-invite-limit.has-invites > span:not(.badge) { color: var(--green); font-weight: 650; }
+.team-invite-warning {
+  margin: 10px 4px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.desk-sheet.team-auto-invite > .desk-group { justify-content: flex-end; margin-top: 14px; }
+@media (max-height: 630px) {
+  .desk-sheet.team-auto-invite { padding-block: 16px; max-height: 96vh; }
+  .team-auto-invite h2, .team-auto-invite .team-invite-modes { margin-bottom: 8px; }
+  .team-invite-limit { min-height: 38px; padding-block: 2px; }
+  .team-invite-warning { margin-top: 6px; font-size: 12px; }
+}
 .team-recipients .desk-body { gap: 2px; padding: 4px; }
 .team-recipients h3 {
   font-size: 12px;

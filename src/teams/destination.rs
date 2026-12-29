@@ -231,6 +231,23 @@ impl Destination {
 
     fn scope(job: &Job, action: &Action, auto: bool, stamp: &str) -> Result<String> {
         let task = match action {
+            Action::FollowUp {
+                text,
+                route,
+                auto_invite,
+                ..
+            } if !auto_invite.is_empty() => {
+                return digest(&(
+                    "auto-invite-v1",
+                    job,
+                    job.desktop_stamp(),
+                    text,
+                    route,
+                    auto,
+                    auto_invite,
+                    stamp,
+                ));
+            }
             Action::FollowUp { text, route, .. } if !route.is_empty() => {
                 return digest(&(
                     "routed-message-v1",
@@ -307,7 +324,7 @@ impl Destination {
         auto: bool,
         confirmation: Option<&str>,
     ) -> Result<Option<Value>> {
-        if matches!(action, Action::Start(_)) || old == Some(self) {
+        if matches!(action, Action::Start { .. }) || old == Some(self) {
             ensure!(confirmation.is_none(), "Codex destination review expired");
             return Ok(None);
         }
@@ -334,9 +351,8 @@ impl Destination {
 mod tests {
     use super::*;
 
-    #[test]
-    fn report_approval_binds_the_order_and_exact_ranges_even_for_identical_text() {
-        let job: Job = serde_json::from_value(json!({
+    fn pending_job() -> Job {
+        serde_json::from_value(json!({
             "id":"run","task":"review","state":"review","created":1,"current":"codex",
             "team":{"id":"team","workspace":"/test","name":"team","lead":"codex",
                 "members":["codex:2","codex:3"],"writers":[]},
@@ -350,7 +366,39 @@ mod tests {
                 {"type":"delegate","call":3,"to":"codex:2","task":"follow up"}
             ]}
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn each_message_binds_the_full_invitation_list_including_duplicates() {
+        let job = pending_job();
+        let scope = |text: &str, clients: Value| {
+            let auto_invite =
+                bridge::AutoInvite::parse(&json!({"action":"say","auto_invite":clients})).unwrap();
+            let action = Action::FollowUp {
+                text: text.into(),
+                team: None,
+                route: vec![],
+                auto_invite,
+            };
+            Destination::scope(&job, &action, false, "endpoint").unwrap()
+        };
+        let clients = json!(["codex", "claude", "codex"]);
+        let original = scope("inspect", clients.clone());
+        assert_ne!(original, scope("audit", clients));
+        for changed in [
+            json!([]),
+            json!(["codex", "claude"]),
+            json!(["codex", "codex", "claude"]),
+            json!(["codex", "opencode", "codex"]),
+        ] {
+            assert_ne!(original, scope("inspect", changed));
+        }
+    }
+
+    #[test]
+    fn report_approval_binds_the_order_and_exact_ranges_even_for_identical_text() {
+        let job = pending_job();
         let scope = |items: Value, edit: Option<&str>| {
             let request = json!({"action":"approve", "share_reports":items});
             let selections = bridge::read_report_selections(&request).unwrap();

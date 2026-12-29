@@ -164,7 +164,10 @@ struct Job {
     codex_error: Option<String>,
 }
 enum Action {
-    Start(Vec<String>),
+    Start {
+        route: Vec<String>,
+        auto_invite: bridge::AutoInvite,
+    },
     Approve {
         invite: bool,
         allow_write: bool,
@@ -177,6 +180,7 @@ enum Action {
         text: String,
         team: Option<Value>,
         route: Vec<String>,
+        auto_invite: bridge::AutoInvite,
     },
 }
 fn root() -> Result<PathBuf> {
@@ -394,7 +398,7 @@ Assignments and results: {}"#,
         let _guard = lock(&self.team.workspace)?;
         let _active = acquire(file(&self.id, "active")?)?;
         let _roster = lock_roster(&self.team.id)?;
-        let starting = matches!(action, Action::Start(_));
+        let starting = matches!(action, Action::Start { .. });
         if !starting {
             let latest = read_job(&self.id)?;
             ensure!(
@@ -429,7 +433,12 @@ Assignments and results: {}"#,
                 "Team changed, request a fresh plan"
             );
         }
-        if let Action::Start(route) | Action::FollowUp { route, .. } = &action {
+        if let Action::Start { route, auto_invite }
+        | Action::FollowUp {
+            route, auto_invite, ..
+        } = &action
+        {
+            auto_invite.check(&self)?;
             self.check_route(route)?;
         }
         let summary_only = matches!(action, Action::Summarize);
@@ -505,12 +514,24 @@ Assignments and results: {}"#,
         } else {
             None
         };
+        let mut permissions = bridge::AutoInvite::default();
         if self.chat.is_some() || summary_only {
             let now = chrono::Utc::now().timestamp_millis();
             self.updated = Some(now.max(self.updated.unwrap_or(self.created).saturating_add(1)));
             match action {
-                Action::Start(route) => self.send(self.task.clone(), auto, route)?,
-                Action::FollowUp { text, route, .. } => self.send(text, auto, route)?,
+                Action::Start { route, auto_invite } => {
+                    self.send(self.task.clone(), auto, route)?;
+                    permissions = auto_invite;
+                }
+                Action::FollowUp {
+                    text,
+                    route,
+                    auto_invite,
+                    ..
+                } => {
+                    self.send(text, auto, route)?;
+                    permissions = auto_invite;
+                }
                 Action::Approve {
                     allow_write,
                     task_override,
@@ -530,7 +551,7 @@ Assignments and results: {}"#,
                 return self.summarize_only(&stop, native);
             }
             if self.chat.is_some() {
-                return self.converse(&stop, native, reviewed_default, delivery);
+                return self.converse(&stop, native, reviewed_default, delivery, permissions);
             }
             if starting {
                 self.plan(&stop)?;
@@ -611,6 +632,7 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    let auto_invite = bridge::AutoInvite::parse(req)?;
     ensure!(
         req.get("retry_of").is_none(),
         "Turnraft selects the failed assignment. Use reassign to choose a replacement."
@@ -700,7 +722,15 @@ pub fn run(req: &Value) -> Result<Value> {
                 summary: String::new(),
                 error: String::new(),
             }
-            .execute(Action::Start(targets), req["auto"] == true, None, None)
+            .execute(
+                Action::Start {
+                    route: targets,
+                    auto_invite,
+                },
+                req["auto"] == true,
+                None,
+                None,
+            )
         }
         "codex-check" => {
             let id = param("id")?;
@@ -811,6 +841,7 @@ pub fn run(req: &Value) -> Result<Value> {
                     text: message()?,
                     team: req.get("team").cloned(),
                     route: targets,
+                    auto_invite,
                 },
                 req["auto"] == true,
                 req["confirm_destination"].as_str(),
