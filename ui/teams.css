@@ -521,19 +521,50 @@
 .team-call[open] .team-call-preview {
   display: none;
 }
-.team-attachments {
-  display: flex;
+.team-task-actions, .team-attachments {
+  display: inline-flex;
+  vertical-align: middle;
   flex-wrap: wrap;
   gap: 4px 14px;
   align-items: baseline;
   margin: 6px 0 12px;
 }
-.team-attachments .team-path {
+.team-task-actions { margin-inline-end: 14px; }
+.team-task-actions .team-path, .team-attachments .team-path {
   color: var(--green);
   font-weight: 550;
   min-height: 28px;
 }
-.team-attachments button:hover { text-decoration: underline; }
+.team-task-actions button:hover, .team-attachments button:hover { text-decoration: underline; }
+.team-task-compare[hidden] { display: none; }
+.team-task-editor .desk-body { gap: 9px; }
+.team-task-editor .desk-editor {
+  min-height: 76px;
+  height: clamp(86px, 16vh, 148px);
+  padding: 10px 12px;
+  font: inherit;
+  line-height: 1.55;
+}
+.team-task-editor .desk-editor:focus {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.team-task-editor .team-note { margin: 0; }
+.team-task-editor .team-path { margin-inline-start: auto; color: var(--green); }
+.team-task-editor > .desk-group small { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.team-task-copy {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--wash);
+  border-radius: 9px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 18vh;
+  overflow: auto;
+  line-height: 1.55;
+}
+.team-task-copy mark { color: inherit; background: color-mix(in srgb, var(--hint) 20%, transparent); }
+.team-task-copy:last-child mark { background: color-mix(in srgb, var(--green) 22%, transparent); }
 .team-attachment-notice { color: var(--green); font-size: 13px; }
 .team-reports .desk-body { gap: 0; }
 .team-reports-recipient, .team-report-source .desk-group {

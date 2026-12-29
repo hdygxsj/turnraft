@@ -120,6 +120,8 @@ turnraft teams chat TEAM_ID "先修复重复扣券，再复核折扣顺序，最
 
 ![四个 Codex 实例的协作记录，使用临时工作区和模拟回复](docs/group-chat-zh.png)
 
+**派发前可以改任务。** 主 Agent 想让新来的 Claude Code 跑全套测试，你只想查退款？点[「编辑任务」](docs/guide.md#修改待确认的任务)，改好后核对接收人、权限和附件，再点「邀请并执行」。成员收到修改后的任务，主 Agent 也能看到。展开历史指派可[对照原文](docs/task-compare-zh.png)。
+
 **把复核结果交给测试成员。** 在待确认的指派里点[「附带报告」](docs/guide.md#给下一位成员附带报告)，核对接收人和本轮报告原文，勾选需要的内容。主 Agent 可以建议报告，遇到建议时自动执行会暂停。默认不选，确认指派后才会附带。命令行可用 `turnraft teams approve RUN_ID --version VERSION --share-reports 2` 附带第 2 次指派的报告。
 
 写到一半可以按 ⌘ S 或 Ctrl S [保存草稿](docs/guide.md#保存和恢复协作草稿)。重启后打开「协作 → 草稿箱」，回到原主对话或成员会话。草稿只在确认保存后写入本机，恢复不会发送消息。

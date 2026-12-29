@@ -29,6 +29,8 @@ async function check(browser, en) {
   const tasks = en
     ? ["Fix duplicate deductions.", "Check the deduction order.", "Verify partial refunds."]
     : ["修复优惠券重复抵扣。", "复核优惠券与会员折扣的顺序。", "验证部分退款的计算。"];
+  const revised = text("验证部分退款的计算，重点核对优惠券与会员折扣的顺序。", "Verify partial refunds, focusing on coupon and member discount order.");
+  const guestTask = text("核对返券次数 <只读>。", "Check coupon counts <read-only>.");
   const reports = en
     ? ["Removed the duplicate coupon deduction on checkout retries.", "Verified the member discount applies before the coupon.", "All three refund cases passed, including a partial refund."]
     : ["已修复结算重试时重复抵扣优惠券的问题。", "已核对抵扣顺序，先计算会员折扣，再抵扣优惠券。", "全额退款、部分退款和重复退款三项测试都通过了。"];
@@ -68,6 +70,7 @@ async function check(browser, en) {
         if (input.to === "codex:sub1") return console.log("🔍".repeat(8192));
         if (input.to === "codex:sub2") return console.log(audit);
         if (input.to === "claude:sub3") {
+          if (input.task !== ${JSON.stringify(guestTask)}) process.exit(12);
           require("node:assert/strict").deepEqual(input.reports, [{call:2,from:"codex:sub2",text:audit}]);
           return console.log(text);
         }
@@ -91,7 +94,7 @@ async function check(browser, en) {
         require("node:assert/strict").deepEqual(input.reports, [
           {call:2, from:"codex:3", text:reports[1]},
         ]);
-        if (input.task !== tasks[2]) process.exit(11);
+        if (input.task !== ${JSON.stringify(revised)}) process.exit(11);
       }
       if (input.call === 1) fs.writeFileSync("checkout.txt", "fixed");
       else if (fs.readFileSync("checkout.txt", "utf8") !== "fixed") process.exit(2);
@@ -101,6 +104,7 @@ async function check(browser, en) {
       if (JSON.stringify(input.requested_route) !== JSON.stringify(agents.slice(received.length+1))) process.exit(8);
       if (received.some((e, i) => e.from !== agents[i + 1] || e.text !== reports[i])) process.exit(3);
       const n = received.length;
+      if (n === 3 && input.history.events.find(e => e.type === "delegate" && e.call === 3).task !== ${JSON.stringify(revised)}) process.exit(13);
       const decision = n === 3 ? {type: "reply", text: answer}
         : {type: "delegate", to: agents[n+1], task: tasks[n]};
       if (n === 1 || n === 2) decision.share_reports = [1];
@@ -180,9 +184,15 @@ async function check(browser, en) {
         fs.existsSync(join(home,"handoff")) ? ["+codex","+codex","+claude"] : ["+claude"]);
       return runTurn("chat", id, task, ...route, ...(auto ? ["--auto"] : []));
     }
-    if (action === "approve") return runTurn("approve", id, "--version", version,
-      ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.join(",")] : []),
-      ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : []));
+    if (action === "approve") {
+      const flags = ["approve", id, "--version", version,
+        ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.join(",")] : []),
+        ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : [])];
+      if (args.req.task_override === undefined) return runTurn(...flags);
+      const proc = exec(binary, ["teams", ...flags, "--task-stdin"], cliOptions);
+      proc.child.stdin.end(args.req.task_override);
+      return proc.then(({stdout}) => JSON.parse(stdout));
+    }
     if (action === "dismiss") return cli("dismiss", id, "--member", args.req.member, "--version", version);
     if (action === "cancel") return cli("cancel", id, "--version", version);
     if (action === "say") return runTurn("say", id, task, "--version", version, ...route, ...(auto ? ["--auto"] : []));
@@ -248,6 +258,9 @@ async function check(browser, en) {
     node => node.scrollWidth <= node.clientWidth + 1), sel + " overflowed");
   const attachments = page.locator(".team-reports[open]");
   const chooseReports = attachments.getByRole("checkbox");
+  const taskEditor = page.locator(".team-task-editor[open]");
+  const body = taskEditor.locator("textarea");
+  const apply = taskEditor.locator(".primary");
   for (let i = 1; i <= 3; i++) {
     const call = page.locator('.team-call[data-call="' + i + '"]');
     const approve = call.locator("button.primary");
@@ -283,7 +296,32 @@ async function check(browser, en) {
         await shot("team-reports-compact");
         await attachments.locator(".primary").click();
         assert.match(await attach.innerText(), /#2/);
+        await call.locator(".team-edit-task").click();
+        assert.equal(await body.inputValue(), tasks[2]);
+        for (const invalid of ["   ", "🛶".repeat(2048) + "!"]) {
+          await body.fill(invalid);
+          assert(await apply.isDisabled());
+          assert(await taskEditor.locator(".desk-error").innerText());
+        }
+        await taskEditor.locator(".team-path").click();
+        assert.equal(await body.inputValue(), tasks[2]);
+        await body.fill(revised);
+        await noOverflow(".team-task-editor .desk-body");
+        await noOverflow(".team-task-editor > .desk-group");
+        assert(await taskEditor.locator(".desk-body").evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+        await shot("task-edit-compact");
+        await page.keyboard.press("Escape");
+        assert((await call.innerText()).includes(tasks[2]));
+        await page.setViewportSize({width:1200, height:838});
+        await page.emulateMedia({colorScheme:"light"});
+        await call.locator(".team-edit-task").click();
+        await body.fill(revised);
+        await shot("task-edit");
+        await apply.click();
+        assert((await call.innerText()).includes(revised));
+        assert.match(await attach.innerText(), /#2/);
         await attach.click();
+        assert.equal(await attachments.locator(".team-reports-task").textContent(), revised);
         assert(await chooseReports.last().isChecked());
         await chooseReports.first().check();
         await page.keyboard.press("Escape");
@@ -303,8 +341,14 @@ async function check(browser, en) {
   assert.deepEqual(completed.chat.events[0], {type:"user", text:request, route:agents.slice(1)});
   assert.deepEqual(completed.chat.report_requests, {"2":[1], "3":[1]});
   assert.deepEqual(completed.chat.shared_reports, {"3":[2]});
+  assert.deepEqual(completed.chat.original_tasks, {"3": tasks[2]});
   const history = page.locator('.team-call[data-call="3"]');
   await history.locator("summary").click();
+  await history.locator(".team-task-compare").click();
+  assert.equal(await body.count(), 0);
+  assert.deepEqual(await taskEditor.locator(".team-task-copy").allTextContents(), [tasks[2], revised]);
+  await shot("task-compare");
+  await page.keyboard.press("Escape");
   await history.locator(".team-attachments button").click();
   assert.equal(await chooseReports.count(), 0);
   assert.deepEqual(await attachments.locator(".team-report-body").allTextContents(), [reports[1]]);
@@ -548,7 +592,12 @@ async function check(browser, en) {
   await page.click(".team-buttons .primary");
   for (const n of [1,2])
     await page.locator('.team-guest-pending[data-call="'+n+'"] button.primary').click();
-  await page.locator('.team-guest-pending[data-call="3"] .team-attachments button').click();
+  const third = page.locator('.team-guest-pending[data-call="3"]');
+  await third.locator(".team-edit-task").click();
+  await body.fill(guestTask);
+  await apply.click();
+  await third.locator(".team-attachments button").click();
+  assert.equal(await attachments.locator(".team-reports-task").textContent(), guestTask);
   assert.equal(await attachments.locator(".team-report-body b").count(), 0);
   assert.equal(await attachments.locator(".team-report-body").last().textContent(), audit);
   assert.equal(await attachments.locator("input:checked").count(), 0);
@@ -568,6 +617,7 @@ async function check(browser, en) {
   assert.equal(handoff.summary, "done");
   assert.equal(handoff.chat.guests["claude:sub3"].write, false);
   assert.deepEqual(handoff.chat.shared_reports, {"3":[2]});
+  assert.deepEqual(handoff.chat.original_tasks, {"3": invite.task});
   assert.deepEqual(calls().slice(20), ["codex","codex:sub1","codex","codex:sub2","codex","claude:sub3","codex"]);
   console.log(lang, "guest report handoff, UTF-8 limit, literal text and independent write permission passed");
   assert.deepEqual(errors, []);

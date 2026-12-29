@@ -163,6 +163,9 @@ pub enum TeamCommand {
         /// Attach completed reports from this chat turn by call number (e.g. 1,2). Default: none
         #[arg(long, value_delimiter = ',')]
         share_reports: Vec<usize>,
+        /// Read the replacement chat assignment from stdin (UTF-8, up to 8192 bytes)
+        #[arg(long)]
+        task_stdin: bool,
         /// Confirm the reviewed destination for this exact native Codex action
         #[arg(long)]
         confirm_destination: Option<String>,
@@ -295,10 +298,24 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             invite,
             allow_write,
             share_reports,
+            task_stdin,
             confirm_destination,
         } => {
-            json!({"action":"approve","id":run,"version":version,"invite":invite,
-                "allow_write":allow_write,"share_reports":share_reports,"confirm_destination":confirm_destination})
+            let mut request = json!({"action":"approve","id":run,"version":version,"invite":invite,
+                "allow_write":allow_write,"share_reports":share_reports,"confirm_destination":confirm_destination});
+            if task_stdin {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                std::io::stdin().take(8193).read_to_end(&mut bytes)?;
+                ensure!(
+                    bytes.len() <= 8192,
+                    "Invalid task edit: maximum 8192 UTF-8 bytes"
+                );
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| anyhow::anyhow!("Invalid task edit: expected UTF-8 text"))?;
+                request["task_override"] = json!(text);
+            }
+            request
         }
         Dismiss {
             run,

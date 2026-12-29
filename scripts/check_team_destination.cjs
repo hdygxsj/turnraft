@@ -33,6 +33,7 @@ async function check(browser, en) {
     }) + "\n",
   );
   const member = "4320d7b7-e287-4839-b46c-20817d6e25b8";
+  const edited = en ? "Run only the coupon tests. Report failures." : "只运行优惠券相关的测试，列出失败用例。";
   const stub = String.raw`
 const fs=require("node:fs");
 const home=process.env.HOME;
@@ -87,7 +88,7 @@ if(process.argv[2]!=="app-server"){
     return ok({approvalPolicy:"never",sandbox:{type:"readOnly"},modelProvider:(worker||followup)?"other":"turnraft",model:req.params.model,thread:{cwd:process.cwd(),id,path:home+"/.codex/sessions/2026/12/01/rollout-demo-"+id+".jsonl",status:{type:"idle"}}});
   }
   if(req.method!=="turn/start")process.exit(2);
-  if(worker && (req.params.threadId!==id || req.params.input[0].text!==assignment || !req.params.additionalContext["turnraft-assignment"]))process.exit(5);
+  if(worker && (req.params.threadId!==id || req.params.input[0].text!==${JSON.stringify(edited)} || !req.params.additionalContext["turnraft-assignment"]))process.exit(5);
   record(followup?"private":worker?"member":"turn");
   const count=fs.readFileSync(home+"/log","utf8").split("turn\n").length-1;
   const turn=followup?"private-turn":"lead-"+count;
@@ -211,9 +212,10 @@ if(process.argv[2]!=="app-server"){
       );
     }
     assert(["say", "approve"].includes(action));
-    return cli(
+    return execute(args.req.task_override,
       action,
       id,
+      ...(args.req.task_override === undefined ? [] : ["--task-stdin"]),
       ...(action === "say" ? [task] : []),
       "--version",
       version,
@@ -286,6 +288,10 @@ if(process.argv[2]!=="app-server"){
   await confirm.click();
   const approve = page.locator(".team-call button.primary");
   await approve.waitFor();
+  const initialTask = await page.locator(".team-call .team-text").first().textContent();
+  await page.locator(".team-edit-task").click();
+  await page.locator(".team-task-editor textarea").fill(edited);
+  await page.locator(".team-task-editor .primary").click();
   assert.equal(await input.inputValue(), "");
   setRoute("missing");
   await approve.click();
@@ -295,6 +301,7 @@ if(process.argv[2]!=="app-server"){
   setRoute("pinned");
   await approve.click();
   await capture("approval");
+  assert.equal(await dialog.locator(".team-task-copy").textContent(), edited);
   assert.deepEqual(await dialog.locator("dd").allTextContents(), [
     "https://studio.example",
     "https://new.example",
@@ -332,6 +339,7 @@ if(process.argv[2]!=="app-server"){
   await approve.click();
   assert.equal(await review.locator(".team-recent-codex p").innerText(), first);
   assert((await review.locator(".team-original-task").innerText()).includes("Codex 2"));
+  assert.equal(await review.locator(".team-original-task .team-text").textContent(), edited);
   assert(await review.locator("button.secondary").evaluate(b => b === document.activeElement));
   assert(await review.evaluate(d => d.scrollWidth <= d.clientWidth + 1));
   if (process.env.REVIEW_SCREENSHOTS) {
@@ -353,13 +361,16 @@ if(process.argv[2]!=="app-server"){
   await input.fill("");
   await approve.click();
   assert.equal(await review.locator(".team-recent-codex p").innerText(), latest);
+  assert.equal(await review.locator(".team-original-task .team-text").textContent(), edited);
   await review.locator("button.primary").click();
+  assert.equal(await dialog.locator(".team-task-copy").textContent(), edited);
   await confirm.click();
   await page.getByText(en ? "All checks passed." : "结算顺序符合预期，所有测试均已通过。", { exact: true }).waitFor();
   assert.equal(calls().filter((c) => c === "member").length, 1);
   assert.equal(calls().filter((c) => c === "turn").length, 3);
   assert.equal(cli("show", job.id).codex.id, thread);
   assert.deepEqual(cli("show",job.id).chat.codex_threads, {"1":member});
+  assert.deepEqual(cli("show",job.id).chat.original_tasks, {"1":initialTask});
   assert.equal(cli("show", job.id).desktop.recent_turns, 0);
   const call = page.locator('.team-call[data-call="1"]');
   if (!(await call.evaluate((d) => d.open))) await call.locator("summary").click();

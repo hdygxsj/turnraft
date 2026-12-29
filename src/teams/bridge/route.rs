@@ -110,18 +110,18 @@ impl Conversation {
         if let Some(original) = retry_of {
             // A retry may override the requested recipient only for the
             // exact failed task, not by adding a retry flag to a proposal.
-            if remaining(prior).is_some() {
-                let index = prior
-                    .iter()
-                    .rposition(|e| !matches!(e, Event::Stopped { .. }));
-                ensure!(
-                    matches!(index.map(|i| &prior[i..]), Some([
-                        Event::Delegate { call: failed, task: previous, .. },
-                        Event::Stopped { reason }, ..
-                    ]) if failed == original && previous == task && reason == "failed"),
-                    "Routing mismatch: invalid reassignment"
-                );
-            }
+            // Check the proposal before applying any user edits, including
+            // on turns where the lead was free to choose the first member.
+            let index = prior
+                .iter()
+                .rposition(|e| !matches!(e, Event::Stopped { .. }));
+            ensure!(
+                matches!(index.map(|i| &prior[i..]), Some([
+                    Event::Delegate { call: failed, task: previous, .. },
+                    Event::Stopped { reason }, ..
+                ]) if failed == original && previous == task && reason == "failed"),
+                "Routing mismatch: invalid reassignment"
+            );
             return Ok(());
         }
         match self.invites.get(call) {

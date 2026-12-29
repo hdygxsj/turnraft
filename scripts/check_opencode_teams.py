@@ -87,9 +87,9 @@ def check(home, cli):
         def log_message(self, *args):
             pass
 
-    def run(*args):
+    def run(*args, stdin=None):
         proc = subprocess.run([cli, "teams", *args, "--json"], cwd=project, env=env,
-                              capture_output=True, text=True, timeout=60)
+                              input=stdin, capture_output=True, text=True, timeout=60)
         assert not proc.returncode, (proc.stderr[-350:], proc.stdout[-650:], [sorted(t) for t, _ in requests])
         return json.loads(proc.stdout)
 
@@ -302,13 +302,14 @@ def check(home, cli):
             # distinct and ensure the helper gets only the approved evidence.
             start = len(requests)
             evidence = "Fixture verified · 已核对"
-            task = "Check the evidence independently."
+            proposal = "Check the evidence including proposal-only-marker."
+            task = '  只读复核\n\tCheck the "fixture" report independently.  \n'
             handoff.extend([
                 json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                 task="Verify the local artifact.")),
                 evidence,
                 json.dumps(dict(protocol=protocol, type="invite", agent="opencode",
-                                role="Audit", task=task, share_reports=[1])),
+                                role="Audit", task=proposal, share_reports=[1])),
                 "Independently confirmed.",
                 json.dumps(dict(protocol=protocol, type="reply", text="Both reports received.")),
             ])
@@ -317,12 +318,17 @@ def check(home, cli):
             pending = run("approve", lead["id"], "--version", lead["version"])
             assert pending["state"] == "review" and len(requests) == start + 3
             assert pending["chat"]["report_requests"] == {"2": [1]}
-            assert "shared_reports" not in pending["chat"]
+            assert pending["chat"]["events"][-1]["task"] == proposal
+            assert "shared_reports" not in pending["chat"] and "original_tasks" not in pending["chat"]
             shared = run("approve", lead["id"], "--version", pending["version"],
-                         "--invite", "--share-reports", "1")
+                         "--invite", "--share-reports", "1", "--task-stdin", stdin=task)
             assert shared["state"] == "done" and shared["summary"] == "Both reports received."
             assert len(requests) == start + 5 and not handoff
             assert shared["chat"]["shared_reports"] == {"2": [1]}
+            saved = run("show", shared["id"])["chat"]
+            assert saved["original_tasks"] == {"2": proposal}
+            approved = dict(type="delegate", call=2, to="opencode:sub1", task=task)
+            assert saved["events"][-3] == approved
             threads = shared["chat"]["opencode_threads"]
             assert threads["1"]["id"] != threads["2"]["id"]
             assert not threads["1"]["write"] and not threads["2"]["write"]
@@ -330,14 +336,22 @@ def check(home, cli):
             assert not tools & {"write", "edit", "bash", "shell", "task", "subagent"}
             assert "Local handoff test" not in str(messages) and "requested_route" not in str(messages)
             assert "Verify the local artifact." not in str(messages) and "Private answer" not in str(messages)
-            content = next(m["content"] for m in reversed(messages) if m["role"] == "user")
-            if isinstance(content, list):
-                content = "".join(part.get("text", "") for part in content)
-            assignment = json.loads(content.strip().splitlines()[-1])
+            # The original proposal stays in Turnraft's local audit map.
+            # Both the guest prompt and the lead's next history use the edit.
+            def envelope(items):
+                assert "proposal-only-marker" not in str(items) and "original_tasks" not in str(items)
+                content = next(m["content"] for m in reversed(items) if m["role"] == "user")
+                if isinstance(content, list):
+                    content = "".join(part.get("text", "") for part in content)
+                return json.loads(content.strip().splitlines()[-1])
+
+            assignment = envelope(messages)
             assert assignment["to"] == "opencode:sub1" and assignment["task"] == task
             assert assignment["reports"] == [{"call":1, "from":"opencode:2", "text":evidence}]
+            assert envelope(requests[start + 4][1])["history"]["events"][-2] == approved
             assert run("member-history", shared["id"], "--call", "2")["thread_id"] == threads["2"]["id"]
-            print(version, "ordered report handoff to a new read-only OpenCode guest verified")
+            assert len(requests) == start + 5
+            print(version, "edited task and selected report reached a read-only OpenCode guest without the proposal")
         finally:
             server.shutdown()
 

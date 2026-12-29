@@ -137,6 +137,8 @@ python3 scripts/package_macos.py
 
 ### 验证协作、点名与临时邀请
 
+改动[审批时修改任务](docs/bridge.md#审批时修改任务)时，运行 `cargo test --locked -p turnraft --test teams task_edits` 和 `node --test tests/team-task-edit.test.cjs`。确认成员和汇总收到实际批准稿，原提议保留在本地。界面测试 `group_chat` 覆盖改稿、撤销、对照原文、邀请及报告选择，`team_destination` 检查外部续聊后保留改稿、旧审批失效和接收服务复核。
+
 改动[报告交接](docs/bridge.md#同轮报告交接)时，先确认主 Agent 建议的编号与用户实际勾选的编号可以不同。检查成员收到的请求正文，不能只看协作记录。
 
 - `cargo test --locked -p turnraft --test teams report_sharing` 覆盖自动暂停、拒绝共享、顺序、32 KiB 边界、伪造或过期编号、改派以及私聊隔离。用 `node --test tests/team-reports.test.cjs` 检查界面可选范围和 UTF-8 计数。

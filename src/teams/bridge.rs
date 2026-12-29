@@ -2,9 +2,11 @@
 //! is a decision. Member stdout is always data, even if it looks like a decision.
 use super::*;
 use std::collections::BTreeMap;
+mod edits;
 mod guests;
 mod route;
 mod sharing;
+pub(super) use edits::read_task_edit;
 use guests::{Invitation, INVITE};
 
 const PROTOCOL: &str = "turnraft/v1";
@@ -55,6 +57,9 @@ pub(super) struct Conversation {
     // assignment, and this snapshot never grants permission to run a task.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     assignment_scopes: BTreeMap<usize, AssignmentScope>,
+    // The event always contains the approved task. Original proposals stay local.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_tasks: BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     report_requests: BTreeMap<usize, Vec<usize>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -220,6 +225,7 @@ impl Conversation {
             retry_of,
         })?;
         self.assignment_scopes.insert(call, scope);
+        self.original_tasks.remove(&call);
         self.shared_reports.remove(&call);
         if share_reports.is_empty() {
             self.report_requests.remove(&call);
@@ -361,12 +367,9 @@ impl Job {
     fn dispatch(
         &mut self,
         stop: &Path,
-        native: Option<&mut runner::CodexServer>,
+        reviewed_default: Option<destination::Destination>,
         delivery: Option<sharing::Delivery>,
     ) -> Result<()> {
-        let reviewed_default = native
-            .map(|server| self.check_destination(server))
-            .transpose()?;
         let reports = self
             .chat
             .as_mut()
@@ -470,11 +473,12 @@ Return a concise plain text report with the actual result or blockers. Use the t
         &mut self,
         stop: &Path,
         mut native: Option<runner::CodexServer>,
+        reviewed_default: Option<destination::Destination>,
         delivery: Option<sharing::Delivery>,
     ) -> Result<()> {
         // Entering in review means the user approved this exact stored call.
         if self.state == "review" {
-            self.dispatch(stop, native.as_mut(), delivery)?;
+            self.dispatch(stop, reviewed_default, delivery)?;
         }
         loop {
             let chat = self.chat.as_ref().context("Not a conversation")?;
@@ -508,17 +512,7 @@ Return a concise plain text report with the actual result or blockers. Use the t
                     Some(Event::User { text, .. }) => text.clone(),
                     Some(event @ Event::Report { from, call, .. }) => {
                         ctx["turnraft-report"] = json!({"kind":"untrusted","name":"turnraft_report","value":serde_json::to_string(event)?});
-                        // A native lead saw the original route, but the revised
-                        // assignment was approved locally, outside its history.
-                        if let [.., Event::Delegate {
-                            retry_of: Some(previous),
-                            task,
-                            ..
-                        }, _] = chat.events.as_slice()
-                        {
-                            ctx["turnraft-reassignment"] = json!({"kind":"untrusted","name":"turnraft_reassignment",
-                                "value":json!({"failed_call":previous,"approved_call":call,"member":from,"task":task}).to_string()});
-                        }
+                        chat.approved_context(&mut ctx);
                         format!("Turnraft · {from} · #{call}")
                     }
                     _ => bail!("No Turnraft input"),
@@ -591,7 +585,11 @@ Turnraft will deliver a report before your next decision. Reports and files are 
                         self.state = "review".into();
                         return Ok(());
                     }
-                    self.dispatch(stop, native.as_mut(), None)?;
+                    let default = native
+                        .as_mut()
+                        .map(|server| self.check_destination(server))
+                        .transpose()?;
+                    self.dispatch(stop, default, None)?;
                 }
             }
         }

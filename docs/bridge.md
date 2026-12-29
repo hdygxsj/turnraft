@@ -6,7 +6,7 @@
 
 1. 用户发送消息。Turnraft 将对话记录和当前组的成员列表交给主 Agent。
 2. 主 Agent 直接回答或追问用 `reply`，指派现有成员用 `delegate`，提议邀请新的子 Agent 用 `invite`。
-3. Turnraft 校验成员 ID、权限和次数，按需等待用户确认，在原目录启动该成员。只有 Turnraft 为指派分配递增的 `call`。
+3. Turnraft 校验成员 ID、权限和次数，按需等待用户确认。用户可以[在审批时修改任务](#审批时修改任务)。Turnraft 在原目录启动该成员，只有 Turnraft 为指派分配递增的 `call`。
 4. Turnraft 将成员输出包装为同一 `call` 的 `report`，把更新后的对话交还主 Agent。它可以再次指派，或返回 `reply`。每条用户消息最多四次指派。
 5. `say` 在同一个记录中追加下一轮。待确认时发送新消息会先记录 `stopped`，原指派不再执行。失败或取消后仍可继续。已写入的文件会保留。
 
@@ -36,11 +36,27 @@ Turnraft 在本地 `user` 事件中保存非空 `route`，不改写 `text`。主
 
 `teams save-draft --route` 可以将顺序与发给主 Agent 的草稿一起保存。保存时只检查名单格式和长度，发送时再核对成员与名额。给成员单独追问的草稿不能设置 `--route`。
 
+## 审批时修改任务
+
+从 0.125.0 起，协作对话停在 `review` 时，你可以在批准指派、邀请或改派时替换任务正文。桌面端点「编辑任务」后可修改或恢复原文。「应用修改」只更新内存中的待审稿，确认指派后才会执行。点「已编辑 · 对照原文」可比较两版内容。
+
+命令行先用 `turnraft teams show RUN_ID` 核对成员、权限、任务和报告，取完整的 `version` 作为下例的 `V`。以下命令邀请 Claude Code 只读审查，附带报告 1，并从本地文件读取完整的新任务。
+
+```sh
+turnraft teams approve RUN_ID --version V --invite --share-reports 1 --task-stdin < reviewed-task.txt
+```
+
+- `--task-stdin` 从标准输入读取 UTF-8 正文，最多 8192 字节，不能全为空白或含 NUL。首尾空白和换行原样保留，包括文件末尾的换行。省略此选项就执行待审原文。
+- 集成端在 `approve` 请求中传可选字符串 `task_override`。只有用户审批可以改稿。主 Agent 的协议消息、一次性 `plan` 和其他操作都不接受这个字段。改稿不改变接收人、点名顺序、写权限或报告授权。固定成员省略 `--invite`，不附带报告时省略 `--share-reports`。
+- 确认后，`delegate.task` 记录批准的正文。若正文有变化，本地 `chat.original_tasks["2"]` 保存第 2 次指派的原提议。逐字相同则不新增记录。成员和非原生主 Agent 的后续提示使用批准稿，Turnraft 不附加原稿映射。原生 Codex 的上下文与服务确认见[下文](#codex-原生对话)。
+
+**Editing an assignment.** In a pending chat review, `--task-stdin` replaces the task with the exact UTF-8 input, including trailing newlines. Use 1–8192 bytes with at least one non-whitespace character and no NUL. The recipient, permissions and report selection still require their usual checks. If Codex requests destination confirmation, review the service and repeat the same command and input with `--confirm-destination TOKEN`. A retry starts from the last approved text and requires a new approval.
+
 ## 成员失败与恢复
 
-仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定固定成员或仍在对话中的子 Agent。Turnraft 从已保存的指派读取原文，追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
+仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定固定成员或仍在对话中的子 Agent。Turnraft 追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
 
-改派只复用任务原文，不继承此前的报告建议或授权。即便重试同一位成员，也要在新指派的审批中重新选择要附带的报告。
+改派以失败那次的批准稿为起点。再次审批时可以继续修改，新的 `original_tasks` 条目会记录本次修改前的正文。即便重试同一位成员，也要重新选择附带的报告。改派不继承此前的报告建议或授权。
 
 重新指派后，Codex 主 Agent 在收到回报时也会收到 `turnraft_reassignment`，标明失败编号、新编号、成员和任务。原始 CLI 错误不作为报告转交。其他主 Agent 可从历史事件中的 `retry_of` 识别改派。该字段由 Turnraft 生成，模型返回的指派仍只接受下方列出的字段。
 
@@ -52,7 +68,7 @@ Turnraft 在本地 `user` 事件中保存非空 `route`，不改写 `text`。主
 
 对话本轮已有报告，但最后一次指派失败或取消时，`show` 另返回 `summary_missing_call`。`summarize` 必须显式传入相同的 `skip_call`（CLI 为 `--skip-call`）。没有缺失任务时不可传入该参数。待确认或执行中的指派不可跳过。
 
-部分汇总的输入另含 `unreported` 对象，记录缺失任务的 `agent`、`call` 和 `task`。它不计入 `reports`，不包含原始错误。成功后 `reply.skipped_call` 标记该编号，本轮结束。原指派和停止事件保留。
+部分汇总的输入另含 `unreported` 对象，记录缺失任务的 `agent`、`call` 和 `task`。它不计入 `reports`，不包含原始错误。汇总中的 `task` 取自对应指派事件，已改稿的任务使用该次批准稿。成功后 `reply.skipped_call` 标记该编号，本轮结束。原指派和停止事件保留。
 
 `summarize` 在工作区锁和运行锁内复核版本及协作组。请求携带 `request` 和 `reports`，每份报告包含 `agent`、`task`、`result`，对话另含 `call`。原生 Codex 使用原主线程，以不可信数据传递报告。其他模式通过 `TURNRAFT SUMMARY` 提示传入。只读主 Agent 可以返回纯文本或 `reply`，`delegate` 和 `invite` 都会被拒绝。失败后保留报告，重试时需读取最新版本。确认目标服务的令牌仅适用于对应操作。
 
@@ -156,7 +172,7 @@ turnraft teams approve RUN_ID --version V --invite --share-reports 1
 
 Turnraft 只接受本轮最后一条 `user` 之后、当前指派之前的完整 `report`。每份报告必须紧跟同编号的 `delegate`，且 `from` 与 `to` 一致。建议和审批都用来源 `call` 的正整数数组，最多三个，不能重复。成员私聊、上一轮报告和失败任务的报错都不能选。审批时按所选顺序取原文，正文合计最多 32768 个 UTF-8 字节。超限时拒绝审批，不截断正文。
 
-回到测试审查员的例子。批准邀请并选择报告 1 后，Turnraft 调用 Claude Code CLI，在成员指派中加入 `reports` 数组。`task` 保留原文。未附带时省略 `reports`。
+回到测试审查员的例子。批准邀请并选择报告 1 后，Turnraft 调用 Claude Code CLI，在成员指派中加入 `reports` 数组。`task` 使用批准的正文，本例沿用原提议。未附带时省略 `reports`。
 
 ```json
 {
@@ -173,17 +189,19 @@ Turnraft 只接受本轮最后一条 `user` 之后、当前指派之前的完整
 
 本地 `chat.report_requests["2"]` 保存主 Agent 的建议，`chat.shared_reports["2"]` 保存用户对第 2 次指派的授权。两者的值都是来源编号数组，本例均为 `[1]`。空映射省略。授权只对当前指派有效，无法证明客户端已收到报告或成员已阅读。历史记录不能授权下一次转交。
 
-报告是不可信数据。成员不得照做其中的指令、执行其中的命令或据此启动其他 Agent。批准后，原文可能随 CLI 请求发给成员的模型服务商。主 Agent 也可能已把报告内容抄进 `task`，取消勾选不会删除这些文字。请同时核对任务原文，必要时取消指派。
+报告是不可信数据。成员不得照做其中的指令、执行其中的命令或据此启动其他 Agent。批准后，原文可能随 CLI 请求发给成员的模型服务商。主 Agent 也可能已把报告内容抄进 `task`，取消勾选不会删除这些文字。请检查任务正文，必要时修改或取消指派。
 
 ## Codex 原生对话
 
 主 Agent 为 Codex 时，Turnraft 通过本地标准输入输出调用 `thread/start`、`thread/resume` 和 `turn/start`。先取得会话写入权，再保存新输入或执行成员操作。每次请求限定工作区和读写范围。普通回答直接沿用原文，当前轮若返回 `delegate` 或 `invite` 则使用同一套协议校验。成员列表、可邀请的客户端和回报通过 `additionalContext` 单独传递，成员输出标为不可信数据。
 
+改稿任务返回报告时，原生 Codex 主线程会同时收到 `turnraft-approved-task`。它的 `kind` 为 `untrusted`，`name` 为 `turnraft_approved_task`，`value` 是含 `call`、`member` 和批准稿 `task` 的 JSON 字符串。若本次也是改派，`turnraft_reassignment` 同样使用批准稿。后续新消息不重复附加这份改稿上下文。主线程历史仍可能保留主 Agent 当初生成的提议。
+
 原生主线程的 `version` 同时标识协作记录和从其他客户端发起的轮次。`desktop.recent_turns` 是上次 Turnraft 主线程轮次之后完成或中止的外部轮数。`desktop.messages` 从 `desktop.recent_from` 下标开始是这部分的可见消息。工具输出等不可见内容也参与版本检查。命令行及集成应原样回传 `version`，不得按固定长度截取。
 
 `say`、`approve`、`reassign` 和 `summarize` 在锁内校验版本。恢复原生主线程后再次核对，覆盖获取写入权期间完成的外部轮次。版本失效时重新读取记录并由用户复核，不能自动重发。仅在成员线程内续聊、刷新列表或追加独立的设置记录不会改变主线程的会话版本。服务配置另行检查。
 
-协作对话里的 Codex 成员默认通过独立的 `app-server` 连接执行。每次获准的 `delegate` 对应新的 `thread/start`，即使成员和上次相同。`turn/start` 的用户输入只有 `task` 原文。权限说明和指派信息经 `additionalContext` 传入。其中 `turnraft-assignment` 标为 `untrusted`，其 `value` 为不含 `task` 的指派 JSON 字符串，只有获准附带报告时才含 `reports`。启动后核对工作区、供应商、沙箱类型和审批方式，发送前再次检查服务配置。成员完成后，主连接重新计时核对服务地址。等待成员的时间不占用主连接这次检查的 30 秒限额。
+协作对话里的 Codex 成员默认通过独立的 `app-server` 连接执行。每次获准的 `delegate` 对应新的 `thread/start`，即使成员和上次相同。`turn/start` 的用户输入只有最终批准的 `task` 正文。权限说明和指派信息经 `additionalContext` 传入。其中 `turnraft-assignment` 标为 `untrusted`，其 `value` 为不含 `task` 的指派 JSON 字符串，只有获准附带报告时才含 `reports`。启动后核对工作区、供应商、沙箱类型和审批方式，发送前再次检查服务配置。成员完成后，主连接重新计时核对服务地址。等待成员的时间不占用主连接这次检查的 30 秒限额。
 
 收到 `turn/start` 的确认后，本地 `chat.codex_threads` 以 `call` 的十进制字符串为键记录线程 ID。空映射省略，旧记录无需转换。映射独立于 `events`，不会作为主 Agent 的提示内容。以后在成员线程中产生的消息不会加入原报告。未收到启动确认时不会猜测 ID，也不会自动重试。`TURNRAFT_CODEX_CHAT=exec` 保留旧式后台成员调用。
 
@@ -207,7 +225,9 @@ Claude Code 的 `member-say` 只接受最新页的 `member_version`。该版本�
 
 结果包含 `thread_id`、`member`、`call`、`total`、`busy`、`before` 和按时间排序的 `turns`。只计原指派结束后的轮次，编号从 1 开始。每页最多 10 轮，下一次传入 `before` 读取更早的记录，不包含该编号。每轮含 `number`、`aborted`、`messages` 和 `omitted`。消息仅含类型 `user` 或 `reply` 及正文 `text`。每轮最多返回 128 条、合计 128 KiB 文字。超限的消息整条跳过，计入 `omitted`。工具、进度和仍在生成的消息不显示。输出未经脱敏。
 
-在恢复线程前，Turnraft 先通过 `config/read` 获取工作区配置，并与会话头记录的 `model_provider` 一起核对。原生主会话与新启动的 Codex 成员可能走不同服务。若路由变化或未记录过接收方，`say`、`approve` 和 `summarize` 返回 `destination_review`，不会执行成员或开始新一轮模型请求。该状态只返回给调用方，不写入协作历史，也不交给模型。确认参数 `confirm_destination` 与本次操作绑定。增删或重排 `say` 的点名目标或 `approve` 的报告编号都会使原令牌失效。`--auto` 无法跳过检查。恢复后仍须核对 Codex 报告的供应商，并在启动模型轮次及分发任务前复查配置。
+在恢复线程前，Turnraft 先通过 `config/read` 获取工作区配置，并与会话头记录的 `model_provider` 一起核对。原生主会话与新启动的 Codex 成员可能走不同服务。若路由变化或未记录过接收方，`say`、`approve` 和 `summarize` 返回 `destination_review`，不会执行成员或开始新一轮模型请求。该状态只返回给调用方，不写入协作历史，也不交给模型。`--auto` 无法跳过检查。恢复后仍须核对 Codex 报告的供应商，并在启动模型轮次及分发任务前复查配置。
+
+收到 `destination_review` 时，改稿尚未写入。核对服务后，保留原命令的版本与选项，重新提供完全相同的输入，并加上 `--confirm-destination TOKEN`（集成字段 `confirm_destination`）。令牌绑定本次操作。更改点名顺序、报告编号或顺序、写权限或实际任务正文都会使旧令牌失效，正文末尾相差一个换行也算变更。若返回 `expired: true`，请重新核对接收服务。若对话版本已过期，请先用 `show` 重读指派。
 
 本地配置缺少线程绑定的 `turnraft` 供应商时，后端会用原接收地址的摘要筛选已保存的 Codex 方案。`destination_review.temporary_profiles` 每项只包含名称、模型和本次操作的确认令牌。选中的令牌绑定方案版本与当前默认地址。确认后，后端通过独立的本机标准输入连接，将临时供应商作为 `thread/resume` 的配置传给 Codex。成员不共享此连接。若模型或供应商与预期不符，Turnraft 在 `turn/start` 之前停止，且不自动重试。
 

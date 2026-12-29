@@ -305,6 +305,8 @@ Use `--route codex:2,+claude` to assign Codex 2 first, then invite a fresh Claud
 
 ![Four Codex instances in a test workspace with simulated replies](docs/group-chat-en.png)
 
+**Edit a task before approval.** If the lead suggests running every test, select [Edit task](docs/task-edit-en.png) and narrow the scope to refunds. Check the recipient, permissions and attachments before approving. Both the member and lead can see the approved task. Open the assignment later to compare it with the original proposal. The CLI accepts the exact replacement text on stdin with [`teams approve --task-stdin`](docs/bridge.md#审批时修改任务).
+
 **Pass a review to the tester.** On a pending assignment, select [Attach reports](docs/team-reports-en.png). Check the recipient and the original reports from this turn. Nothing is selected by default. If the lead suggests an attachment, auto-approval pauses for review. Select the reports to include and approve the task. The member may send them to its provider. Private follow-ups stay separate.
 
 To attach the report from assignment #2, use `turnraft teams approve RUN_ID --version VERSION --share-reports 2`. Add `--invite` for a guest. You can list multiple call numbers in order, for example `--share-reports 2,1`. The text limit is 32 KiB total. Reassignment requires a new selection.

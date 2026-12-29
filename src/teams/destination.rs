@@ -247,6 +247,24 @@ impl Destination {
                 invite,
                 allow_write,
                 share_reports,
+                task_override: Some(task),
+            } => {
+                return digest(&(
+                    "edited-task-v1",
+                    job,
+                    job.desktop_stamp(),
+                    invite,
+                    allow_write,
+                    share_reports,
+                    task,
+                    stamp,
+                ));
+            }
+            Action::Approve {
+                invite,
+                allow_write,
+                share_reports,
+                ..
             } if !share_reports.is_empty() => {
                 return digest(&(
                     "share-reports-v1",

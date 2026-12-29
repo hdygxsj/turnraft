@@ -92,7 +92,9 @@ impl Job {
                 || task.trim().is_empty()
                 || task.len() > 8192
                 || *retry_of != unreported.as_ref().map(|m| m.call)
-                || unreported.as_ref().is_some_and(|m| m.task != task)
+                || unreported
+                    .as_ref()
+                    .is_some_and(|m| !chat.matches_retry(*call, task, m.task))
             {
                 return None;
             }

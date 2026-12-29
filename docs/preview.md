@@ -1,8 +1,8 @@
-# Turnraft 0.124.0 预览
+# Turnraft 0.125.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.124.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.125.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,8 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[派发前修改任务](guide.md#修改待确认的任务)。** 0.125.0 起，待确认的指派、子 Agent 邀请和重派都能改正文。确认前可恢复原文，之后可查看两版内容。命令行用 `teams approve --task-stdin` 读取替换正文。
+
 - **找回旧副本。** Claude Code 或 Qoder CLI 里看不到会话时，先查看[核对副本 → 目录不符](guide.md#客户端找不到旧副本)。旧文件不会自动移动。重新复制会生成独立会话，不会合并旧副本里的续聊。0.59.0 的副本缺少分隔原文与续聊的记录，无法单独导出新增内容。
 - **试一次[多 Agent 群聊](../README.md#多-agent-群聊)。** 只选主 Agent 就能开始，随时[邀请子 Agent](guide.md#邀请子-agent)。你可以让主 Agent 自行选人，或[指定顺序](route-edit-zh.png)。0.124.0 起还可以[附带本轮报告](guide.md#给下一位成员附带报告)。例如把前一位的复核结果交给新加入的测试成员。主 Agent 提议附带报告时会暂停等你确认，默认不勾选。
 - **接着问成员。** 在协作记录展开已核实的 Codex、Claude Code 或 OpenCode 指派，点「与成员对话」。检查服务商和文件权限再发送。需要主 Agent 知道的内容可「引用到草稿」，共享目录里的改动对其他成员可见。
@@ -33,7 +35,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.124.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.125.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -53,6 +55,8 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 3. **Refresh scripted previews.** Discard old copy approvals. For one chat, run `copy --dry-run`, then replace `--dry-run` with `--review TOKEN`, keeping the same filters and image options. Running `copy` directly can still write immediately.
 
 ### What to try next
+
+- **[Edit tasks before approval](task-edit-en.png).** In 0.125.0, you can revise pending assignments, invitations and reassignments. Compare the proposal and approved task in the chat history. The CLI reads replacement text with `teams approve --task-stdin`.
 
 - **Find an older copy.** If Claude Code or Qoder CLI can't find a chat, check [Verify copies → Wrong folder](folder-en.png) before copying again. Old files stay in place. A new copy gets a separate ID and won't merge later turns from the old copy. Copies from 0.59.0 lack the information needed to export later turns separately.
 - **Try [multi-agent chat](../README.en.md#multi-agent-chat).** Start with just the lead. Let it [invite subagents](solo-helpers-en.png) or [set the order](route-edit-en.png) yourself. In 0.124.0, you can [attach reports from this turn](team-reports-en.png) to a pending task. For example, pass a review to a new tester. Suggestions pause auto-approval and leave every report unchecked.

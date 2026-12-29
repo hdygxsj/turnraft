@@ -760,7 +760,7 @@ function teamOverview(team, actions, job) {
   return root;
 }
 
-function reviewDestination(review, action, {route, share_reports} = {}) {
+function reviewDestination(review, action, {route, share_reports, task_override} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -850,6 +850,10 @@ function reviewDestination(review, action, {route, share_reports} = {}) {
   x.body.append(routes);
   if (route?.length) x.body.append(TeamRoute.summary(route));
   if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
+  if (task_override) {
+    x.body.append(el("strong", "", txt("修改后的任务", "Edited task")),
+      el("p", "team-task-copy", task_override));
+  }
   if (profiles)
     x.body.append(
       el(
@@ -978,7 +982,9 @@ async function launchTeam(action, options, team) {
     )
       await selectTeam(team.id, job.id);
   } catch (err) {
-    if (String(err).includes("Invalid report sharing:")) {
+    if (String(err).includes("Invalid task edit:")) {
+      feedback(txt("无法应用改稿。请核对最新指派，任务正文须为 1 至 8192 字节且不能全为空白。", "Check the latest assignment and enter a nonblank task of up to 8192 UTF-8 bytes."));
+    } else if (String(err).includes("Invalid report sharing:")) {
       feedback(txt("无法附带这些报告，请刷新后重新选择。", "Refresh and select available reports again."));
     } else if (String(err).includes("Invalid route:")) {
       feedback(txt(
@@ -1284,9 +1290,10 @@ function teamAttachmentNotice(ids) {
 }
 
 function approveTeamCall(job, event, permission, selection, options = {}) {
+  const edit = event.task === job.chat.events.at(-1).task ? {} : {task_override: event.task};
   const reports = selection?.length ? {share_reports: [...selection]} : {};
   const approve = () => launchTeam("approve", {
-    id: job.id, version: job.version, ...options, ...reports,
+    id: job.id, version: job.version, ...options, ...reports, ...edit,
   }, job.team);
   if (!job.desktop?.recent_turns) return approve();
   const x = sheet(txt("核对指派", "Review delegation"));
@@ -1301,8 +1308,8 @@ function approveTeamCall(job, event, permission, selection, options = {}) {
     recentCodexActivity(job),
     assignment,
     el("p", "team-note", txt(
-      "成员将执行上方原任务。要修改任务，请取消并给主 Agent 发送新指令。",
-      "The member will run the original task above. To change it, cancel and message the lead.",
+      "确认后，成员将执行上面的任务。要修改内容，请取消并选择「编辑任务」。",
+      "The member will receive the task above. To change it, cancel and choose Edit task.",
     )),
   );
   x.actions(txt("确认指派", "Approve delegation"), async () => {
@@ -1538,6 +1545,7 @@ function renderConversation(job, team, clients) {
   main.dataset.version = job.version;
   TeamDrafts.conversations.set(main,job);
   const events = job.chat.events;
+  const preview = TeamTaskEdit.preview(job);
   const sameTeam = team && JSON.stringify(team) === JSON.stringify(job.team);
   const canContinue =
     team &&
@@ -1633,9 +1641,11 @@ function renderConversation(job, team, clients) {
       summary.append(
         el("small", "", txt("重新指派", "Reassigned") + " · #" + e.retry_of),
       );
-    detail.append(summary, el("p", "team-text", e.task));
+    const taskText = el("p", "team-text", e.task);
+    detail.append(summary, taskText);
     const canApprove = pending && sameTeam && !job.desktop?.busy && !job.desktop_error;
-    if (!pending || canApprove) TeamReports.render(detail, job.chat, i, canApprove ? selectedReports : null);
+    TeamTaskEdit.render(detail, job, e, taskText, canApprove);
+    if (!pending || canApprove) TeamReports.render(detail, preview.chat, i, canApprove ? selectedReports : null);
     if (report) {
       const preview = report.trim().replace(/\s+/g, " ");
       summary.append(el("span", "team-call-preview",
@@ -1690,7 +1700,7 @@ function renderConversation(job, team, clients) {
     }
     batch.append(detail);
   }
-  renderTeamHistory(host, main, job, previous, follow, renderEntry, controls, expanded);
+  renderTeamHistory(host, main, preview, previous, follow, renderEntry, controls, expanded);
   if (!live && job.desktop_error)
     main.append(el("p", "problem", job.desktop_error));
   if (!live && job.desktop?.busy)

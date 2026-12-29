@@ -2950,6 +2950,212 @@ fi
         ])
     }
 
+    fn member(f: &Fixture) -> Value {
+        let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+        serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
+    }
+
+    mod task_edits {
+        use super::*;
+        use std::io::Write;
+
+        // None means validation must fail before the run starts. An accepted
+        // edit can still result in a failed worker or lead turn.
+        fn edit(
+            f: &Fixture,
+            job: &Value,
+            flags: &[&str],
+            text: impl AsRef<[u8]>,
+            expected: Option<&str>,
+        ) -> Value {
+            let mut child = f
+                .cmd()
+                .args(approve(job, flags))
+                .arg("--task-stdin")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(text.as_ref())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(!error.contains("private draft"));
+            let Some(state) = expected else {
+                assert!(!out.status.success() && out.stdout.is_empty(), "{error}");
+                return Value::Null;
+            };
+            assert_eq!(out.status.success(), state != "failed", "{error}");
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["state"], state);
+            result
+        }
+
+        #[test]
+        fn invite_sends_only_the_reviewed_text_and_selected_report_in_the_same_order() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, DELEGATE).unwrap();
+            fs::write(f.home.join("report"), "approved facts").unwrap();
+            let first = f.call(&[
+                "chat",
+                &team,
+                "lead only",
+                "--route",
+                "codex:2,+codex,codex:3",
+            ]);
+            let mut invite: Value = serde_json::from_str(INVITE).unwrap();
+            invite["task"] = json!("superseded proposal");
+            invite["share_reports"] = json!([1]);
+            fs::write(&decision, invite.to_string()).unwrap();
+            let pending = f.call(&approve(&first, &[]));
+            let replacement = "  仅检查税额\r\n保持只读\t \n";
+            edit(
+                &f,
+                &pending,
+                &["--share-reports", "1"],
+                "private draft",
+                None,
+            );
+            edit(
+                &f,
+                &pending,
+                &["--invite", "--share-reports", "2"],
+                "private draft",
+                None,
+            );
+            fs::write(&decision, DELEGATE.replace("codex:2", "codex:3")).unwrap();
+            let next = edit(
+                &f,
+                &pending,
+                &["--invite", "--share-reports", "1"],
+                replacement,
+                Some("review"),
+            );
+            let actual = member(&f);
+            assert_eq!(actual["task"], replacement);
+            assert_eq!(actual["to"], "codex:sub1");
+            assert_eq!(
+                actual["reports"],
+                json!([{"call":1,"from":"codex:2","text":"approved facts"}])
+            );
+            assert_eq!(next["chat"]["guests"]["codex:sub1"]["write"], false);
+            let log = fs::read_to_string(f.home.join("log")).unwrap();
+            assert_eq!(log.lines().count(), 2);
+            assert!(log.lines().last().unwrap().contains("--sandbox read-only"));
+            assert!(!log.contains("税额"));
+            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+            assert!(!prompt.contains("lead only") && !prompt.contains("write artifact"));
+            let check_history = || {
+                let input = lead_input(&f);
+                assert_eq!(input["history"]["events"][3]["task"], replacement);
+                for field in [
+                    "superseded proposal",
+                    "private draft",
+                    "original_tasks",
+                    "shared_reports",
+                ] {
+                    assert!(!prompt.contains(field) && !input.to_string().contains(field));
+                }
+            };
+            check_history();
+            assert_eq!(lead_input(&f)["requested_route"], json!(["codex:3"]));
+            assert_eq!(last(&next["chat"])["to"], "codex:3");
+            let done = f.call(&approve(&next, &[]));
+            let again = f.call(&follow_up(&done));
+            check_history();
+            assert_eq!(
+                again["chat"]["original_tasks"],
+                json!({"2":"superseded proposal"})
+            );
+            assert_eq!(again["chat"]["events"][3]["task"], replacement);
+        }
+
+        #[test]
+        fn invalid_or_stale_edits_do_not_consume_review_or_run_clients() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            fs::write(&decision, DELEGATE).unwrap();
+            let stale = f.call(&["chat", &team, "old"]);
+            let exact = format!("{}ab", "改".repeat(2730));
+            assert_eq!(exact.len(), 8192);
+            fs::write(&decision, DELEGATE.replace("write artifact", &exact)).unwrap();
+            let pending = f.call(&follow_up(&stale)[..5]);
+            fs::remove_file(f.home.join("request")).unwrap();
+            edit(&f, &stale, &[], "private draft", None);
+            for bad in ["", "  \n\t", "private draft\0abc", &format!("{exact}x")] {
+                edit(&f, &pending, &[], bad, None);
+            }
+            edit(&f, &pending, &[], b"private draft\xff", None);
+            assert!(!f.home.join("request").exists());
+            assert!(!f.home.join("log").exists());
+            let done = edit(&f, &pending, &[], &exact, Some("done"));
+            assert_eq!(member(&f)["task"], exact);
+            assert!(done["chat"].get("original_tasks").is_none());
+
+            let f = Fixture::new();
+            let plan = f.call(&["plan", &f.team(), "work"]);
+            edit(&f, &plan, &[], "private draft", None);
+            assert_eq!(
+                f.call(&["show", plan["id"].as_str().unwrap()])["version"],
+                plan["version"]
+            );
+        }
+
+        #[test]
+        fn failed_edits_and_reassignments_use_actual_tasks_in_recovery() {
+            let f = Fixture::new();
+            let team = f.chat_team();
+            let first = f.call(&["chat", &team, "work"]);
+            let next = f.home.join("next");
+            fs::write(
+                &next,
+                DELEGATE
+                    .replace("codex:2", "codex:3")
+                    .replace("write artifact", "initial proposal"),
+            )
+            .unwrap();
+            let second = f.call(&approve(&first, &[]));
+            // This fixture rejects codex:3 but permits codex:2.
+            let failed = edit(&f, &second, &[], "first revision", Some("failed"));
+            assert_eq!(lead_input(&f)["task"], "first revision");
+            assert_eq!(failed["summary_missing_call"], 2);
+            let mut partial = summarize(&failed).to_vec();
+            partial.extend(["--skip-call", "2"]);
+            let refused = f.failed_job(&partial);
+            assert_eq!(lead_input(&f)["unreported"]["task"], "first revision");
+            let retry = f.call(&[
+                "reassign",
+                refused["id"].as_str().unwrap(),
+                "--to",
+                "codex:2",
+                "--version",
+                refused["version"].as_str().unwrap(),
+            ]);
+            assert_eq!(last(&retry["chat"])["task"], "first revision");
+            // Fail only the lead's answer, keeping both actual reports.
+            fs::write(&next, "malformed lead answer").unwrap();
+            let summary = edit(&f, &retry, &[], "final revision", Some("failed"));
+            assert_eq!(
+                summary["chat"]["original_tasks"],
+                json!({"2":"initial proposal","3":"first revision"})
+            );
+            assert_eq!(summary["summary_reports"], 2);
+            fs::write(&next, REPLY).unwrap();
+            let done = f.call(&summarize(&summary));
+            assert_eq!(done["state"], "done");
+            let material = lead_input(&f);
+            assert_eq!(material["reports"][1]["task"], "final revision");
+            assert!(!material.to_string().contains("initial proposal"));
+            assert!(!material.to_string().contains("first revision"));
+        }
+    }
+
     mod report_sharing {
         use super::*;
 
@@ -2963,11 +3169,6 @@ fi
                 proposal["share_reports"] = json!(requests);
             }
             proposal.to_string()
-        }
-
-        fn member(f: &Fixture) -> Value {
-            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
-            serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
         }
 
         // The first assignment runs automatically. The second proposal asks

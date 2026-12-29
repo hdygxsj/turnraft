@@ -164,6 +164,7 @@ enum Action {
         invite: bool,
         allow_write: bool,
         share_reports: Vec<usize>,
+        task_override: Option<String>,
     },
     Summarize,
     Reassign(String),
@@ -379,7 +380,7 @@ Assignments and results: {}"#,
     }
     fn execute(
         mut self,
-        action: Action,
+        mut action: Action,
         auto: bool,
         confirmation: Option<&str>,
         revision: Option<&str>,
@@ -431,9 +432,11 @@ Assignments and results: {}"#,
             invite,
             allow_write,
             share_reports,
-        } = &action
+            task_override,
+        } = &mut action
         {
             self.check_approval(*invite, *allow_write)?;
+            self.check_task_edit(task_override)?;
             self.approve_reports(share_reports)?
         } else {
             None
@@ -447,7 +450,7 @@ Assignments and results: {}"#,
         let stop = file(&self.id, "stop")?;
         // Claim the native writer before persisting the user input or running a
         // member. A busy desktop thread leaves the draft and approval intact.
-        let native = if self.use_native_codex() {
+        let mut native = if self.use_native_codex() {
             let library = crate::Library::local()?;
             let home = library.session_home("codex")?;
             let mut server = runner::CodexServer::launch(home, &self.team.workspace, Some(&stop))?;
@@ -483,13 +486,32 @@ Assignments and results: {}"#,
             ensure!(confirmation.is_none(), "Codex destination review expired");
             None
         };
+        // Recheck after thread/resume, while a changed destination can still
+        // leave the entire pending approval (including its proposal) intact.
+        let reviewed_default = if matches!(action, Action::Approve { .. }) {
+            native
+                .as_mut()
+                .map(|server| self.check_destination(server))
+                .transpose()?
+        } else {
+            None
+        };
         if self.chat.is_some() || summary_only {
             let now = chrono::Utc::now().timestamp_millis();
             self.updated = Some(now.max(self.updated.unwrap_or(self.created).saturating_add(1)));
             match action {
                 Action::Start(route) => self.send(self.task.clone(), auto, route)?,
                 Action::FollowUp { text, route, .. } => self.send(text, auto, route)?,
-                Action::Approve { allow_write, .. } => self.admit_guest(allow_write)?,
+                Action::Approve {
+                    allow_write,
+                    task_override,
+                    ..
+                } => {
+                    self.admit_guest(allow_write)?;
+                    if let Some(task) = task_override {
+                        self.apply_task_edit(task)?;
+                    }
+                }
                 Action::Summarize => {}
                 Action::Reassign(_) => unreachable!(),
             }
@@ -499,7 +521,7 @@ Assignments and results: {}"#,
                 return self.summarize_only(&stop, native);
             }
             if self.chat.is_some() {
-                return self.converse(&stop, native, delivery);
+                return self.converse(&stop, native, reviewed_default, delivery);
             }
             if starting {
                 self.plan(&stop)?;
@@ -580,6 +602,7 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    let task_override = bridge::read_task_edit(req)?;
     let share_reports: Vec<usize> = req
         .get("share_reports")
         .map(|value| serde_json::from_value(value.clone()))
@@ -828,6 +851,10 @@ pub fn run(req: &Value) -> Result<Value> {
             );
             if job.chat.is_none() {
                 ensure!(
+                    task_override.is_none(),
+                    "Invalid task edit: chat approval only"
+                );
+                ensure!(
                     share_reports.is_empty(),
                     "Invalid report sharing: chat approval only"
                 );
@@ -839,6 +866,7 @@ pub fn run(req: &Value) -> Result<Value> {
                     invite: req["invite"] == true,
                     allow_write: req["allow_write"] == true,
                     share_reports,
+                    task_override,
                 },
                 false,
                 req["confirm_destination"].as_str(),
