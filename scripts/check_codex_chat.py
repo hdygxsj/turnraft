@@ -417,29 +417,36 @@ def four_codex_threads():
         assert all(text not in assignment for _, _, text in calls)
         assert "turnraft_report" in returned and report in returned and agent in returned
 
+    check_native_threads(result, prompt, calls, lead_turns=4)
+    assert len(requests) == before + 7
+    print("Four Codex instances shared one workspace, routed three isolated reports and reopened four native threads")
+
+
+def check_native_threads(result, prompt, calls, lead_turns):
     lead = result["codex"]["id"]
     members = result["chat"]["codex_threads"]
-    assert set(members) == {"1", "2", "3"}
-    ids = [lead, *(members[str(n)] for n in range(1, 4))]
-    assert len(set(ids)) == 4
+    numbers = range(1, len(calls) + 1)
+    assert set(members) == {str(n) for n in numbers}
+    ids = [lead, *(members[str(n)] for n in numbers)]
+    assert len(set(ids)) == len(calls) + 1
     links = run("codex-check", result["id"])
     assert set(links) == {"codex:" + thread for thread in ids}
     # Reopen through a fresh app-server. Turnraft's saved links alone cannot
-    # establish that the native clients can find and read all four threads.
+    # establish that the native clients can find and read all the threads.
     launch()
     try:
         listing = rpc("thread/list", cwd=str(work), currentAccountOnly=True,
                       includedThreadIds=ids, useStateDbOnly=True)
         assert {row["id"] for row in listing["data"]} == set(ids)
         for n, thread_id in enumerate(ids):
-            agent, task, report = calls[n - 1] if n else ("codex", prompt, summary)
+            agent, task, report = calls[n - 1] if n else ("codex", prompt, result["summary"])
             link = links["codex:" + thread_id]
             assert link["status"] == "listed"
             assert link["agent"] == agent and link["call"] == (n or None)
             thread = rpc("thread/read", threadId=thread_id, includeTurns=True)["thread"]
             assert thread["id"] == thread_id and thread["cwd"] == str(work)
             turns = thread["turns"]
-            assert len(turns) == (1 if n else 4)
+            assert len(turns) == (1 if n else lead_turns)
             assert all(turn["status"] == "completed" for turn in turns)
             assert [item["content"][0]["text"] for item in turns[0]["items"]
                     if item["type"] == "userMessage"] == [task]
@@ -448,11 +455,91 @@ def four_codex_threads():
     finally:
         p.terminate()
         p.wait()
-    assert len(requests) == before + 7
-    print("Four Codex instances shared one workspace, routed three isolated reports and reopened four native threads")
 
 
 four_codex_threads()
+
+
+def invite(role, task):
+    return json.dumps(dict(protocol="turnraft/v1", type="invite", agent="codex", role=role, task=task))
+
+
+def lead_only_codex_team():
+    group = run("create", "dispatch", "--workspace", str(work), "--lead", "codex")
+    assert group["members"] == []
+    roster = home / ".turnraft/teams" / (group["id"] + ".team")
+    saved = roster.read_bytes()
+    before = len(requests)
+    prompt = "Start the dispatch log"
+    replies.append("Log opened")
+    current = run("chat", group["id"], prompt)
+    assert current["state"] == "done" and current["codex_origin"] == "native"
+    job_id, lead = current["id"], current["codex"]["id"]
+
+    def check_roster():
+        assert current["id"] == job_id and current["codex"]["id"] == lead
+        assert current["team"] == group and roster.read_bytes() == saved
+        assert current["chat"].get("guests", {}) == guests
+
+    guests = {}
+    calls = [
+        ("codex:sub1", "Inspect the pier", "Pier open"),
+        ("codex:sub2", "Inspect the vessel", "Vessel ready"),
+    ]
+    roles = ["Dockmaster", "Captain"]
+    check_roster()
+    # A single user turn can prompt more than one invitation. Approval must
+    # cover only the current request, including its specific write grant.
+    request = "Get two independent checks before departure"
+    replies.append(invite(roles[0], calls[0][1]))
+    current = run("say", job_id, request, "--version", current["version"], "--auto")
+    approval = None
+    for n, (guest, task, report) in enumerate(calls, 1):
+        check_roster()
+        assert current["state"] == "review"
+        chat = current["chat"]
+        assert chat["events"][-1] == dict(type="delegate", call=n, to=guest, task=task)
+        assert chat["invites"][str(n)] == dict(agent="codex", role=roles[n - 1])
+        assert len(chat.get("codex_threads", {})) == n - 1
+        if approval:
+            assert command(*approval).returncode  # stale approval for the first guest
+        assert len(requests) == before + 2 * n and not replies
+        approval = ["approve", job_id, "--version", current["version"], "--invite"]
+        if n == 1:
+            approval.append("--allow-write")
+        replies.extend([report, invite(roles[1], calls[1][1]) if n == 1 else "Ready to depart"])
+        current = run(*approval)
+        guests[guest] = dict(role=roles[n - 1], write=n == 1)
+        assignment, returned = (str(req["input"]) for req in requests[-2:])
+        assert all(text in assignment for text in (guest, task, roles[n - 1]))
+        assert prompt not in assignment and request not in assignment
+        for other, other_task, other_report in calls:
+            assert other_report not in assignment
+            if guest != other:
+                assert other not in assignment and other_task not in assignment
+        assert all(text in returned for text in ("turnraft_report", guest, report))
+        assert current["chat"]["codex_permissions"][str(n)] is (n == 1)
+    check_roster()
+    assert current["state"] == "done" and current["summary"] == "Ready to depart"
+    assert [e["type"] for e in current["chat"]["events"]] == [
+        "user", "reply", "user", "delegate", "report", "delegate", "report", "reply",
+    ]
+    for guest, _, _ in calls:
+        current = run("dismiss", job_id, "--member", guest, "--version", current["version"])
+        del guests[guest]
+        check_roster()
+    replies.append("Log closed")
+    current = run("say", job_id, "Close the log", "--version", current["version"])
+    check_roster()
+    assert current["state"] == "done" and current["summary"] == "Log closed"
+    assert all(text in str(requests[-1]["input"]) for text in ("Log opened", "Ready to depart"))
+    check_native_threads(current, prompt, calls, lead_turns=5)
+    assert not replies and ports[before:] == [srv.server_port] * 7
+    assert credentials[before:] == [None] * 7
+    print("Lead-only team approved two guests on one turn, dismissed both and resumed the original thread")
+
+
+lead_only_codex_team()
 
 
 def invited_codex_member(write):
@@ -471,8 +558,7 @@ def invited_codex_member(write):
         task = f"Inspect the {label} manifest"
         report = f"{label} manifest verified"
         if call == 1:
-            replies.append(json.dumps(dict(protocol="turnraft/v1", type="invite",
-                                           agent="codex", role="Audit", task=task)))
+            replies.append(invite("Audit", task))
             review = run("chat", team["id"], prompt, "--auto")
             job_id, lead = review["id"], review["codex"]["id"]
             assert review["codex_origin"] == "native"

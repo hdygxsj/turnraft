@@ -598,7 +598,7 @@ fn chat_team_rejects_a_fifth_participant_even_with_distinct_valid_ids() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("one to three members"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("up to three fixed members"));
     assert_eq!(f.call(&["list"])["teams"], serde_json::json!([]));
     assert!(!f.home.join("log").exists());
 }
@@ -2795,7 +2795,7 @@ mod guest_invites {
 
     const INVITE: &str = r#"{"protocol":"turnraft/v1","type":"invite","agent":"codex","role":"Audit","task":"Inspect"}"#;
 
-    fn setup() -> (Fixture, String) {
+    fn clients() -> Fixture {
         let f = Fixture::new();
         // Only the next lead turn consumes a decision. Member stdout deliberately
         // looks like another invitation and must reach the lead as data.
@@ -2832,6 +2832,11 @@ fi
         }
         fs::write(f.home.join("answer"), REPLY).unwrap();
         fs::write(f.home.join("report"), INVITE).unwrap();
+        f
+    }
+
+    fn setup() -> (Fixture, String) {
+        let f = clients();
         let team = f.call(&[
             "create",
             "Full",
@@ -2875,6 +2880,158 @@ fi
             !f.cmd().args(args).output().unwrap().status.success(),
             "{args:?}"
         );
+    }
+
+    fn solo(f: &Fixture) -> Value {
+        f.call(&[
+            "create",
+            "Solo",
+            "--workspace",
+            f.project.to_str().unwrap(),
+            "--lead",
+            "codex",
+        ])
+    }
+
+    #[test]
+    fn solo_lead_invites_redispatches_and_continues_after_dismissal() {
+        let f = clients();
+        let team = solo(&f);
+        assert_eq!(team["members"], json!([]));
+        assert_eq!(team["writers"], json!([]));
+        let first = f.call(&["chat", team["id"].as_str().unwrap(), "你好"]);
+        assert_eq!(first["summary"], "verified");
+        assert_eq!(lead_input(&f)["members"], json!([]));
+        let id = first["id"].as_str().unwrap();
+        let prompt = "请再邀请一位 Codex 检查实现";
+        fs::write(f.home.join("decision"), INVITE).unwrap();
+        let mut args = follow_up(&first);
+        args[2] = prompt;
+        let invite = f.call(&args);
+        let turn = lead_input(&f);
+        assert_eq!(last(&turn["history"])["text"], prompt);
+        assert_eq!(turn["guest_slots"], 4);
+        assert!(turn["invite_clients"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
+        assert_eq!(invite["state"], "review");
+        assert_eq!(last(&invite["chat"])["to"], "codex:sub1");
+        denied(&f, &approve(&invite, &[]));
+        assert!(!f.home.join("log").exists());
+        let done = f.call(&approve(&invite, &["--invite"]));
+        assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], false);
+        assert_eq!(lead_input(&f)["members"][0]["agent"], "codex:sub1");
+        fs::write(
+            f.home.join("decision"),
+            DELEGATE.replace("codex:2", "codex:sub1"),
+        )
+        .unwrap();
+        let pending = f.call(&follow_up(&done));
+        assert_eq!(pending["state"], "review");
+        denied(&f, &approve(&pending, &["--invite", "--allow-write"]));
+        let again = f.call(&approve(&pending, &["--invite"]));
+        let removed = f.call(&[
+            "dismiss",
+            id,
+            "--member",
+            "codex:sub1",
+            "--version",
+            again["version"].as_str().unwrap(),
+        ]);
+        let resumed = f.call(&follow_up(&removed));
+        assert_eq!(resumed["id"], id);
+        assert_eq!(resumed["summary"], "verified");
+        assert_eq!(resumed["chat"]["dismissed"], json!(["codex:sub1"]));
+        assert_eq!(lead_input(&f)["members"], json!([]));
+        assert_eq!(lead_input(&f)["guest_slots"], 4);
+        assert_eq!(f.call(&["list"])["teams"], json!([team]));
+        let log = fs::read_to_string(f.home.join("log")).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.lines().all(|s| s.contains("--sandbox read-only")));
+    }
+
+    #[test]
+    fn switching_between_solo_and_fixed_members_requires_fresh_instructions() {
+        let f = clients();
+        let team = solo(&f);
+        let team_id = team["id"].as_str().unwrap();
+        let path = f.home.join(format!(".turnraft/teams/{team_id}.team"));
+        let first = f.call(&["chat", team_id, "start"]);
+        let mut group = team.clone();
+        group["members"] = json!(["codex:2"]);
+        group["writers"] = json!(["codex:2"]);
+        fs::write(&path, group.to_string()).unwrap();
+        denied(&f, &follow_up(&first));
+        fs::write(f.home.join("decision"), DELEGATE).unwrap();
+        let adopt = |job: &Value| {
+            let mut args = follow_up(job);
+            args[5] = "--use-current-team";
+            f.call(&args)
+        };
+        let pending = adopt(&first);
+        assert_eq!(pending["team"], group);
+        assert_eq!(pending["state"], "review");
+        fs::write(path, team.to_string()).unwrap();
+        denied(&f, &approve(&pending, &[]));
+        denied(&f, &follow_up(&pending));
+        let resumed = adopt(&pending);
+        assert_eq!(resumed["team"], team);
+        assert_eq!(resumed["id"], first["id"]);
+        assert_eq!(resumed["chat"]["events"][4]["type"], "stopped");
+        assert_eq!(lead_input(&f)["members"], json!([]));
+        assert!(!f.home.join("log").exists());
+    }
+
+    #[test]
+    fn solo_requires_a_valid_lead_and_rejects_plans_before_launch() {
+        let f = Fixture::new();
+        let create = |lead, flag, value| {
+            denied(
+                &f,
+                &[
+                    "create",
+                    "Invalid",
+                    "--workspace",
+                    f.project.to_str().unwrap(),
+                    "--lead",
+                    lead,
+                    flag,
+                    value,
+                ],
+            );
+        };
+        create("unknown", "--write", "unknown");
+        create("codex:sub1", "--write", "codex:sub1");
+        create("codex", "--write", "codex:2");
+        create("codex", "--role", "claude=audit");
+        assert_eq!(f.call(&["list"])["teams"], json!([]));
+        let team = solo(&f);
+        let id = team["id"].as_str().unwrap();
+        let reject_plan = |args: &[&str]| {
+            let out = f.cmd().args(args).output().unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("at least one fixed member"));
+        };
+        reject_plan(&["plan", id, "empty"]);
+        reject_plan(&["plan", id, "empty", "--auto"]);
+        assert_eq!(f.call(&["list"])["jobs"], json!([]));
+
+        // A malformed saved plan with a current version must not run the final lead either.
+        let run = "56e8fbfb-0497-4197-bfeb-febb3b14a287";
+        let job = json!({
+            "id":run,"team":team,"state":"review","task":"empty","current":"codex",
+            "created":1,"assignments":[],"results":[],"summary":"","error":""
+        });
+        fs::write(
+            f.home.join(format!(".turnraft/teams/{run}.run")),
+            job.to_string(),
+        )
+        .unwrap();
+        let review = f.call(&["show", run]);
+        reject_plan(&approve(&review, &[]));
+        assert!(!f.home.join("log").exists());
+        assert!(!f.home.join("request").exists());
     }
 
     #[test]
@@ -2971,9 +3128,11 @@ fi
         set(INVITE);
         let initial = f.call(&["chat", &team, "first", "--auto"]);
         let run = initial["id"].as_str().unwrap();
+        assert_eq!(last(&initial["chat"])["to"], "codex:sub1");
         set(INVITE);
         let replacement = f.call(&follow_up(&initial));
         assert_eq!(replacement["chat"]["events"][2]["type"], "stopped");
+        assert_eq!(last(&replacement["chat"])["to"], "codex:sub2");
         denied(
             &f,
             &[
@@ -2987,26 +3146,87 @@ fi
         denied(&f, &approve(&replacement, &["--allow-write"]));
         assert!(!f.home.join("log").exists());
         let done = f.call(&approve(&replacement, &["--invite", "--allow-write"]));
-        assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], true);
+        assert_eq!(done["chat"]["guests"]["codex:sub2"]["write"], true);
+        assert_eq!(done["chat"]["assignment_scopes"]["1"]["write"], false);
+        assert_eq!(done["chat"]["assignment_scopes"]["2"]["write"], true);
+        denied(&f, &["member-history", run, "--call", "1"]);
         let version = done["version"].as_str().unwrap();
         let dismiss = |id| ["dismiss", run, "--member", id, "--version", version];
         denied(&f, &dismiss("codex:2"));
-        let removed = f.call(&dismiss("codex:sub1"));
-        assert_eq!(removed["chat"]["dismissed"], json!(["codex:sub1"]));
-        assert!(removed["chat"]["guests"]["codex:sub1"].is_null());
+        let removed = f.call(&dismiss("codex:sub2"));
+        assert_eq!(removed["chat"]["dismissed"], json!(["codex:sub2"]));
+        assert!(removed["chat"]["guests"]["codex:sub2"].is_null());
         assert_eq!(removed["chat"]["events"], done["chat"]["events"]);
-        set(&DELEGATE.replace("codex:2", "codex:sub1"));
+        set(&DELEGATE.replace("codex:2", "codex:sub2"));
         let blocked = f.failed_job(&follow_up(&removed));
         set(INVITE);
         let fresh = f.call(&follow_up(&blocked));
-        assert_eq!(last(&fresh["chat"])["to"], "codex:sub2");
+        assert_eq!(last(&fresh["chat"])["to"], "codex:sub3");
         f.call(&["cancel", run]);
         denied(&f, &approve(&fresh, &["--invite"]));
         let cancelled = f.call(&["show", run]);
         assert_eq!(cancelled["state"], "cancelled");
-        assert!(cancelled["chat"]["guests"]["codex:sub2"].is_null());
+        assert!(cancelled["chat"]["guests"]["codex:sub3"].is_null());
+        set(&INVITE.replace("codex", "claude"));
+        let next = f.call(&follow_up(&cancelled));
+        assert_eq!(last(&next["chat"])["to"], "claude:sub4");
+        assert_eq!(lead_input(&f)["guest_slots"], 4);
         let log = fs::read_to_string(f.home.join("log")).unwrap();
         assert_eq!(log.lines().count(), 1);
+    }
+
+    #[test]
+    fn legacy_pending_invites_keep_the_reviewed_id_but_cannot_reuse_member_access() {
+        let (f, team) = setup();
+        let invite = || fs::write(f.home.join("decision"), INVITE).unwrap();
+        invite();
+        let first = f.call(&["chat", &team, "first"]);
+        let run = first["id"].as_str().unwrap();
+        let path = f.home.join(format!(".turnraft/teams/{run}.run"));
+        let legacy_pending = || {
+            // Old releases counted admissions only, so a discarded proposal could
+            // have the same number as a pending invitation on a later call.
+            let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let events = saved["chat"]["events"].as_array_mut().unwrap();
+            events.last_mut().unwrap()["to"] = json!("codex:sub1");
+            fs::write(&path, saved.to_string()).unwrap();
+            f.call(&["show", run])
+        };
+        invite();
+        f.call(&follow_up(&first));
+        let pending = legacy_pending();
+        let done = f.call(&approve(&pending, &["--invite"]));
+        assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], false);
+        assert_eq!(done["chat"]["events"][2]["type"], "stopped");
+        denied(&f, &["member-history", run, "--call", "1"]);
+
+        invite();
+        let fresh = f.call(&follow_up(&done));
+        assert_eq!(last(&fresh["chat"])["to"], "codex:sub2");
+        denied(
+            &f,
+            &approve(&legacy_pending(), &["--invite", "--allow-write"]),
+        );
+        f.call(&["cancel", run]);
+        let stopped = f.call(&["show", run]);
+        let removed = f.call(&[
+            "dismiss",
+            run,
+            "--member",
+            "codex:sub1",
+            "--version",
+            stopped["version"].as_str().unwrap(),
+        ]);
+        invite();
+        f.call(&follow_up(&removed));
+        denied(&f, &approve(&legacy_pending(), &["--invite"]));
+        assert_eq!(
+            fs::read_to_string(f.home.join("log"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -139,7 +139,8 @@ python3 scripts/package_macos.py
 
 - `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、第五人被拒、改组前后的指派记录、私聊隔离与运行期间的改组保护。
 - `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft group_chat` 使用模拟 CLI，在中英文界面建组并逐次确认三份指派。检查工作区共享、成员报告、移除不可用的 CLI 以及最小窗口下的布局。满员后再检查邀请、拒绝、写权限、再次指派和移出子 Agent。截图写入 `target/group-*.png` 和 `target/guest-*.png`。
-- `cargo test --test teams guest_invites` 用隔离的主目录和模拟 CLI 检查四位固定成员加四位子 Agent、审批过期、移出、中断和拒绝邀请后的汇总。下方 Codex 回环脚本另测子 Agent 的两种权限、原生线程、私聊隔离与移出后旧授权失效。
+- `cargo test --test teams guest_invites` 在隔离主目录中用模拟 CLI 检查单主组、拒绝空计划、四位固定成员加四位子 Agent、审批过期、移出、中断和拒绝邀请后的汇总。下方 Codex 回环脚本另测单主组连续邀请两位成员、独立原生线程、私聊隔离与移出后旧授权失效。
+- `node scripts/run_ui.cjs --cli target/release/turnraft group_chat inbox` 检查只选主 Agent 建组、请求写入草稿、按职责查找、待审批提醒与过期处理。设置 `GROUP_SCREENSHOTS=1` 会额外导出 `target/solo-*.png`。消息中心测试用模拟桥，不发送系统通知。
 - `python3.14 scripts/check_codex_chat.py target/release/turnraft` 使用本机 Codex 和回环模型。四实例用例按 Codex 4、2、3 的顺序分派，确认每份报告回到主线程，重启服务后能按项目列出并读回四个不同的原生线程。
 
 要验证协作对话中成员耗时较长时的续聊，运行 `python3 scripts/check_codex_chat.py target/release/turnraft --slow-member`。本机模型将成员答复延迟 31 秒。脚本会检查主 Agent 能否在原线程总结一次、成员 ID 是否已进入项目列表、独立续聊是否隔离，以及中途取消后能否读到中断状态。

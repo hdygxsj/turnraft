@@ -39,7 +39,7 @@ async function check(browser, en) {
     task: text("核对退款重试时优惠券的返还次数，列出尚未覆盖的情况。", "Check how many times a coupon is restored on refund retries and identify missing cases."),
   };
   const result = text("重试只返还一次。建议补充并发退款测试。", "The coupon was restored once. Add a concurrent refund test.");
-  const summary = text("退款重试没有重复返券。需要我请 Codex 4 补上并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I ask Codex 4 to add a concurrency test?");
+  const summary = text("退款重试没有重复返券。需要我安排一次并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I arrange a concurrency test?");
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n");
   fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$1"\n', {mode: 0o700});
   fs.writeFileSync(join(home, "client.cjs"), `
@@ -102,6 +102,14 @@ async function check(browser, en) {
     if (cmd !== "desk_request" || args.req.op !== "teams") return {};
     const {action, team, id, task, version, auto} = args.req;
     if (action === "save") {
+      if (mode === "solo") {
+        assert.equal(team.lead, "codex");
+        assert.deepEqual(team.members, []);
+        assert.deepEqual(team.writers, []);
+        assert.deepEqual(team.roles, {});
+        saved = cli("create", team.name, "--workspace", project, "--lead", team.lead);
+        return saved;
+      }
       if (mode !== "create") {
         if (mode === "busy") throw Error("Team is busy. Wait for the current task or stop it before editing or deleting this team.");
         replacement = team;
@@ -121,7 +129,7 @@ async function check(browser, en) {
       const data = action === "list" ? cli("list") : cli("show", id);
       if (action === "list") {
         for (const c of data.clients) c.path =
-          c.agent === "codex" || (mode === "invite" && c.agent === "claude") ? "/bin/" + c.agent : null;
+          c.agent === "codex" || (["invite","solo"].includes(mode) && c.agent === "claude") ? "/bin/" + c.agent : null;
         if (mode === "missing") {
           data.teams[0].members[0] = "claude";
           data.teams[0].writers = ["claude"];
@@ -159,6 +167,9 @@ async function check(browser, en) {
   const add = editor.getByRole("button", {name: text("添加另一个 Codex", "Add another Codex")}).first();
   const duty = editor.locator(".team-options input[type=text]:enabled");
   const write = editor.locator(".team-options input[type=checkbox]:enabled");
+  assert.equal(await duty.count(), 1);
+  assert((await editor.locator(".team-capacity").innerText()).includes("1 / 4"));
+  await add.click();
   await duty.nth(1).fill("stale");
   await write.nth(1).check();
   await editor.getByRole("combobox", {name: /Codex 2/}).click();
@@ -200,6 +211,14 @@ async function check(browser, en) {
   assert.deepEqual(await page.locator(".team-call-preview").allInnerTexts(), reports);
   await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
   await shot("group-chat");
+  const auto = page.locator(".team-buttons input");
+  await auto.check();
+  await page.click(".team-request-draft");
+  await page.click('[data-member="codex:2"]');
+  assert.equal(await auto.isChecked(), false);
+  assert((await page.locator(".team-input").inputValue()).includes("codex:2"));
+  await page.fill(".team-input", "");
+  assert.equal(calls().length, 7);
   await page.setViewportSize({width: 820, height: 540});
   await page.emulateMedia({ colorScheme: "dark" });
   const first = page.locator(".team-call").first();
@@ -279,6 +298,7 @@ async function check(browser, en) {
   await shot("guest-compact");
   await pending.locator("button.secondary").click();
   await pending.waitFor({state: "hidden"});
+  assert.equal(await page.locator(".team-call-state").innerText(), text("未加入", "Not added"));
   assert.equal(calls().length, 8);
   assert.equal(await page.locator(".team-guests").count(), 0);
   await page.setViewportSize({ width: 1200, height: 838 });
@@ -326,6 +346,73 @@ async function check(browser, en) {
   });
   assert.deepEqual(recovery, ["", true, text("查看历史", "View history"), false]);
   console.log(lang, "subagent decline, invite, permission, reapproval and removal passed");
+  // A single lead, then an on-demand helper. Building the draft is local.
+  mode = "solo";
+  await page.click(".team-new");
+  await fields.first().fill(text("退款复核", "Refund review"));
+  await fields.nth(1).fill(display);
+  assert.equal(await duty.count(), 1);
+  await duty.first().fill("old");
+  await write.first().check();
+  for (const client of ["claude","codex"]) {
+    await page.click("#team-role-" + client);
+    await page.getByRole("option", {name:text("主 Agent","Lead")}).click();
+    assert.equal(await duty.count(), 1);
+    assert.equal(await write.first().isChecked(), false);
+    assert.equal(await duty.first().inputValue(), "");
+  }
+  await shot("solo-edit");
+  await save.click();
+  const box = page.locator(".team-compose .team-input");
+  const pick = page.locator(".team-request-draft");
+  const choose = page.locator(".team-recipients[open]");
+  await pick.waitFor();
+  assert.equal(await page.locator(".team-roster .badge").count(), 1);
+  assert.equal(await page.locator(".team-buttons input").count(), 0);
+  assert.equal(await page.getByRole("button", {name:text("生成分工","Plan task")}).count(), 0);
+  const draft = text("核对退款重试时优惠券会不会多次返还。","Check for duplicate coupon refunds on retry.");
+  await box.fill(draft);
+  await pick.click();
+  await choose.waitFor();
+  assert.equal(await choose.locator("[data-invite]").count(), 2);
+  await page.keyboard.press("Escape");
+  assert.equal(await box.inputValue(), draft);
+  await pick.click();
+  await choose.locator("[data-invite=claude]").click();
+  const requestDraft = await box.inputValue();
+  assert(requestDraft.includes("Claude Code") && requestDraft.startsWith(draft));
+  assert.equal(calls().length, 14);
+  await shot("solo-draft");
+  await page.click(".team-buttons .primary");
+  await pending.waitFor();
+  assert.equal(calls().length, 15);
+  await pending.locator(".primary").click();
+  await guests.waitFor();
+  assert.equal(calls().length, 17);
+  assert.deepEqual(cli("list").teams.find(team => team.id === saved.id), saved);
+  assert((await page.locator('.team-task[aria-pressed=true] span').innerText()).startsWith(draft));
+  await page.click(".team-find-toggle");
+  await page.fill(".team-find input", invite.role);
+  await page.locator(".team-find-row").filter({hasText:invite.role}).first().click();
+  await page.locator(".team-call-scope mark").waitFor();
+  assert((await page.locator(".team-call-scope").innerText()).includes(text("只读","Read only")));
+  await page.click(".member-quote");
+  assert((await box.inputValue()).includes(result));
+  await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
+  await pick.click();
+  const again = choose.locator('[data-member="claude:sub1"]');
+  assert((await again.innerText()).includes(invite.role));
+  await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
+  await shot("solo-helpers");
+  await page.setViewportSize({width:820, height:540});
+  await page.emulateMedia({colorScheme:"dark"});
+  await noOverflow(".team-recipients .desk-body");
+  await shot("solo-compact");
+  await again.click();
+  assert((await box.inputValue()).includes("claude:sub1"));
+  assert((await box.inputValue()).includes(result));
+  assert.equal(calls().length, 17);
+  console.log(lang, "lead-only creation, client switch, invite drafts, role search and re-use passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(lang, "four-instance roster, manual approvals, shared workspace, reports and missing CLI recovery passed");

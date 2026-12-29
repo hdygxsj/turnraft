@@ -40,7 +40,8 @@ pub enum TeamCommand {
         workspace: PathBuf,
         #[arg(long)]
         lead: String,
-        #[arg(long, required = true, value_delimiter = ',')]
+        /// Up to three fixed members. Omit to start with the lead and invite subagents in chat
+        #[arg(long, value_delimiter = ',')]
         members: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         write: Vec<String>,
@@ -71,7 +72,7 @@ pub enum TeamCommand {
         #[arg(long)]
         auto: bool,
     },
-    /// Ask the lead for a plan. --auto also approves it and starts members
+    /// Plan work for at least one fixed member. --auto also approves it and starts members
     Plan {
         team: String,
         task: String,

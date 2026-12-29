@@ -43,7 +43,7 @@ struct Team {
     roles: std::collections::BTreeMap<String, String>,
 }
 impl Team {
-    fn check(&self, lead_only: bool) -> Result<()> {
+    fn check(&self, summary_only: bool) -> Result<()> {
         ensure!(
             !self.name.trim().is_empty() && self.name.len() <= 200,
             "Name the team"
@@ -55,17 +55,14 @@ impl Team {
                 && self.workspace.canonicalize()? == self.workspace,
             "Workspace unavailable or changed"
         );
-        ensure!(
-            (1..=3).contains(&self.members.len()),
-            "Choose one to three members"
-        );
+        ensure!(self.members.len() <= 3, "Choose up to three fixed members");
         let mut seen = std::collections::HashSet::new();
         for agent in std::iter::once(&self.lead).chain(&self.members) {
             ensure!(
                 seen.insert(agent),
                 "Use distinct instance IDs, e.g. codex and codex:2"
             );
-            if !lead_only || agent == &self.lead {
+            if !summary_only || agent == &self.lead {
                 runner::check(agent)?;
             }
         }
@@ -78,6 +75,13 @@ impl Team {
                 .iter()
                 .all(|(a, text)| seen.contains(a) && text.len() <= 512),
             "Invalid role or responsibility"
+        );
+        Ok(())
+    }
+    fn require_plan_members(&self) -> Result<()> {
+        ensure!(
+            !self.members.is_empty(),
+            "Plans require at least one fixed member. Use chat to invite a subagent."
         );
         Ok(())
     }
@@ -114,6 +118,8 @@ fn unfence(raw: &str) -> &str {
 }
 impl Plan {
     fn parse(raw: &str, team: &Team) -> Result<Self> {
+        // Approval and recovery can also load a plan directly from disk.
+        team.require_plan_members()?;
         let s = unfence(raw);
         let plan: Self = serde_json::from_str(s)
             .context("Invalid lead response. Expected a JSON assignment list")?;
@@ -598,6 +604,9 @@ pub fn run(req: &Value) -> Result<Value> {
                     json!(team) == *expected,
                     "Team changed, review its permissions first"
                 );
+            }
+            if req["action"] == "plan" {
+                team.require_plan_members()?;
             }
             let task = message()?;
             let current = team.lead.clone();

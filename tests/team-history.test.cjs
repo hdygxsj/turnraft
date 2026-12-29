@@ -3,6 +3,22 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { teamHistoryEntries, teamHistoryHits, teamQuoteText } = require("../ui/team-history.js");
 
+test("search the role as recorded at assignment time without duplicating empty searches", () => {
+  const events = [
+    { type: "delegate", to: "claude:sub1", call: 1, task: "Check totals" },
+    { type: "stopped", reason: "cancelled" },
+    { type: "delegate", to: "claude:sub2", call: 2, task: "Check coupons" },
+    { type: "report", from: "claude:sub2", call: 2, text: "Looks good" },
+  ];
+  const chat = { events, invites: {1:{role:"Delivery"}}, assignment_scopes:{2:{role:"Refund audit"}} };
+  const entries = teamHistoryEntries({chat});
+  assert.equal(teamHistoryHits(entries, "", "all").length, 3);
+  assert.equal(teamHistoryHits(entries, "delivery", "member:claude:sub2").length, 0);
+  assert.equal(teamHistoryHits(entries, "delivery", "member:claude:sub1")[0].field, "role");
+  assert.equal(teamHistoryHits(entries, "audit", "assignments")[0].value, "Refund audit");
+  assert.equal(teamHistoryHits(entries, "audit", "external").length, 0);
+});
+
 test("index assignments with the correct reports, including native inserts and retries", () => {
   const events = [
     { type: "delegate", to: "codex:2", call: 1, task: "Test" },

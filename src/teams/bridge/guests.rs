@@ -12,23 +12,41 @@ pub(super) struct Invitation {
     pub role: String,
 }
 
+fn guest_id(id: &str) -> Option<(&str, usize)> {
+    let (agent, suffix) = id.split_once(":sub")?;
+    let n = suffix.parse::<usize>().ok()?;
+    (n > 0 && n.to_string() == suffix).then_some((agent, n))
+}
+
 impl Conversation {
     pub(in crate::teams) fn invitation_matches(&self, call: usize, to: &str) -> bool {
         self.invites.get(&call).is_some_and(|invitation| {
-            to.strip_prefix(&invitation.agent)
-                .and_then(|suffix| suffix.strip_prefix(":sub"))
-                .is_some_and(|n| {
-                    n.parse::<usize>()
-                        .is_ok_and(|v| v > 0 && v.to_string() == n)
-                })
+            guest_id(to).is_some_and(|(agent, _)| agent == invitation.agent)
         })
+    }
+
+    // Even declined or replaced proposals remain searchable in the transcript.
+    fn next_guest_number(&self) -> Result<usize> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Delegate { call, to, .. } if self.invites.contains_key(call) => Some(to),
+                _ => None,
+            })
+            .chain(self.guests.keys())
+            .chain(&self.dismissed)
+            .filter_map(|id| guest_id(id).map(|(_, n)| n))
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .context("No subagent IDs remaining")
     }
 
     fn slots(&self) -> usize {
         MAX_GUESTS.saturating_sub(self.guests.len())
     }
 
-    fn next_guest(&self, invitation: &Invitation) -> Result<String> {
+    fn validate_invitation(&self, invitation: &Invitation) -> Result<()> {
         ensure!(self.slots() > 0, "This chat already has four subagents");
         ensure!(
             !invitation.role.trim().is_empty()
@@ -40,9 +58,7 @@ impl Conversation {
             runner::invitation_clients().contains(&invitation.agent.as_str()),
             "Choose an available subagent client"
         );
-        // Dismissed IDs must never regain access to their original threads.
-        let n = self.guests.len() + self.dismissed.len() + 1;
-        Ok(format!("{}:sub{n}", invitation.agent))
+        Ok(())
     }
 
     pub(super) fn invite(
@@ -52,7 +68,8 @@ impl Conversation {
         task: String,
     ) -> Result<()> {
         invitation.role = invitation.role.trim().to_owned();
-        let id = self.next_guest(&invitation)?;
+        self.validate_invitation(&invitation)?;
+        let id = format!("{}:sub{}", invitation.agent, self.next_guest_number()?);
         let call = self.delegate(team, id, task, None)?;
         self.assignment_scopes.insert(
             call,
@@ -125,7 +142,13 @@ impl Job {
         let mut guest = false;
         let mut first = false;
         if let Some(chat) = &self.chat {
-            let Some(Event::Delegate { call, to, task, .. }) = chat.events.last() else {
+            let Some(Event::Delegate {
+                call,
+                to,
+                task,
+                retry_of,
+            }) = chat.events.last()
+            else {
                 bail!("No pending delegation");
             };
             ensure!(
@@ -133,8 +156,13 @@ impl Job {
                 "Invalid assignment length"
             );
             if let Some(request) = chat.invites.get(call) {
+                // Keep the reviewed ID, including legacy proposals numbered by admissions.
+                chat.validate_invitation(request)?;
                 ensure!(
-                    chat.next_guest(request)? == *to,
+                    retry_of.is_none()
+                        && chat.invitation_matches(*call, to)
+                        && !chat.guests.contains_key(to)
+                        && !chat.dismissed.contains(to),
                     "Subagent invitation changed"
                 );
                 first = true;

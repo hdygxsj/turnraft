@@ -283,6 +283,60 @@
   margin-top: 12px;
   font-size: 13px;
 }
+.team-compose .team-buttons > .desk-group { margin-left: auto; gap: 6px; }
+.team-buttons .team-request-draft {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--green);
+  background: transparent;
+}
+.team-request-draft svg, .team-recipient > svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.team-buttons .team-request-draft:hover:enabled,
+.team-recipient:is(:hover, :focus-visible) {
+  background: var(--wash);
+}
+.desk-sheet.team-recipients { width: min(460px, 92vw); }
+.team-recipients .desk-body { gap: 2px; padding: 4px; }
+.team-recipients h3 {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+  margin: 0 8px 4px;
+}
+.team-recipients button + h3 {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+.team-recipient {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+}
+.team-recipient small, .team-recipients > .desk-group small {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.team-recipient small { text-align: right; }
+.team-recipient > svg { color: var(--green); }
 .team-note {
   font-size: 13px;
   color: var(--muted);

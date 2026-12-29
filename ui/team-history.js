@@ -29,7 +29,9 @@ function teamHistoryEntries(job) {
       next.from === event.to
         ? next.text
         : null;
-    entries.push({ event, index: i, report });
+    const role = event.type === "delegate" &&
+      (job.chat.assignment_scopes?.[event.call]?.role || job.chat.invites?.[event.call]?.role);
+    entries.push({ event, index: i, report, role });
   }
   return entries;
 }
@@ -40,7 +42,7 @@ function teamHistoryHits(entries, term, scope) {
   const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
   const hits = [];
   for (let i = entries.length - 1; i >= 0; i--) {
-    const { event, external, report } = entries[i];
+    const { event, external, report, role } = entries[i];
     const assignment = event.type === "delegate";
     if (scope === "external" && !external) continue;
     if (scope === "assignments" && !assignment) continue;
@@ -49,6 +51,7 @@ function teamHistoryHits(entries, term, scope) {
       ? [
           ["report", report],
           ["task", event.task],
+          ["role", term && role],
         ]
       : [["text", event.text]];
     for (const [field, value] of fields) {
@@ -122,7 +125,8 @@ function teamQuoteButton(job, member, call, text, number, panel) {
         ),
       );
     box.value = next;
-    box.closest(".team-compose").querySelector("input[type=checkbox]").checked = false;
+    const auto = box.closest(".team-compose").querySelector("input[type=checkbox]");
+    if (auto) auto.checked = false;
     box.dispatchEvent(new Event("input", { bubbles: true }));
     panel?.close();
     box.focus();
@@ -140,7 +144,7 @@ function teamHistoryDialog(job, main, entries, navigate) {
   panel.d.classList.add("team-find");
   const initial = main.teamSearch || {};
   const query = input(
-    txt("搜索消息、指派和报告", "Search messages, tasks and reports"),
+    txt("搜索消息、职责、指派和报告", "Search messages, roles, tasks and reports"),
     initial.term,
   );
   query.maxLength = 512;
@@ -182,7 +186,8 @@ function teamHistoryDialog(job, main, entries, navigate) {
         meta.append(
           instanceBadge(event.to),
           txt("指派 #", "Assignment #") + event.call,
-          el("span", "", field === "task" ? txt("任务", "Task") : txt("报告", "Report")),
+          el("span", "", field === "role" ? txt("职责", "Role")
+            : field === "task" ? txt("任务", "Task") : txt("报告", "Report")),
         );
       } else {
         if (event.type === "user") meta.append(icon("user"), txt("你", "You"));
@@ -331,14 +336,14 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
         ? row.querySelector(".team-report")
         : hit.field === "task"
           ? row.querySelector(".team-text")
-          : row;
+          : hit.field === "role" ? row.querySelector(".team-call-scope") : row;
     if (row.matches("details")) row.open = true;
     const mark = el("mark", "reader-match", hit.match);
     if (hit.match)
       target.replaceChildren(
         hit.value.slice(0, hit.offset),
         mark,
-        hit.value.slice(hit.offset + hit.match.length),
+        (hit.field === "role" ? target.textContent : hit.value).slice(hit.offset + hit.match.length),
       );
     else target.classList.add("team-located");
     target.tabIndex = -1;

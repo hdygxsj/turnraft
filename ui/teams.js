@@ -74,16 +74,13 @@ function editTeam(clients, team = null, folder = "") {
   };
   const ready = clients.filter((c) => c.path);
   let lead = team?.lead || ready[0]?.agent;
-  const members = new Set(
-    team?.members || ready.slice(1, 2).map((c) => c.agent),
-  );
-  if (!team && ready.length === 1) members.add(lead + ":2");
+  const members = new Set(team?.members || []);
   const writers = new Set(team?.writers || []);
   const roles = { ...team?.roles };
   const count = el("span");
   count.setAttribute("role", "status");
   const roster = group(
-    el("strong", "", txt("1 位主 Agent 和 1–3 位固定成员", "1 lead and 1–3 permanent members")),
+    el("strong", "", txt("固定成员", "Permanent agents")),
     count,
   );
   roster.classList.add("team-capacity");
@@ -131,7 +128,9 @@ function editTeam(clients, team = null, folder = "") {
             }
             d.error.textContent = "";
             if (v === "lead") {
-              if (lead) members.add(lead);
+              // Switching a solo lead should not add an unrequested second client.
+              if (lead && !members.size) removeInstance(lead);
+              else if (lead) members.add(lead);
               lead = a;
               members.delete(a);
             } else {
@@ -167,7 +166,8 @@ function editTeam(clients, team = null, folder = "") {
         duty.oninput = () => {
           roles[a] = duty.value;
         };
-        const line = group(instanceBadge(a), role, duty, write);
+        const line = group(instanceBadge(a), role);
+        if (role.value !== "off") line.append(duty, write);
         if (!c.path) {
           role.disabled = true;
           const remove = button("", () => {
@@ -221,8 +221,8 @@ function editTeam(clients, team = null, folder = "") {
       "p",
       "team-note",
       txt(
-        "点 ＋ 添加同款 Agent。各实例在同一目录依次执行，可写实例能直接修改文件。请只选择信任的目录。",
-        "Use + for another instance. Agents run in order in the same directory. Writers can edit files. Use trusted workspaces only.",
+        "只选主 Agent 就能开始。点 ＋ 添加同款成员，也可以在对话中邀请子 Agent。可写成员能直接修改共享目录里的文件。",
+        "Start with just the lead. Use + for another instance or invite subagents in chat. Writers can edit files in the shared directory.",
       ),
     ),
   );
@@ -240,13 +240,7 @@ function editTeam(clients, team = null, folder = "") {
         "请先安装并登录一种支持的命令行工具，再重新打开协作组。",
         "Install and sign in to a supported CLI, then reopen the team editor.",
       );
-    if (!lead || !members.size)
-      throw Error(
-        txt(
-          "请选择一位主 Agent 和至少一位成员",
-          "Choose a lead and at least one member",
-        ),
-      );
+    if (!lead) throw Error(txt("请选择一位主 Agent", "Choose a lead"));
     const data = {
       name: name.value.trim(),
       workspace: path.value.trim(),
@@ -974,10 +968,7 @@ async function launchTeam(action, options, team) {
       const draft = TeamDrafts.target(team, action === "say" ? {id:options.id} : null);
       await TeamDrafts.sent(draft, options.task);
     }
-    logNotice(
-      team.name + " · " + teamStatus(job.state, job.chat),
-      job.state === "failed" ? "warn" : "ok",
-    );
+    logTeamNotice(job);
     if (
       toolPage === "teams" &&
       teamPage.id === team.id &&
@@ -1049,7 +1040,82 @@ async function launchTeam(action, options, team) {
   }
 }
 
-function composer(team, job = null) {
+// A shortcut edits the same draft as typing. Only the send action contacts
+// the lead, and an actual subagent proposal still needs a separate review.
+function teamRequestDraft(team, job, clients, box, auto) {
+  const guests = job?.chat?.guests || {};
+  const members = [...team.members, ...Object.keys(guests)];
+  const alone = !members.length;
+  const lead = instanceName(team.lead);
+  const label = alone ? txt("邀请子 Agent", "Invite subagent")
+    : txt("指派或邀请子 Agent", "Assign or invite a subagent");
+  const trigger = action("", "team-request-draft", () => {
+    if (box.readOnly) return;
+    const d = sheet(txt("请 " + lead + " 安排任务", "Ask " + lead + " to assign a task"));
+    d.d.classList.add("team-recipients");
+    d.d.setAttribute("aria-label", d.d.querySelector("h2").textContent);
+    const add = (id, description, instruction, invite) => {
+      const option = action("", "team-recipient", () => {
+        if (!box.isConnected || box.readOnly) {
+          d.error.textContent = txt("对话已更新，请重新选择。", "The chat changed. Reopen the chooser.");
+          return;
+        }
+        // Keep an existing task first so the history list still identifies it.
+        const filled = !!box.value.trim();
+        const insert = filled ? "\n\n" + instruction : instruction + "\n\n";
+        if (new TextEncoder().encode(box.value + insert).length > 32768) {
+          d.error.textContent = txt("请先把草稿缩短到 32 KiB 以内。", "Shorten the draft to fit within 32 KiB.");
+          return;
+        }
+        const at = filled ? box.value.length : 0;
+        box.setRangeText(insert, at, at, "end");
+        auto.checked = false;
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        d.close();
+        box.focus();
+        box.scrollTop = box.scrollHeight;
+      });
+      option.dataset[invite ? "invite" : "member"] = id;
+      option.append(instanceBadge(id), el("small", "", description), icon(invite ? "add" : "arrow"));
+      d.body.append(option);
+    };
+    if (members.length) {
+      d.body.append(el("h3", "", txt("指派给现有成员", "Assign to a member")));
+      for (const id of members) {
+        const guest = guests[id];
+        const write = guest?.write ?? team.writers.includes(id);
+        const role = guest?.role || team.roles?.[id];
+        add(id, [role, write ? txt("可写", "Write") : txt("只读", "Read only")].filter(Boolean).join(" · "),
+          txt("请把这项任务交给 " + instanceName(id) + "（" + id + "）。",
+            "Assign this task to " + instanceName(id) + " (" + id + ")."), false);
+      }
+    }
+    const available = clients.filter((c) => c.path);
+    if (!available.length && alone) {
+      d.body.append(el("p", "team-note", txt("未检测到可邀请的客户端。请先安装并登录，再刷新协作组。", "No client available. Install a supported CLI, sign in and refresh Teams.")));
+      return;
+    }
+    if (available.length) {
+      d.body.append(el("h3", "", txt("邀请子 Agent", "Invite a subagent")));
+      if (Object.keys(guests).length >= 4)
+        d.body.append(el("p", "team-note", txt("已加入四位子 Agent，移出一位后可再邀请。", "Remove one of the four subagents to invite another.")));
+      else for (const { agent } of available)
+        add(agent, txt("新实例", "New instance"),
+          txt("请邀请一个 " + instanceName(agent) + " 子 Agent 来处理这项任务。",
+            "Invite a new " + instanceName(agent) + " subagent for this task."), true);
+    }
+    d.bar.prepend(el("small", "", txt("选择后写入草稿，发送前可编辑。", "Adds a request to your draft. Review before sending.")));
+    d.body.querySelector("button")?.focus();
+  });
+  trigger.title = label;
+  trigger.setAttribute("aria-label", label);
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.append(icon("inviteAgent"));
+  if (!team.members.length) trigger.append(alone ? label : txt("安排任务", "Assign a task"));
+  return trigger;
+}
+
+function composer(team, job = null, clients = []) {
   const panel = el("div", "team-compose");
   const box = el("textarea", "desk-editor team-input");
   const draft = TeamDrafts.target(team, job);
@@ -1102,8 +1168,15 @@ function composer(team, job = null) {
     "所有成员依次执行，后续成员会收到原始需求和先前的报告",
     "All members run in order and receive the request and earlier reports",
   );
-  const actions = group(saveDraft, ...(job ? [] : [plan]), submit);
-  const bar = group(auto, actions);
+  const fixed = team.members.length > 0;
+  const actions = group(saveDraft, submit);
+  if (fixed && !job) submit.before(plan);
+  const bar = group(actions);
+  if (fixed) bar.prepend(auto);
+  if (!pending) {
+    const pick = teamRequestDraft(team, job, clients, box, auto.querySelector("input"));
+    (fixed ? actions : bar).prepend(pick);
+  }
   bar.classList.add("team-buttons");
   box.oninput = () => {
     submit.disabled = plan.disabled = !box.value.trim();
@@ -1125,11 +1198,14 @@ function composeTeam(team, clients) {
   );
   area().replaceChildren(
     teamOverview(team, edits),
-    composer(team),
+    composer(team, null, clients),
     el(
       "p",
       "team-note",
-      txt(
+      !team.members.length ? txt(
+        "主 Agent 可提议邀请子 Agent。每次指派都需要确认。任务和文件内容可能发给模型服务商并产生费用。",
+        "The lead can propose subagents. Each assignment needs approval. Tasks and files may be sent to providers and incur charges.",
+      ) : txt(
         "对话中，成员只收到各自的指派。「生成分工」会把原始需求和此前的报告发给后续成员。任务、共享文件内容和报告可能发给模型服务商并产生费用。",
         "Chat sends each member its own assignment. Plan task also shares your request and earlier reports with members. CLIs can send tasks, files and reports to providers and incur charges.",
       ),
@@ -1212,11 +1288,12 @@ function memberRecovery(job, team) {
   const prepare = button(txt("重新指派", "Reassign"), async () => {
     member.disabled = true;
     try {
-      await teamRequest("reassign", {
+      const next = await teamRequest("reassign", {
         id: job.id,
         version: job.version,
         to: member.value,
       });
+      logTeamNotice(next);
       if (toolPage === "teams" && teamPage.run === job.id) await refreshPage();
     } catch (err) {
       if (!String(err).includes("Codex conversation changed")) throw err;
@@ -1483,10 +1560,10 @@ function assignmentScope(chat, event) {
   const access = typeof write === "boolean"
     ? write ? txt("可写", "Write") : txt("只读", "Read only")
     : "";
-  return [scope?.role, access].filter(Boolean).join(" · ");
+  return [scope?.role || chat.invites?.[id]?.role, access].filter(Boolean).join(" · ");
 }
 
-function renderConversation(job, team) {
+function renderConversation(job, team, clients) {
   const live = teamBusy(job.state);
   const controls = group();
   if (live || job.state === "review")
@@ -1562,7 +1639,11 @@ function renderConversation(job, team) {
       : client === "opencode" ? job.chat.opencode_threads?.[e.call]?.id
       : client === "codex" ? job.chat.codex_threads?.[e.call] : null;
     const stoppedWithSession = client === "claude" && threadId && next?.type === "stopped";
-    const label = failed
+    const declined = invitation && next?.type === "stopped" &&
+      (next.reason === "user replaced pending instructions" ||
+       (next.reason === "cancelled" && !threadId &&
+        !job.chat.guests?.[e.to] && !job.chat.dismissed?.includes(e.to)));
+    const label = declined ? txt("未加入", "Not added") : failed
       ? teamStatus("failed")
       : report
         ? txt("已返回", "Reported")
@@ -1577,7 +1658,7 @@ function renderConversation(job, team) {
       el("span", "", invitation ? txt("邀请", "invites") : "→"),
       instanceBadge(e.to),
     );
-    const scope = pending && invitation ? invitation.role : assignmentScope(job.chat, e);
+    const scope = (pending || declined) && invitation ? invitation.role : assignmentScope(job.chat, e);
     if (scope) summary.append(el("small", "team-call-scope", scope));
     summary.append(el("small", "team-call-state", label));
     detail.dataset.call = e.call;
@@ -1665,6 +1746,7 @@ function renderConversation(job, team) {
   if (
     sameTeam &&
     job.reassignable_call &&
+    (team.members.length || Object.keys(job.chat.guests || {}).length) &&
     !job.desktop?.busy &&
     !job.desktop_error
   )
@@ -1693,10 +1775,12 @@ function renderConversation(job, team) {
           ),
         ),
       );
-    const input = composer(team, job);
+    const input = composer(team, job, clients);
     if (job.desktop?.busy || job.desktop_error) {
       input.querySelector(".team-input").readOnly = true;
       input.querySelector("button.primary").disabled = true;
+      const pick = input.querySelector(".team-request-draft");
+      if (pick) pick.disabled = true;
     }
     main.append(input);
   }
@@ -1716,12 +1800,13 @@ function renderConversation(job, team) {
     newBox.focus({ preventScroll: true });
     newBox.setSelectionRange(...selection);
   }
-  if (keepAuto && newBox && oldBox.value === newBox.value && newBox.value)
-    main.querySelector(".team-compose input[type=checkbox]").checked = true;
+  const currentAuto = main.querySelector(".team-compose input[type=checkbox]");
+  if (keepAuto && currentAuto && newBox && oldBox.value === newBox.value && newBox.value)
+    currentAuto.checked = true;
   host.scrollTop = follow && !main.dataset.end ? host.scrollHeight : top;
 }
-function renderTeamJob(job, team) {
-  if (job.chat) return renderConversation(job, team);
+function renderTeamJob(job, team, clients) {
+  if (job.chat) return renderConversation(job, team, clients);
   const sameTeam = team && JSON.stringify(team) === JSON.stringify(job.team);
   const controls = group(),
     live = teamBusy(job.state);
@@ -1882,7 +1967,7 @@ async function showTeams(token) {
       el(
         "h2",
         "",
-        txt("选择一位主 Agent 和 1–3 位固定成员", "Choose a lead and 1–3 permanent teammates"),
+        txt("选择主 Agent，随时邀请帮手", "Start with a lead and invite help as needed"),
       ),
       button(t("newTeam"), create, true),
     );
@@ -1904,7 +1989,8 @@ async function showTeams(token) {
       }
       if (token !== toolRequest) return;
       if (last !== job.version || !teamBusy(job.state)) {
-        renderTeamJob(job, team);
+        reconcileTeamNotices(job, team ?? null);
+        renderTeamJob(job, team, clients);
         const state = side().querySelector(
           ".team-task[aria-pressed=true] small",
         );

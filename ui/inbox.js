@@ -9,8 +9,11 @@ const watchingSince = new Map(watchedApps().map((app) => [app, Date.now()]));
 const replyCursor = new Map(watchingSince);
 const replyTimes = new Map();
 
-const alertGroup = (m) =>
-  m.localApp ? "local" : m.kind === "warn" ? "warn" : m.petId ? "pet" : m.key ? "reply" : "other";
+function alertGroup(m) {
+  if (m.localApp) return "local";
+  if (m.kind === "warn" || m.kind === "review") return "warn";
+  return m.petId ? "pet" : m.key ? "reply" : "other";
+}
 function quietNow(hour = new Date().getHours()) {
   if (!preferences.quiet) return false;
   const from = preferences.quietFrom ?? 22,
@@ -59,13 +62,81 @@ function publishNotices(items, fromReplyPoll = false) {
     audible.length === 1 && audible[0].petId === installedPet() ? "attributes" : "focus";
   petNotice(
     text,
-    kind === "warn" ? "error" : kind === "reply" ? "reply" : "success",
+    kind === "warn" ? "error" : kind === "reply" || kind === "review" ? "reply" : "success",
     route,
     fromReplyPoll && audible.length === 1 ? delivery : null,
   );
   if (preferences.notify === "all" || (preferences.notify === "errors" && kind === "warn"))
     native("notify", text).catch((e) => feedback(String(e)));
   return true;
+}
+
+// Only Turnraft's own team notices carry a route. Local app titles and
+// session keys are never interpreted as links, commands or approval tokens.
+const teamNoticeId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function teamNotice(m) {
+  return (
+    !m.localApp && !m.noticeId && !m.key && !m.petId &&
+    typeof m.teamId === "string" && teamNoticeId.test(m.teamId) &&
+    typeof m.runId === "string" && teamNoticeId.test(m.runId)
+  );
+}
+function reviewCall(job) {
+  if (job.state !== "review") return null;
+  // Plans have a single review. Chat calls are numbered across all turns.
+  return job.chat?.events?.at(-1)?.call ?? 0;
+}
+function reconcileTeamNotices(job, current = job.team) {
+  // A changed or removed roster disables approval in the conversation too.
+  const changed = current !== job.team && JSON.stringify(current) !== JSON.stringify(job.team);
+  const call = changed ? null : reviewCall(job);
+  const stale = (m) => m.kind === "review" && m.runId === job.id &&
+    m.teamId === job.team.id && m.reviewCall !== call && teamNotice(m);
+  if (!alerts.some(stale)) return;
+  const text = changed
+    ? txt("协作 · 原提醒已失效", "Teams · Review unavailable")
+    : txt("协作 · 无需再确认", "Teams · Review closed");
+  if (persistAlerts(alerts.map((m) => stale(m) ? { ...m, text, kind: "ok", unread: false } : m))) {
+    if (toolPage === "inbox") drawInbox();
+    updateAvatar().catch(() => {});
+  }
+}
+function logTeamNotice(job) {
+  reconcileTeamNotices(job);
+  const call = reviewCall(job);
+  const label = call && job.chat.invites?.[call]
+    ? txt("待确认邀请", "Review invitation") : teamStatus(job.state, job.chat);
+  // Only text goes to the desktop pet and system notifications. Keep names
+  // in the inbox and never persist the task, model reply or run version here.
+  publishNotices([
+    {
+      text: t("teams") + " · " + label,
+      kind: call !== null ? "review" : job.state === "failed" ? "warn" : "ok",
+      teamName: job.team.name,
+      teamId: job.team.id,
+      runId: job.id,
+      reviewCall: call,
+    },
+  ]);
+}
+async function openTeamNotice(m, button) {
+  if (!teamNotice(m) || state.busy || document.querySelector("dialog[open]")) return;
+  const serial = ++noticeRequest, request = toolRequest;
+  const { jobs } = await teamRequest("list");
+  if (serial !== noticeRequest || request !== toolRequest || !button.isConnected ||
+      state.busy || document.querySelector("dialog[open]")) return;
+  const matches = jobs.filter((j) => j.id === m.runId);
+  if (matches.length !== 1 || matches[0].team !== m.teamId) {
+    const text = txt("协作记录已移除或无法读取", "Team history is missing or unreadable");
+    const expired = { text, kind: "ok", time: m.time, unread: false };
+    const same = (a) => a.runId === m.runId && a.teamId === m.teamId && a.time === m.time && teamNotice(a);
+    if (persistAlerts(alerts.map((a) => same(a) ? expired : a))) drawInbox();
+    feedback(text);
+    return;
+  }
+  // selectTeam always reads the latest run. A notification cannot authorize
+  // a newer assignment even if the original invitation has already closed.
+  await selectTeam(m.teamId, m.runId);
 }
 async function poll() {
   if (watching) return;
@@ -289,7 +360,12 @@ function drawInbox() {
   for (const m of [...alerts].sort((a, b) => b.time - a.time)) {
     if (!inSection(m)) continue;
     const app = m.key?.split(":")[0];
+    const team = teamNotice(m);
     const tools = [];
+    if (team)
+      tools.push(
+        button(txt("查看协作", "Open in Teams"), (e) => openTeamNotice(m, e.currentTarget)),
+      );
     if (m.key)
       tools.push(
         button(txt("查看会话", "Open chat"), (e) => openNoticeSession(m.key, e.currentTarget)),
@@ -307,14 +383,16 @@ function drawInbox() {
       m.text,
       m.localApp
         ? txt("本机应用 · ", "Local app · ") + m.localApp + " · " + date
-        : session?.title
-          ? date + " · " + session.title.slice(0, 64)
-          : date,
+        : team
+          ? m.teamName + " · " + date
+          : session?.title
+            ? date + " · " + session.title.slice(0, 64)
+            : date,
       ...tools,
     );
     line.prepend(
       icon(
-        app ||
+        (team && "teams") || app ||
           (m.petId ? "pets" : m.kind === "warn" ? "warning" : m.localApp ? "desktop" : "check"),
       ),
     );
