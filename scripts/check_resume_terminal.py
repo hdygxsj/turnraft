@@ -123,10 +123,18 @@ def check(cli, root, agent):
             )
         )
 
+    def copy_reviewed(key, target, *flags):
+        args = ["copy", key, "--to", target, "--skip-sensitive", *flags]
+        preview = run(*args, "--dry-run")
+        assert preview["would_create"] and preview["review"]["options"]["skip_sensitive"]
+        receipt = run(*args, "--review", preview["review"]["token"])
+        assert receipt["created"] and receipt["app"] == target
+        return receipt
+
     storage = profile
     source_key = "codex:" + session
     if agent == "codex":
-        interim = run("copy", source_key, "--to", "claude")
+        interim = copy_reviewed(source_key, "claude", "--if-new")
         source_key = "claude:" + interim["id"]
     elif agent == "claude":
         storage = claude
@@ -158,7 +166,7 @@ def check(cli, root, agent):
         )
         if listing.strip() and json.loads(listing) != []:
             raise RuntimeError("Expected an empty OpenCode profile")
-    copied = run("copy", source_key, "--to", agent)
+    copied = copy_reviewed(source_key, agent)
     key = agent + ":" + copied["id"]
     review = run("resume", key)
     if (
@@ -180,7 +188,7 @@ def check(cli, root, agent):
         config.write_text(other, encoding="utf8")
         named = profile / "office.config.toml"
         named.write_text(original_config, encoding="utf8")
-        copied = run("copy", source_key, "--to", "codex", "--profile", "office")
+        copied = copy_reviewed(source_key, "codex", "--profile", "office")
         key = "codex:" + copied["id"]
         missing = run("resume", key)["codex"]
         assert missing["provider_missing"] and missing["recorded_provider"] == "loopback"

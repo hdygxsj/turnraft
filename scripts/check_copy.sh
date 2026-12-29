@@ -54,7 +54,20 @@ if grep -Eq 'sample question|sample answer|"chat":' "$work/safe-plan"; then
   exit 1
 fi
 [[ ! -e "$work/.claude/projects" ]]
-run_cli copy "codex:$id" --to claude --json > "$work/receipt"
+run_cli copy "codex:$id" --to claude --if-new --skip-sensitive --dry-run > "$work/review"
+token=$(sed -n 's/^.*--review \([0-9a-f]*\)$/\1/p' "$work/review")
+[[ ${#token} == 64 ]]
+if run_cli copy "codex:$id" --to claude --if-new --review "$token" 2>"$work/denied"; then
+  echo "Approval accepted without the reviewed privacy policy" >&2
+  exit 1
+fi
+grep -Fq "Copy preview expired" "$work/denied"
+[[ ! -e "$work/.claude/projects" && ! -e "$work/.turnraft" ]]
+run_cli copy "codex:$id" --to claude --if-new --skip-sensitive --review "$token" --json > "$work/receipt"
+grep -Fq '"created":true' "$work/receipt"
+run_cli copy "codex:$id" --to claude --if-new --dry-run --json > "$work/retry"
+grep -Fq '"would_create":false' "$work/retry"
+grep -Fq '"reason":"existing"' "$work/retry"
 run_cli copy "codex:$id" --to claude --if-new --json > "$work/skip"
 grep -Fq '"created":false' "$work/skip"
 grep -Fq '"status":"unchanged"' "$work/skip"

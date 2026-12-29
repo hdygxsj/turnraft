@@ -128,11 +128,16 @@ async function check(browser, en) {
       assert.equal(args.to, "claude");
       assert.equal(args.project, project);
       if (writes === 3) {
-        const check = cli("copy", visual, "--to", "claude", "--dry-run").review;
+        // The desktop selected a reviewed project row. A standalone copy
+        // approval also binds CLI policy and cannot replace its row token.
+        const selection = [...batch, "--only", visual, "--improved-only"];
+        const plan = cli(...selection, "--dry-run");
+        assert.deepEqual(plan.selected, [visual]);
+        const check = plan.items[0].improvements.claude;
         assert.deepEqual(args.items, [{ key: visual, version: "review:" + check.token }]);
         assert.deepEqual(args.repeats, { [visual]: check.previous.id });
         writes++;
-        return cli(...batch, "--only", visual, "--copy-again").results;
+        return cli(...selection, "--review", plan.review.token).results;
       }
       const keys = args.items.map((x) => x.key);
       const expected = writes ? [second, third] : [second];

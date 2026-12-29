@@ -1062,7 +1062,11 @@ turnraft copy codex:UUID --to claude --if-new --dry-run --json
 turnraft copy codex:UUID --to claude --if-new --review TOKEN --json
 ```
 
-第一步的 `would_create` 表示按当前选项是否会新建会话。`review.previous` 和 `review.original` 分别对应上次副本和原会话。预演 JSON 默认省略正文，仍可能包含会话标识，请谨慎分享。第二步请将 `TOKEN` 替换为 `review.token` 并保留相同选项。确认后 `created` 为 `true` 时结果包含新会话 ID，为 `false` 时可查看跳过的记录。只需要按当前状态尝试一次时，可以省略 `--review TOKEN`。
+第一步看 `would_create`。为 `false` 时无需执行第二步，`reason` 为 `existing` 表示已有复制记录或原会话，`sensitive` 表示命中了 `--skip-sensitive`。`review.previous` 和 `review.original` 分别对应上次副本和原会话。普通文本预演也会明确显示跳过原因。预演 JSON 默认省略正文，仍可能包含会话标识，请谨慎分享。
+
+需要写入时，核对 `review.to` 和 `review.options`，再把 `--dry-run` 换成 `--review TOKEN`。普通文本预演会在末行打印确认参数，JSON 用这次单条预演的 `review.token`。确认成功后，上例的 `created` 为 `true` 时可查看新会话 ID，为 `false` 时可查看跳过的记录。只需要按当前状态尝试一次时，可以省略 `--review TOKEN`。
+
+从 0.108 开始，单条确认会同时核对原会话、目标、复制选项和是否跳过。即使没有图片或未命中凭据，也请保留原来的筛选选项。`--exclude-image 1,3` 与 `--exclude-image 3,1` 等效，和 `--exclude-all-images` 分开核对。更改选项、升级版本或出现 `Copy preview expired` 时，重新预演。旧令牌和项目预演中的单行记录不能直接确认单条复制。
 
 每次确认新建都使用新 ID，源会话不变。重复复制会生成独立副本，不持续同步。**向 New Qoder 或 OpenCode 写入前，请先退出目标应用并备份它的本地数据库。** 两者都使用本地内部格式，客户端升级可能改变兼容性。
 

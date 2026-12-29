@@ -66,11 +66,13 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 右键项目打开「批量复制」，可以[按关键词和来源 Agent 分批勾选](docs/guide.md#在项目内分批勾选)。点击「已选」可核对筛选外的会话。检查时可[取消预览](docs/batch-preview-zh.png)，保留当前勾选。默认[跳过已有副本的版本](docs/guide.md#重复复制与重试)，未修改的副本也不会自动写回原 Agent。能多保留工具对或图片时，确认框会显示具体数量。[停止复制](docs/guide.md#停止批量复制)会等当前会话写完，失败和未开始的会话会列在[待处理](docs/pending-list-zh.png)中。重启后可按项目和目标重新核对，也能[单独重试一条会话](docs/guide.md#单独重试一条会话)，沿用同一版本的图片排除选择。
 
-也可以在终端先预演。用列表第一列的完整标识替换 `codex:UUID`，确认后再去掉 `--dry-run`。
+也可以在终端先预演。用列表第一列的完整标识替换 `codex:UUID`。下面的命令会跳过疑似含凭据的会话和已有副本的版本。
 
 ```sh
-./target/release/turnraft copy codex:UUID --to claude --dry-run
+./target/release/turnraft copy codex:UUID --to claude --if-new --skip-sensitive --dry-run
 ```
+
+看到 `would skip` 表示会跳过，终端会给出原因。需要创建副本时，核对预演结果，把 `--dry-run` 换成末行的 `--review TOKEN`。保留相同的复制选项。升级到 0.108 后请重新预演。直接运行 `copy` 仍可立即写入。
 
 重试时加上 `--if-new`，可以跳过已有复制记录的版本和未修改的回传副本。加上 `--hide-sensitive` 可将疑似含凭据的记录和关联工具调用、结果替换为占位符，同时排除命中会话的全部内嵌图片。规则可能漏报。需要跳过整条会话时用 `--skip-sensitive`。桌面端能[定位到命中记录](docs/guide.md#复制前检查疑似凭据)，批量复制时默认不勾选这些会话。
 

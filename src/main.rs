@@ -2,6 +2,8 @@
 mod api_cli;
 #[path = "cli/backups.rs"]
 mod backups_cli;
+#[path = "cli/copy.rs"]
+mod copy_cli;
 #[path = "cli/demo.rs"]
 mod demo_cli;
 #[path = "cli/plugins.rs"]
@@ -417,43 +419,15 @@ enum Command {
     MigrateProject(project_cli::ProjectArgs),
     /// Create a new session without changing the source
     #[command(name = "copy", alias = "migrate")]
-    Migrate {
-        session: String,
-        #[arg(long)]
-        to: String,
-        /// Use NAME.config.toml for this Codex copy without changing config.toml
-        #[arg(long)]
-        profile: Option<String>,
-        #[arg(long)]
-        dry_run: bool,
-        /// Skip a previously copied version or an unchanged return to its origin
-        #[arg(long)]
-        if_new: bool,
-        /// Skip the entire session if local checks find possible credentials
-        #[arg(long)]
-        skip_sensitive: bool,
-        /// Withhold matching records, linked tools and all images in a flagged chat
-        #[arg(long, conflicts_with_all=["skip_sensitive","exclude_all_images","exclude_image","include_messages"])]
-        hide_sensitive: bool,
-        /// Leave every embedded user and tool image out of this copy
-        #[arg(long, conflicts_with = "exclude_image")]
-        exclude_all_images: bool,
-        /// Omit specific embedded images (1-based, comma-separated). Write with --review.
-        #[arg(long, value_delimiter = ',')]
-        exclude_image: Vec<usize>,
-        /// Include the original transcript in JSON dry runs. May expose secrets.
-        #[arg(long,requires_all=["dry_run","json"])]
-        include_messages: bool,
-        /// Confirm the specific source and destination reviewed with --dry-run --json
-        #[arg(long, conflicts_with = "dry_run")]
-        review: Option<String>,
-    },
+    Migrate(copy_cli::CopyArgs),
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let mut lib = Library::local()?;
-    if let Command::Preview { session, .. } | Command::Migrate { session, .. } = &args.command {
+    if let Command::Preview { session, .. } | Command::Migrate(copy_cli::CopyArgs { session, .. }) =
+        &args.command
+    {
         if session.starts_with("trae:") || session.starts_with("cursor:") {
             eprintln!("Local snapshot only. Some messages may be missing.");
         }
@@ -928,165 +902,7 @@ fn main() -> Result<()> {
             }
         }
         Command::MigrateProject(options) => options.run(&mut lib, args.json)?,
-        Command::Migrate {
-            session,
-            profile,
-            to,
-            dry_run,
-            if_new,
-            skip_sensitive,
-            hide_sensitive,
-            include_messages,
-            review,
-            exclude_image,
-            exclude_all_images,
-        } => {
-            ensure!(
-                exclude_image.is_empty() || dry_run || review.is_some(),
-                "Use --dry-run --json first, then repeat --exclude-image with --review TOKEN."
-            );
-            let plan = if exclude_all_images {
-                lib.preview(&session)?.excluding_all()?
-            } else {
-                lib.preview_filtered(&session, &exclude_image, hide_sensitive)?
-            };
-            ensure!(
-                to!="opencode" || plan.opencode_project_required.is_none(),
-                "No unique OpenCode project. Open this directory in OpenCode and verify its project mapping first."
-            );
-            ensure!(
-                plan.targets.contains(&to.as_str()),
-                "Destination unavailable ({})",
-                plan.blocked.unwrap_or("unsupported destination")
-            );
-            let codex = copy_destination(&mut lib, &to, profile.as_deref(), args.json)?;
-            let mut checked =
-                if dry_run || if_new || hide_sensitive || exclude_all_images || review.is_some() {
-                    Some(lib.review_copy(&plan, &to)?)
-                } else {
-                    None
-                };
-            // Keep the source review (also used by project rows) separate
-            // from the CLI approval of this particular provider configuration.
-            let source_token = checked.as_ref().map(|check| check.token.clone());
-            if let (Some(target), Some(check)) = (&codex, &mut checked) {
-                use sha2::{Digest, Sha256};
-                check.token = format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&(&check.token, &target.token))?)
-                );
-            }
-            if let (Some(token), Some(check)) = (&review, &checked) {
-                ensure!(
-                    &check.token == token,
-                    "Copy preview expired. Review the source and destination again."
-                );
-            }
-            let flagged = skip_sensitive && plan.privacy.records > 0;
-            let skip = flagged || (if_new && checked.as_ref().is_some_and(|c| c.has_record()));
-            if !args.json {
-                if plan.privacy.records > 0 {
-                    eprintln!(
-                        "Possible credentials in {} records. {}",
-                        plan.privacy.records,
-                        if hide_sensitive {
-                            "Only detected records and linked tools are withheld. Review remaining text."
-                        } else {
-                            "Copies preserve the original text."
-                        }
-                    );
-                }
-                if let Some(check) = &checked {
-                    for (label, item) in [
-                        ("Previous copy", &check.previous),
-                        ("Original", &check.original),
-                    ] {
-                        if let Some(r) = item {
-                            println!(
-                                "{label}: {to}:{} ({})",
-                                r.id.as_deref().unwrap_or("unknown").escape_debug(),
-                                r.status
-                            );
-                        }
-                    }
-                    describe_gain(check);
-                }
-                if dry_run {
-                    println!(
-                        "Dry run: {} to {to}. No copy created.",
-                        messages(plan.chat.text_count())
-                    );
-                }
-                let details = describe(&plan.preservation[to.as_str()]);
-                for note in [
-                    (!details.is_empty()).then_some(details),
-                    skipped_records(&plan.chat.skipped),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if dry_run {
-                        println!("{note}");
-                    } else {
-                        eprintln!("{note}");
-                    }
-                }
-            }
-            if dry_run {
-                if args.json {
-                    let mut result = serde_json::json!({
-                        "key":plan.key,"version":plan.version,"count":plan.chat.text_count(),
-                        "skipped":plan.chat.skipped,"targets":plan.targets,"blocked":plan.blocked,
-                        "privacy":plan.privacy,"preservation":plan.preservation,"review":checked,
-                        "would_create":!skip
-                    });
-                    if let Some(target) = codex {
-                        result["review"]["codex"] = serde_json::to_value(target)?;
-                    }
-                    if include_messages {
-                        result["chat"] = serde_json::to_value(&plan.chat)?;
-                    }
-                    println!("{}", serde_json::to_string(&result)?);
-                }
-            } else if skip {
-                if args.json {
-                    println!(
-                        "{}",
-                        serde_json::json!({"created":false,"review":checked,"reason":if flagged {"sensitive"} else {"existing"},"privacy":plan.privacy})
-                    );
-                } else {
-                    println!("Skipped. No new session created.");
-                }
-            } else {
-                let exclude_image = if hide_sensitive {
-                    vec![]
-                } else {
-                    plan.excluded_images().to_vec()
-                };
-                let version = plan.version;
-                drop(plan.chat);
-                let r = if let Some(token) = source_token {
-                    lib.copy_filtered(&session, &to, &token, &exclude_image, hide_sensitive)?
-                } else {
-                    lib.migrate(&session, &to, &version)?
-                };
-                if args.json {
-                    let mut response = serde_json::to_value(&r)?;
-                    if if_new || skip_sensitive {
-                        response["created"] = true.into();
-                    }
-                    println!("{}", serde_json::to_string(&response)?);
-                } else {
-                    println!(
-                        "Copied {} to {}:{}\nProject: {}",
-                        messages(r.count),
-                        r.app,
-                        r.id,
-                        r.project.to_string_lossy().escape_debug()
-                    );
-                }
-            }
-        }
+        Command::Migrate(options) => options.run(&mut lib, args.json)?,
     }
     Ok(())
 }

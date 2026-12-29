@@ -49,14 +49,16 @@ If the [first launch](docs/first-launch-en.png) shows no sessions, choose [Diagn
 Initialize the destination client first. Replace `codex:UUID` with a full session ID from the first column of the list.
 
 ```sh
-./target/release/turnraft copy codex:UUID --to claude --dry-run
+./target/release/turnraft copy codex:UUID --to claude --if-new --skip-sensitive --dry-run
 ```
+
+This skips versions with a previous copy and chats with detected credentials. Check the reason if you see `would skip`. To create a reviewed copy, replace `--dry-run` with the displayed `--review TOKEN` and keep the other options. For JSON, check `would_create`, `reason` when skipped, and `review.options`. Use `review.token` from that single-session preview. Run a fresh preview after upgrading to 0.108.
 
 Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
 
 When copying from Claude Code, [review the fields kept from structured results](docs/structured-fields-en.png). Search titles, links, tool names, plain text from web fetches, and execution output can travel as readable tool history. MCP calls keep the service and tool names, text and supported images. Turnraft skips encrypted payloads and external files. A type mismatch keeps the recognized records as historical text even if their IDs match.
 
-Remove `--dry-run` to create a separate session. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
+Running `copy` directly can still write immediately. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
 
 Right-click a session and choose [Resume in Terminal](docs/resume-en.png) to check the project, session storage and executable before opening Codex, Claude Code, Qoder CLI or OpenCode. In a shell, `turnraft resume codex:UUID` previews the same paths. Replace the key with one from `turnraft list`. Run the displayed command with `--review TOKEN` to launch the client. If the source, storage, project or executable changes, review it again. OpenCode requires the local CLI database. Check the provider in the native client before sending your next message.
 

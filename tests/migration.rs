@@ -956,11 +956,20 @@ fn cli_copy_explains_omissions_without_debug_output() {
         "codex",
         vec![s.meta(), item("user", "a"), item("assistant", "b")],
     );
+    let dry = run(&["copy", &plain, "--to", "claude", "--dry-run"]);
+    assert!(dry.starts_with("Dry run: 2 messages to claude. No copy created.\n"));
+    let token = dry.trim().split_once("--review ").unwrap().1;
+    assert_eq!(token.len(), 64);
     assert_eq!(
-        run(&["copy", &plain, "--to", "claude", "--dry-run"]).trim(),
-        "Dry run: 2 messages to claude. No copy created."
+        token,
+        batch_result(single_cli(&s, &plain, "claude").arg("--dry-run"))["review"]["token"]
     );
     assert!(!s.claude.join("projects").exists());
+    assert!(run(&["copy", &plain, "--to", "claude", "--review", token])
+        .starts_with("Copied 2 messages"));
+    let skipped = run(&["copy", &plain, "--to", "claude", "--if-new", "--dry-run"]);
+    assert!(skipped.contains("would skip") && skipped.contains("--if-new"));
+    assert!(!skipped.contains("--review"));
 }
 
 fn batch_command(s: &Store) -> Command {
@@ -1574,6 +1583,72 @@ fn single_cli(s: &Store, key: &str, to: &str) -> Command {
 }
 
 #[test]
+fn single_approval_cannot_turn_a_skip_into_a_write() {
+    let s = Store::new();
+    let (key, src) = s.add(
+        "codex",
+        vec![
+            s.meta(),
+            item("user", "API_KEY=private-marker-87"),
+            item("assistant", "reply"),
+        ],
+    );
+    let source = fs::read(&src).unwrap();
+    let cmd = || single_cli(&s, &key, "claude");
+    let check = |flag: &str, reason: &str| {
+        let plan = batch_result(cmd().args([flag, "--dry-run"]));
+        assert_eq!(plan["would_create"], false);
+        assert_eq!(plan["reason"], reason);
+        assert_eq!(plan["review"]["to"], "claude");
+        assert!(!plan.to_string().contains("private-marker"));
+        let token = plan["review"]["token"].as_str().unwrap();
+        let denied = cmd().args(["--review", token]).output().unwrap();
+        assert!(!denied.status.success() && denied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("preview expired"));
+        let same = batch_result(cmd().args([flag, "--review", token]));
+        assert_eq!(same["created"], false);
+        assert_eq!(same["reason"], reason);
+        assert_eq!(same["review"]["token"], token);
+        assert_eq!(fs::read(&src).unwrap(), source);
+    };
+    check("--skip-sensitive", "sensitive");
+    assert!(!s.claude.join("projects").exists());
+    assert!(!s.root.path().join(".turnraft").exists());
+    batch_result(&mut cmd());
+    check("--if-new", "existing");
+    assert_eq!(s.lib.list().sessions.len(), 2);
+}
+
+#[test]
+fn single_approval_includes_inactive_filters_and_ignores_display_options() {
+    let s = Store::new();
+    let (key, _) = s.sample();
+    let cmd = || single_cli(&s, &key, "claude");
+    let raw = batch_result(cmd().args(["--dry-run", "--include-messages"]));
+    let token = raw["review"]["token"].as_str().unwrap();
+    for option in [
+        "--skip-sensitive",
+        "--if-new",
+        "--hide-sensitive",
+        "--exclude-all-images",
+    ] {
+        let filtered = batch_result(cmd().args(["--dry-run", option]));
+        let check = filtered["review"]["token"].as_str().unwrap();
+        assert_eq!(filtered["would_create"], true);
+        assert_eq!(
+            filtered["review"]["options"][option[2..].replace('-', "_")],
+            true
+        );
+        assert_ne!(check, token);
+        for args in [vec!["--review", check], vec![option, "--review", token]] {
+            assert!(!cmd().args(args).output().unwrap().status.success());
+        }
+    }
+    assert!(!s.claude.join("projects").exists());
+    assert!(batch_result(cmd().args(["--review", token]))["id"].is_string());
+}
+
+#[test]
 fn single_review_distinguishes_repeat_return_continuation_and_stale_writes() {
     let s = Store::new();
     let (key, source) = s.sample();
@@ -2126,6 +2201,10 @@ fn image_selection_is_bound_to_review_and_separate_from_full_receipts() {
     let bytes = fs::read(&path).unwrap();
     let cmd = || single_cli(&s, &key, "claude");
     let plan = batch_result(cmd().args(["--dry-run", "--exclude-image", "3,1"]));
+    assert_eq!(plan["review"]["options"]["exclude_image"], json!([1, 3]));
+    let all = batch_result(cmd().args(["--dry-run", "--exclude-all-images"]));
+    let numbered = batch_result(cmd().args(["--dry-run", "--exclude-image", "1,2,3"]));
+    assert_ne!(all["review"]["token"], numbered["review"]["token"]);
     let token = plan["review"]["token"].as_str().unwrap();
     let report = &plan["review"]["preservation"];
     assert_eq!(report["images"], 1);
@@ -2260,7 +2339,27 @@ fn direct_copy_can_keep_images_lost_on_an_indirect_route() {
     let batch = batch_result(batch_command(&s).arg("--dry-run"));
     assert_eq!(fs::read(&journal).unwrap(), old_journal);
     assert_eq!(batch["ready"], 0);
-    assert_eq!(batch["items"][0]["improvements"]["claude"], check["review"]);
+    let improvement = &batch["items"][0]["improvements"]["claude"];
+    assert_eq!(
+        batch_result(single_cli(&s, &key, "claude").arg("--dry-run")),
+        check
+    );
+    // The CLI adds the exact write policy to the shared review. A project
+    // row's source token alone must not authorize a separate CLI write.
+    let mut common = check["review"].clone();
+    let fields = common.as_object_mut().unwrap();
+    fields.remove("options");
+    fields.remove("to");
+    assert_ne!(common["token"], improvement["token"]);
+    common["token"] = improvement["token"].clone();
+    assert_eq!(&common, improvement);
+    assert!(!single_cli(&s, &key, "claude")
+        .args(["--review", improvement["token"].as_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::read(&journal).unwrap(), old_journal);
     assert!(!batch.to_string().contains(PRIVATE_PNG));
     assert_eq!(batch_result(&mut batch_command(&s))["results"], json!([]));
     let repeat = batch_result(batch_command(&s).arg("--copy-again"));
