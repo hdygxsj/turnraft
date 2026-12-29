@@ -284,6 +284,30 @@ window.speak = (value) => {
       message = JSON.parse(value);
     } catch {}
   }
+  const route = ["focus", "attributes"].includes(message.route)
+    ? message.route
+    : null;
+  bubble.setAttribute("role", route ? "button" : "status");
+  bubble.tabIndex = route ? 0 : -1;
+  bubble.title =
+    route === "attributes"
+      ? cn()
+        ? "查看桌宠"
+        : "Visit pet"
+      : route
+        ? cn()
+          ? "查看消息"
+          : "Open inbox"
+        : "";
+  bubble.onclick = route ? () => send(route) : null;
+  bubble.onkeydown = route
+    ? (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          send(route);
+        }
+      }
+    : null;
   bubble.textContent = message.text;
   bubble.hidden = !message.text;
   if (Object.hasOwn(Pastimes.names, message.state)) {
@@ -310,6 +334,16 @@ window.pausePet = () => {
   delete document.body.dataset.mood;
   player?.stop();
 };
+function wearCharm() {
+  const id =
+    JSON.parse(localStorage.getItem("desk-options") || "{}").petId || "cat";
+  document
+    .getElementById("pet-charm")
+    .setAttribute("data-charm", PetCare.wishes(PetCare.read(), id).charm);
+}
+window.addEventListener("storage", (e) => {
+  if (active && e.key === PetCare.key) wearCharm();
+});
 window.refreshPet = async () => {
   window.pausePet();
   const epoch = generation;
@@ -325,6 +359,7 @@ window.refreshPet = async () => {
     : "Flick to toss · Pause to drop · Drag beside an edge to slide · Shift-drag to pin · Right-click for care or jump";
   active = true;
   try {
+    wearCharm();
     const next =
       prefs.petId && prefs.petId !== "cat"
         ? await spritePlayer(prefs.petId)

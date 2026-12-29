@@ -82,45 +82,10 @@ impl Library {
         }
         Ok(json!({"items":hits,"unreadable":unseen+catalog.unreadable,"truncated":false}))
     }
-    pub fn completed(&self, since: u64) -> Result<Value> {
-        use std::io::{Seek, SeekFrom};
-        let mut done = vec![];
-        let until = Utc::now().timestamp_millis() as u64;
-        for source in self.sources().0 {
-            let Ok(mut file) = File::open(&source.path) else {
-                continue;
-            };
-            let meta = file.metadata()?;
-            let time = meta
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            if time <= since || time > until {
-                continue;
-            }
-            file.seek(SeekFrom::Start(meta.len().saturating_sub(262144)))?;
-            let mut bytes = Vec::new();
-            file.take(262144).read_to_end(&mut bytes)?;
-            for line in bytes.rsplit(|b| *b == b'\n') {
-                let Ok(v) = serde_json::from_slice::<Value>(line) else {
-                    continue;
-                };
-                let finished = (v["type"] == "event_msg"
-                    && v["payload"]["type"] == "task_complete")
-                    || (v["type"] == "assistant" && v["message"]["stop_reason"] == "end_turn");
-                if finished
-                    && adapters::timestamp(&v)
-                        .is_some_and(|t| t > since as i64 && t <= until as i64)
-                {
-                    done.push(source.key.clone());
-                    break;
-                }
-            }
-        }
-        Ok(json!({"until":until,"keys":done}))
-    }
 }
+
+mod replies;
+pub(crate) use replies::Window;
 
 pub fn run(req: Value) -> Result<Value> {
     let s = |key: &str| req[key].as_str().context("Required parameter missing");
@@ -142,7 +107,10 @@ pub fn run(req: Value) -> Result<Value> {
         }
         "activity" => Library::local()?.activity(),
         "storage" => Library::local()?.explore(None),
-        "completed" => Library::local()?.completed(req["since"].as_u64().context("Missing time")?),
+        "completed" => Library::local()?.reply_events(
+            req["since"].as_u64().context("Missing time")?,
+            serde_json::from_value(req["agents"].clone())?,
+        ),
         "codex_check_many" => {
             let keys: Vec<String> = serde_json::from_value(req["keys"].clone())?;
             Ok(serde_json::to_value(Library::local()?.check_codex_many(

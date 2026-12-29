@@ -56,12 +56,13 @@ function treatPet(id, key, game) {
 
   const state = result.error ? "reply" : game || key;
   const gain = result.earnedXP ? " +" + result.earnedXP + " XP" : "";
-  const notice = result.levelUp
-    ? txt("升级啦！", "Level up! ") +
-      "Lv. " +
-      result.levelUp +
-      txt(" · 属性点 +1", " · +1 point")
-    : text + gain;
+  const notice =
+    (result.levelUp
+      ? txt("升级啦！", "Level up! ") +
+        "Lv. " +
+        result.levelUp +
+        txt(" · 属性点 +1", " · +1 point")
+      : text + gain) + wishReward(result);
   if (preferences.pet && id === installedPet()) petNotice(notice, state);
   return {
     text: result.levelUp
@@ -204,10 +205,11 @@ function petAttributes(id, petName) {
   }
   return { panel, update };
 }
-function carePanel(item, play) {
+function carePanel(item, play, stage) {
   const { id } = item;
   meetPet(id);
   const box = el("section", "pet-care");
+  const wishes = wishPanel(id, box, stage);
   const attributes = petAttributes(id, item.name);
   const balance = el("strong", "care-balance");
   const points = el("span", "care-rate");
@@ -351,6 +353,7 @@ function carePanel(item, play) {
       pet = PetCare.status(book, id, Date.now());
     const growth = PetCare.progress(pet);
     attributes.update(pet, growth);
+    wishes.draw(book, Date.now());
     balance.textContent =
       txt("积分 ", "Points ") + PetCare.balance(book).toLocaleString();
     const today = book.day === PetCare.day(Date.now());
@@ -411,7 +414,7 @@ function carePanel(item, play) {
     }
   }
   attributes.panel.querySelector(".care-level").after(gauges);
-  box.append(top, rules, actions, toyHeading, games);
+  box.append(wishes.root, top, rules, actions, toyHeading, games);
   draw();
   const redraw = () => {
     if (!box.isConnected) {

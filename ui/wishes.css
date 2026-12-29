@@ -1,0 +1,189 @@
+[data-charm="star"],
+[data-item-charm="star"] {
+  --charm-x: 0%;
+}
+[data-charm="blossom"],
+[data-item-charm="blossom"] {
+  --charm-x: 50%;
+}
+[data-charm="moon"],
+[data-item-charm="moon"] {
+  --charm-x: 100%;
+}
+:is(.pet-character, #pet-charm)[data-charm]:not([data-charm=""])::after,
+.wish-charm i {
+  content: "";
+  width: 30px;
+  height: 30px;
+  display: block;
+  flex: none;
+  background: url(habitat/charms.svg) var(--charm-x) center / 300% auto no-repeat;
+}
+:is(.pet-character, #pet-charm)[data-charm]:not([data-charm=""])::after {
+  position: absolute;
+  right: 8%;
+  top: 12%;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px #52352038);
+}
+#pet-charm[data-charm]::after {
+  width: 23px;
+  height: 23px;
+  top: auto;
+  bottom: 75px;
+  right: 33px;
+}
+.pinned #pet-charm[data-charm]::after,
+.pet-stage:not([data-place="home"]) [data-charm]::after {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.pet-character, #pet-charm)[data-charm]:not([data-charm=""])::after {
+    animation: charm-bob 3.4s ease-in-out infinite;
+  }
+  @keyframes charm-bob {
+    50% {
+      transform: translateY(-4px) rotate(12deg);
+    }
+  }
+}
+.wish-panel {
+  margin: 10px 0 5px;
+  background: var(--rail);
+  border: 1px solid var(--rule);
+  border-radius: 13px;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+.wish-line,
+.wish-steps,
+.wish-charms,
+.wish-calendar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.wish-line {
+  gap: 10px;
+}
+.wish-steps {
+  flex: 1;
+  gap: 4px 10px;
+}
+.wish-line strong {
+  font-size: 13px;
+}
+.wish-line button {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 5px;
+  min-height: 26px;
+  color: var(--green);
+  border-radius: 6px;
+}
+.wish-line button:enabled:hover,
+.wish-charm:enabled:hover {
+  background: var(--wash);
+}
+.wish-step span,
+.wish-step svg {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--selected);
+  font-size: 11px;
+  font-weight: 600;
+}
+.wish-step svg {
+  padding: 2px;
+}
+.wish-step:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.wish-toggle svg {
+  width: 16px;
+  height: 16px;
+}
+.wish-toggle svg:first-child {
+  fill: var(--nav-gold);
+  color: #925522;
+}
+.wish-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.wish-album {
+  border-top: 1px solid var(--rule);
+  margin-top: 8px;
+  padding-top: 10px;
+}
+.wish-calendar {
+  justify-content: space-around;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.wish-calendar span {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+.wish-calendar :is(i, svg) {
+  border: 1px dashed var(--field);
+  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+}
+.wish-calendar svg {
+  background: var(--warning);
+  color: var(--hint);
+  fill: var(--nav-peach);
+  padding: 4px;
+  border-style: solid;
+}
+.wish-charm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  padding: 6px;
+  gap: 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.wish-charm[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--selected);
+  font-weight: 600;
+}
+.wish-charm:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.wish-charm:disabled i {
+  filter: grayscale(0.8);
+  opacity: 0.7;
+}
+.wish-album p {
+  color: var(--muted);
+  margin: 10px 0 2px;
+}
+@container (max-width:700px) {
+  .wish-steps {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .wish-toggle {
+    margin-left: auto;
+  }
+  .wish-line {
+    gap: 3px;
+  }
+}

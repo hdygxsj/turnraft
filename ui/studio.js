@@ -26,11 +26,11 @@ setInterval(() => {
   if (preferences.pet && ["notch", "badge"].includes(petPlacement()))
     native("align", petPlacement()).catch(() => {});
 }, 3000);
-function petNotice(text, state) {
+function petNotice(text, state, route) {
   if (!preferences.pet) return;
   clearTimeout(idleTray);
   if (petPlacement() !== "menu")
-    native("say", JSON.stringify({ text, state })).catch(() => {});
+    native("say", JSON.stringify({ text, state, route })).catch(() => {});
   updateAvatar(Pastimes.poses[state] || state).catch(() => {});
   idleTray = setTimeout(
     () => updateAvatar().catch(() => {}),
@@ -602,7 +602,7 @@ async function showStudio(request) {
     const { box, attributes, message } = carePanel(item, (key, timeout) => {
       play(key, timeout);
       if (!document.hidden) stage.scrollIntoView({ block: "nearest" });
-    });
+    },stage);
     stage.append(message);
     profile.append(stage, attributes);
     const line = group(el("strong", "", txt("动作预览", "Preview")), motion);

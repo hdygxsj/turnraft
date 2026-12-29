@@ -161,15 +161,17 @@ const PetCare = (() => {
     }
     const earnedXP = Math.min(reward, xpCap - pet.xp);
     pet.xp += earnedXP;
+    const next = {
+      ...book,
+      points: book.points - cost,
+      pets: { ...book.pets, [id]: pet },
+    };
     const after = progress(pet);
     return {
       earnedXP,
       levelUp: after.level > before.level ? after.level : null,
-      book: {
-        ...book,
-        points: book.points - cost,
-        pets: { ...book.pets, [id]: pet },
-      },
+      ...recordWish(next, id, pet, game, false),
+      book: next,
       gain,
     };
   }
@@ -421,6 +423,7 @@ const PetCare = (() => {
     }
     const level = progress(pet).level;
     return {
+      ...recordWish(next, id, pet, null, true),
       book: next,
       count,
       earnedXP,
@@ -430,7 +433,92 @@ const PetCare = (() => {
       levelUp: level > before.level ? level : null,
     };
   }
+  // A wish uses free games only, independent of the daily XP allowance.
+  // Keep the actual dates for the past week and a lifetime total per pet.
+  const charms = { star: 1, blossom: 3, moon: 7 };
+  function wishes(book, id, now = Date.now()) {
+    const pet = status(book, id, now);
+    const saved = book.wishes?.[id] || {};
+    const date = saved.date > pet.day ? saved.date : pet.day;
+    const today = saved.date === date ? saved : {};
+    const ordinal = Math.floor(Date.parse(date + "T00:00:00Z") / 86400000);
+    const free = ["ball", "music", "butterfly", "book", "nap"];
+    const offset = Array.from(id).reduce((sum, c) => sum + c.codePointAt(0), 0);
+    const favorite = free[(ordinal + offset) % free.length];
+    const stamps = saved.stamps || 0;
+    return {
+      date,
+      favorite,
+      stamps,
+      charm: saved.charm ?? "",
+      dates: saved.dates || [],
+      played: !!today.played || pet.games.includes(favorite),
+      variety:
+        !!today.variety ||
+        pet.done.includes("food") ||
+        pet.done.includes("clean") ||
+        pet.games.length >= 2,
+      routine: !!today.routine,
+    };
+  }
+  function recordWish(next, id, pet, game, routine) {
+    const entry = wishes(next, id, pet.at);
+    if (entry.date !== pet.day) return {};
+    entry.played ||= game === entry.favorite;
+    entry.routine ||= routine;
+    const stamped =
+      entry.played &&
+      entry.variety &&
+      entry.routine &&
+      !entry.dates.includes(entry.date);
+    let unlock;
+    if (stamped) {
+      entry.stamps++;
+      entry.dates = [entry.date, ...entry.dates].slice(0, 7);
+      unlock = Object.keys(charms).find((k) => charms[k] === entry.stamps);
+      if (unlock) entry.charm = unlock;
+    }
+    next.wishes = { ...next.wishes, [id]: entry };
+    return { stamped, unlock };
+  }
+  function decorate(book, id, charm, now = Date.now()) {
+    const entry = wishes(book, id, now);
+    if (
+      charm !== "" &&
+      (!Object.hasOwn(charms, charm) || charms[charm] > entry.stamps)
+    )
+      throw Error("Locked charm");
+    return { ...book, wishes: { ...book.wishes, [id]: { ...entry, charm } } };
+  }
+  function reminders(book, active, options, now = Date.now()) {
+    const events = [];
+    let next = book;
+    if (options.routineAlerts !== false) {
+      for (const [id, life] of Object.entries(book.routines || {})) {
+        const task = life.task;
+        if (!task || task.notified || task.end > now) continue;
+        next = saveRoutine(next, id, {
+          ...life,
+          task: { ...task, notified: true },
+        });
+        events.push({ id, kind: "ready", key: task.key });
+      }
+    }
+    if (options.lowAlerts && active && book.pets[active]) {
+      const pet = status(book, active, now);
+      const low = ["food", "clean", "mood"].filter((k) => pet[k] < 20);
+      if (low.length && !(book.lowDays?.[active] >= pet.day)) {
+        next = { ...next, lowDays: { ...next.lowDays, [active]: pet.day } };
+        events.push({ id: active, kind: "low", low });
+      }
+    }
+    return { book: next, events };
+  }
   return {
+    wishes,
+    charms,
+    decorate,
+    reminders,
     packKey,
     changePack,
     routine,

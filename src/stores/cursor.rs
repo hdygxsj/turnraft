@@ -223,6 +223,21 @@ impl Store for Cursor {
     fn name(&self) -> &'static str {
         "cursor"
     }
+    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+        let mut issues = ScanIssues::default();
+        let entries = files(path, &mut issues)
+            .into_iter()
+            .map(|f| {
+                let entry = match window.tail(&f.path, "cursor") {
+                    Ok(true) => Entry::Ready(()),
+                    Ok(false) => Entry::Empty,
+                    Err(_) => Entry::Invalid("transcript"),
+                };
+                (f.id, entry)
+            })
+            .collect::<Vec<_>>();
+        Ok(unique("cursor", entries, &mut issues).into_keys().collect())
+    }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let rows = files(path, issues).into_iter().map(|file| {
             let entry = match parse(&file, true) {

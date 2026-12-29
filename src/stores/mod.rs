@@ -34,6 +34,7 @@ pub(crate) trait Store: Sync {
     }
     // An individual malformed record must not discard other sessions.
     // Return an error only when the store itself could not be scanned.
+    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>>;
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>>;
     fn read(&self, path: &Path, id: &str) -> Result<Chat>;
     fn batch_reader(&'static self, path: &Path) -> Result<BatchReader> {
@@ -286,4 +287,19 @@ fn folder_from_url(raw: &str) -> Option<std::path::PathBuf> {
     }
     let dir = url.to_file_path().ok()?;
     Some(dir.components().collect())
+}
+
+// SQLite can commit to the WAL without changing the database mtime.
+pub(crate) fn changed(path: &Path, since: u64) -> bool {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    [path, Path::new(&wal)].iter().any(|p| {
+        p.symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_none_or(|t| t.as_millis() >= since as u128)
+        })
+    })
 }

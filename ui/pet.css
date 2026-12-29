@@ -351,3 +351,6 @@ body[data-air="climb-right"] {
     opacity: 0;
   }
 }
+
+#bubble[role="button"] {cursor:pointer;z-index:2}
+#bubble[role="button"]:is(:hover,:focus-visible) {outline:2px solid #086b61}

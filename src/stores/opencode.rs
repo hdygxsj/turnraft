@@ -12,6 +12,45 @@ impl Store for OpenCode {
     fn writer(&self) -> Option<&dyn Writer> {
         Some(self)
     }
+    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+        let db = open(path, false)?;
+        let mut ids = vec![];
+        let modern = v2::present(&db)?;
+        let mut query = |sql: &str| -> Result<()> {
+            let mut stmt = db.prepare(sql)?;
+            let mut rows = stmt.query([window.since])?;
+            while let Some(row) = rows.next()? {
+                let Ok(data) =
+                    serde_json::from_str::<Value>(row.get_ref(1)?.as_str().unwrap_or(""))
+                else {
+                    continue;
+                };
+                if data["finish"] == "stop"
+                    && data["error"].is_null()
+                    && data["providerID"] != "turnraft"
+                    && data["model"]["providerID"] != "turnraft"
+                    && window.contains(data["time"]["completed"].as_i64())
+                {
+                    ids.push(row.get::<_, String>(0)?);
+                }
+            }
+            Ok(())
+        };
+        if modern {
+            query("SELECT m.session_id,m.data FROM session_message m JOIN session_v2 s ON m.session_id=s.id
+                WHERE m.time_updated>?1 AND m.type='assistant' AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL")?;
+        }
+        if !modern || legacy(&db)? {
+            let mut sql=String::from("SELECT m.session_id,m.data FROM message m JOIN session s ON m.session_id=s.id
+                WHERE m.time_updated>?1 AND s.parent_id IS NULL AND s.time_archived IS NULL AND s.revert IS NULL
+                AND CASE WHEN json_valid(m.data) THEN json_extract(m.data,'$.role')='assistant' END");
+            if modern {
+                sql.push_str(" AND NOT EXISTS(SELECT 1 FROM session_v2 n WHERE n.id=s.id)");
+            }
+            query(&sql)?;
+        }
+        Ok(ids)
+    }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let db = open(path, false)?;
         if !v2::present(&db)? {

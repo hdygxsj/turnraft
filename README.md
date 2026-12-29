@@ -123,7 +123,9 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 - [管理技能](docs/guide.md#管理技能)、[打包插件](docs/guide.md#把技能打包为插件)、[同步项目环境](docs/guide.md#复制项目环境)。
 - [查看 Skill 与 MCP 命中记录](docs/guide.md#skill-与-mcp-热力图)、[统计 Token 与估算费用](docs/guide.md#token-用量)。
 - [切换和恢复 API 配置](docs/guide.md#api-配置)，可按项目[预览 Codex 列表变化](docs/guide.md#切换前查看-codex-会话)，支持在[保留 MCP 和权限改动](docs/guide.md#保留外部改动)的同时恢复 API 字段。
-- [查看快照恢复对模型和 MCP 的影响](docs/backup-restore-zh.png)、[撤回恢复或清理快照](docs/guide.md#查看与清理快照)、[定制桌宠](docs/guide.md#桌宠工作室)。
+- [查看快照恢复对模型和 MCP 的影响](docs/backup-restore-zh.png)、[撤回恢复或清理快照](docs/guide.md#查看与清理快照)。
+- [按应用接收本地回复提醒](docs/guide.md#消息与预算)，设置免打扰时段，点击消息回到会话。
+- [定制桌宠](docs/guide.md#桌宠工作室)，通过[每日心愿和挂饰](docs/guide.md#每日心愿和挂饰)收集成长纪念，活动完成后可从消息中心回到对应角色。
 
 ### 搜索、用量与工具配置
 

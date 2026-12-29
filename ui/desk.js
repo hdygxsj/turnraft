@@ -31,6 +31,8 @@ const deskViews = [
   "inbox",
 ].map((k) => [k, k, k]);
 const deskPaths = {
+  warning: "M10 5Q12 1 14 5L22 19Q23 21 20 21H4Q1 21 2 19ZM12 10v4m0 3v.1",
+  settings: "M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   external: "M14 4h6v6m0-6L10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5",
   school:"M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7",
   briefcase:"M3 7h18v13H3zM8 7V4h8v3M3 11q9 5 18 0M12 12v3",
@@ -83,25 +85,7 @@ function renderDeskNav() {
     b.title = b.textContent;
 }
 function logNotice(text, kind = "ok", key = null) {
-  alerts.unshift({
-    text,
-    kind,
-    key,
-    time: Date.now(),
-    unread: toolPage !== "inbox",
-  });
-  alerts = alerts.slice(0, 100);
-  persistAlerts();
-  if (toolPage === "inbox" && !$("budget")?.matches(":focus")) drawInbox();
-  petNotice(
-    text,
-    kind === "warn" ? "error" : kind === "reply" ? "reply" : "success",
-  );
-  if (
-    preferences.notify === "all" ||
-    (preferences.notify === "errors" && kind === "warn")
-  )
-    native("notify", text).catch((e) => feedback(String(e)));
+  publishNotices([{text,kind,key}]);
 }
 function persistAlerts() {
   try {
@@ -115,7 +99,7 @@ let batchAlerts = null;
 async function oneReport(label, run) {
   if (batchAlerts) return run();
   const counts = (batchAlerts = { ok: 0, fail: 0 });
-  if (preferences.pet) petNotice(label + "…", "work");
+  if (preferences.pet && !quietNow()) petNotice(label + "…", "work");
   try {
     return await run();
   } finally {
@@ -149,7 +133,7 @@ async function callNative(cmd, args) {
     export_session: ["导出会话", "Export chat"],
   };
   const label = messages[key]?.[zh ? 0 : 1];
-  if (label && preferences.pet && !batchAlerts) petNotice(label + "…", "work");
+  if (label && preferences.pet && !batchAlerts && !quietNow()) petNotice(label + "…", "work");
   let result;
   try {
     result = await window.__TAURI__.core.invoke(cmd, args);
@@ -207,28 +191,6 @@ function checkBudget(data) {
   }
   return line;
 }
-let lastRead = Date.now(),
-  watching = false;
-async function poll() {
-  if (watching) return;
-  watching = true;
-  try {
-    if (preferences.watch) {
-      const data = await desk({ op: "completed", since: lastRead });
-      lastRead = data.until;
-      for (const key of data.keys)
-        logNotice(
-          names[key.split(":")[0]] + txt(" 已完成回复", " reply complete"),
-          "reply",
-          key,
-        );
-    } else lastRead = Date.now();
-  } catch (e) {
-    console.warn(String(e));
-  } finally {
-    watching = false;
-  }
-}
 function initDesk() {
   window.trayPage = (page) => {
     if (state.busy || document.querySelector("dialog[open]")) return;
@@ -251,6 +213,9 @@ function initDesk() {
   };
   if (preferences.pet) setPet(true);
   setInterval(poll, 15000);
+  window.addEventListener("focus", readVisible);
+  document.addEventListener("visibilitychange", readVisible);
+  initPetReminders();
   const update = () => {
     if (preferences.budget > 0 || preferences.pet || toolPage === "pets")
       syncPoints()
@@ -531,18 +496,7 @@ function launchChat(r, initialProfile = "") {
   }
   check();
 }
-function drawInbox() {
-  const a = area();
-  side().replaceChildren();
-  for (const [key, text] of [
-    ["events", txt("通知中心", "Notifications")],
-    ["prefs", txt("提醒与桌宠", "Alerts & pet")],
-  ])
-    side().append(
-      choice(text, false, () =>
-        $("section-" + key).scrollIntoView({ behavior: "smooth" }),
-      ),
-    );
+function alertSettings() {
   const section = el("div");
   section.id = "section-prefs";
   const notify = picker(
@@ -579,13 +533,18 @@ function drawInbox() {
         logNotice(txt("测试提醒", "Test notification"), "warn"),
       ),
     ),
-    row(
-      txt("Agent 回复完成", "Agent replies"),
-      "Codex · Claude Code",
-      tick(txt("监听", "Watch"), preferences.watch, (v) => {
-        lastRead = Date.now();
-        preferences.watch = v;
+    quietSettings(),
+    replySettings(),
+    row(txt("养成提醒", "Pet reminders"), "",
+      tick(txt("活动完成", "Activity ready"), preferences.routineAlerts !== false, v => {
+        preferences.routineAlerts = v;
         savePrefs();
+        checkPetReminders();
+      }),
+      tick(txt("状态偏低", "Low needs"), preferences.lowAlerts, v => {
+        preferences.lowAlerts = v;
+        savePrefs();
+        checkPetReminders();
       }),
     ),
     row(
@@ -604,30 +563,7 @@ function drawInbox() {
       save,
     ),
   );
-  const events = el("section");
-  events.id = "section-events";
-  for (const m of alerts)
-    events.append(
-      row(
-        m.text,
-        new Date(m.time).toLocaleString(),
-        ...(m.key ? [button(txt("查看", "View"), () => jumpTo(m.key))] : []),
-      ),
-    );
-  if (!alerts.length)
-    events.append(el("p", "blank", txt("暂无消息", "No notifications")));
-  a.replaceChildren(
-    heading(
-      txt("消息与偏好", "Inbox & preferences"),
-      button(txt("清空消息", "Clear inbox"), () => {
-        alerts = [];
-        persistAlerts();
-        drawInbox();
-      }),
-    ),
-    section,
-    events,
-  );
+  return section;
 }
 async function jumpTo(key, index) {
   state.archived = !!metadata.get(key)?.archived;
@@ -805,9 +741,7 @@ async function renderDesk(request) {
   if (toolPage === "teams") return showTeams(request);
   if (toolPage === "pets") return showStudio(request);
   if (toolPage === "inbox") {
-    alerts.forEach((x) => (x.unread = false));
-    updateAvatar().catch(() => {});
-    persistAlerts();
+    inboxFilter = "all";
     return drawInbox();
   }
   if (["find", "storage"].includes(toolPage))

@@ -169,6 +169,8 @@ npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 node scripts/run_ui.cjs
 ```
 
+用 `node scripts/run_ui.cjs --cli target/release/turnraft pet_inbox` 检查应用消息、免打扰、活动到期后重载、集章和气泡跳转。浏览器使用内置角色和模拟通知桥，截图写入 `target/`。用 `cargo test --lib desk::replies` 检查临时数据库和 JSONL，用 `node --test tests/wishes.test.cjs` 检查按日进度与去重。
+
 本地和 CI 共用这个入口，按文件名顺序运行 `scripts/check_*.cjs`。每项启动独立进程，单项失败后会继续检查其余项目，最后列出失败项并返回非零退出码。GitHub 运行摘要列出名称、结果和耗时。诊断输出留在任务日志里，测试只能用虚构数据。
 
 ```sh

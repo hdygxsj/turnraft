@@ -1,0 +1,57 @@
+#tool-side [data-inbox] small {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--green);
+}
+#tool-side [data-inbox="prefs"] {
+  margin-top: 16px;
+}
+#section-prefs .desk-picker {
+  width: auto;
+  min-width: 96px;
+}
+#section-prefs .desk-check {
+  gap: 6px;
+  white-space: nowrap;
+}
+.reply-settings {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.reply-settings .desk-row {
+  border: 0;
+}
+.reply-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 7px;
+}
+.reply-sources .choice {
+  height: 39px;
+  border: 1px solid var(--rule);
+  font-size: 13px;
+  padding: 0 10px;
+  gap: 7px;
+}
+.reply-sources .choice[aria-pressed="true"] {
+  border-color: var(--green);
+}
+.reply-sources .choice svg:last-child {
+  width: 15px;
+  margin-left: auto;
+  visibility: hidden;
+}
+.reply-sources .choice[aria-pressed="true"] svg:last-child {
+  visibility: visible;
+}
+.inbox-events .desk-row {
+  gap: 14px;
+}
+.inbox-events .desk-row > :is(.agent-logo, svg) {
+  width: 23px;
+  height: 23px;
+  color: var(--green);
+}
+.inbox-events [data-kind="warn"] > svg {
+  color: var(--claude);
+}

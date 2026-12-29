@@ -10,6 +10,36 @@ impl Store for NewQoder {
     fn writer(&self) -> Option<&dyn Writer> {
         Some(self)
     }
+    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+        let db = open(path, false)?;
+        let mut stmt=db.prepare(&format!("SELECT m.session_id,m.payload_json FROM chat_session_messages m
+            JOIN ({SESSIONS}) s ON s.session_id=m.session_id
+            WHERE m.updated_at>?1 AND m.role='assistant' AND m.has_visible_content=1
+            AND coalesce(m.source,'')!='cli-import' AND coalesce(m.status,'') NOT IN ('pending','streaming','failed','error','cancelled','canceled')"))?;
+        let mut rows = stmt.query([window.since])?;
+        let mut ids = vec![];
+        while let Some(row) = rows.next()? {
+            let Ok(data) = serde_json::from_str::<Value>(row.get_ref(1)?.as_str().unwrap_or(""))
+            else {
+                continue;
+            };
+            let stamp = data["completedAt"]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+            if window.contains(stamp.map(|t| t.timestamp_millis()))
+                && data["parts"].as_array().is_some_and(|parts| {
+                    parts.iter().any(|p| {
+                        p["type"] == "text"
+                            && p["parentToolUseId"].is_null()
+                            && p["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                    })
+                })
+            {
+                ids.push(row.get::<_, String>(0)?);
+            }
+        }
+        Ok(ids)
+    }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         list_sql(self.name(), path, SESSIONS, issues)
     }

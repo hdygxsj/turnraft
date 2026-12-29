@@ -148,6 +148,27 @@ impl Store for Trae {
     fn name(&self) -> &'static str {
         "trae"
     }
+    fn replies(&self, path: &Path, window: crate::desk::Window) -> Result<Vec<String>> {
+        // The cache has no per-message index. Do not decode idle workspaces
+        // on every poll. Recheck all IDs on changes to reject ambiguous keys.
+        if !std::fs::read_dir(path)?.flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_dir())
+                && changed(&e.path().join("state.vscdb"), window.since)
+        }) {
+            return Ok(vec![]);
+        }
+        let rows = scan(path, None, &mut ScanIssues::default(), |_, sess, _| {
+            sess["messages"].as_array().into_iter().flatten().any(|m| {
+                m["role"] == "assistant"
+                    && matches!(m["status"].as_str(), Some("success" | "completed"))
+                    && window.contains(m["timestamp"].as_i64())
+            })
+        });
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, done)| done.then_some(id))
+            .collect())
+    }
     fn list(&self, path: &Path, issues: &mut ScanIssues) -> Result<Vec<Summary>> {
         let rows = scan(path, None, issues, |id, sess, chat| Summary {
             key: key(self.name(), id),

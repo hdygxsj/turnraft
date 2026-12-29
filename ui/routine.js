@@ -1,4 +1,39 @@
 "use strict";
+const routineNames = {
+  chart: ["海图课", "Navigation", "book", "#50aaf1"],
+  nature: ["自然课", "Botany", "butterfly", "#54ba83"],
+  rhythm: ["音乐课", "Music", "music", "#ab83e8"],
+  dock: ["码头帮工", "Dockhand", "plane", "#58afe4"],
+  lighthouse: ["灯塔值班", "Keeper", "stars", "#eaba42"],
+  greenhouse: ["花房园丁", "Gardener", "butterfly", "#54ba83"],
+  concert: ["海岸乐手", "Musician", "music", "#ab83e8"],
+  cape: [
+    "风帆海角",
+    "Sail Cape",
+    "plane",
+    "#58afe4",
+    "贝壳书签",
+    "Shell bookmark",
+  ],
+  grove: [
+    "萤火森林",
+    "Glow Woods",
+    "stars",
+    "#54ba83",
+    "萤光瓶",
+    "Firefly jar",
+  ],
+  festival: [
+    "夏夜花会",
+    "Night Fair",
+    "fireworks",
+    "#ab83e8",
+    "花火明信片",
+    "Festival postcard",
+  ],
+  snooze: ["打个盹", "Short nap", "nap", "#ab83e8"],
+  sleep: ["睡个好觉", "Deep sleep", "stars", "#58afe4"],
+};
 function routinePanel(id, care) {
   const { routines, dailyPay, dailyXP } = PetCare;
   const tabs = {
@@ -9,41 +44,7 @@ function routinePanel(id, care) {
     rest: ["休息", "Rest", "moon"],
     packs: ["扩展", "Packs", "skills"],
   };
-  const names = {
-    chart: ["海图课", "Navigation", "book", "#50aaf1"],
-    nature: ["自然课", "Botany", "butterfly", "#54ba83"],
-    rhythm: ["音乐课", "Music", "music", "#ab83e8"],
-    dock: ["码头帮工", "Dockhand", "plane", "#58afe4"],
-    lighthouse: ["灯塔值班", "Keeper", "stars", "#eaba42"],
-    greenhouse: ["花房园丁", "Gardener", "butterfly", "#54ba83"],
-    concert: ["海岸乐手", "Musician", "music", "#ab83e8"],
-    cape: [
-      "风帆海角",
-      "Sail Cape",
-      "plane",
-      "#58afe4",
-      "贝壳书签",
-      "Shell bookmark",
-    ],
-    grove: [
-      "萤火森林",
-      "Glow Woods",
-      "stars",
-      "#54ba83",
-      "萤光瓶",
-      "Firefly jar",
-    ],
-    festival: [
-      "夏夜花会",
-      "Night Fair",
-      "fireworks",
-      "#ab83e8",
-      "花火明信片",
-      "Festival postcard",
-    ],
-    snooze: ["打个盹", "Short nap", "nap", "#ab83e8"],
-    sleep: ["睡个好觉", "Deep sleep", "stars", "#58afe4"],
-  };
+  const names = routineNames;
   const errors = {
     missing: ["玩法已移除", "Pack unavailable"],
     tired: ["精力不足", "Low energy"],
@@ -144,7 +145,7 @@ function routinePanel(id, care) {
     if (result.change > 0) notes.push(energyLabel(Math.round(result.change)));
     if (result.earnedXP) notes.push("+" + result.earnedXP + " XP");
     if (result.levelUp) notes.push("Lv. " + result.levelUp);
-    show(notes.join(" · "), "success");
+    show(notes.join(" · ") + wishReward(result), "success");
   }
   function drawTimer(life) {
     const task = life.task;
@@ -193,11 +194,7 @@ function routinePanel(id, care) {
       if (!root.isConnected) return dispose();
       if (Date.now() >= task.end) {
         draw();
-        show(
-          title(task.key) +
-            txt("完成，来领奖吧！", " done! Collect your reward."),
-          "reply",
-        );
+        checkPetReminders();
       } else update();
     }, 1000);
   }
