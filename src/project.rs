@@ -24,7 +24,10 @@ pub struct ProjectDestination<'a> {
 
 #[derive(Serialize)]
 pub struct ProjectItem {
-    /// Present in the target's current project list. False does not imply deletion.
+    /// Previous copies found outside the current native project folder.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub misplaced: BTreeMap<&'static str, crate::FolderIssue>,
+    /// Present in Turnraft's scan, independently of the native folder check.
     pub listed: BTreeMap<&'static str, bool>,
     /// Unchanged descendants returning to their original store. Null means
     /// the original ID cannot be resolved in the current project list.
@@ -192,6 +195,7 @@ impl Library {
                 let mut review_token = None;
                 let mut improvements = BTreeMap::new();
                 let mut copies = BTreeMap::new();
+                let mut misplaced = BTreeMap::new();
                 let mut listed = BTreeMap::new();
                 let mut originals = BTreeMap::new();
                 let mut family = None;
@@ -214,12 +218,21 @@ impl Library {
                             }
                             _ => false,
                         };
-                        if confirm || compare {
+                        let wrong_folder = previous.as_ref().is_some_and(|id| {
+                            scan.project_folder(&format!("{to}:{id}"), project)
+                                == Some(crate::ProjectFolder::Misplaced)
+                        });
+                        if confirm || compare || wrong_folder {
                             let review =
                                 route.review(&p, to, &index, &mut scan, previous.clone())?;
                             if let Some(row) = review.previous.as_ref().or(review.original.as_ref())
                             {
                                 listed.insert(to, row.status != "not_listed");
+                            }
+                            if let Some(issue) =
+                                review.previous.as_ref().and_then(|r| r.folder_issue)
+                            {
+                                misplaced.insert(to, issue);
                             }
                             if requested.is_some() {
                                 review_token = Some(review.token.clone());
@@ -246,6 +259,7 @@ impl Library {
                     family,
                     filter_token: if filtered { review_token.clone() } else { None },
                     review_token,
+                    misplaced,
                     listed,
                     copies,
                     improvements,
@@ -267,6 +281,7 @@ impl Library {
                 family: None,
                 filter_token: None,
                 review_token: None,
+                misplaced: Default::default(),
                 listed: Default::default(),
                 copies: Default::default(),
                 improvements: Default::default(),

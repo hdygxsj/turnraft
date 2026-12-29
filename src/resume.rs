@@ -8,6 +8,8 @@ use std::process::Command;
 #[derive(Serialize)]
 pub struct ResumeReview {
     pub project: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_folder: Option<ProjectFolder>,
     pub storage: PathBuf,
     pub program: PathBuf,
     pub variable: &'static str,
@@ -165,12 +167,13 @@ impl Library {
         };
         let (program, path) = teams::locate(app)?;
         valid_path(&program)?;
+        let mut scan = Scan::new(self);
         let mut recorded_provider = None;
         let (project, version, opencode) = if app == "opencode" {
             opencode_plan(&storage, id)?
         } else {
             let mut identity_matches = None;
-            let (chat, version) = Scan::new(self).source_observed(key, true, |record, _| {
+            let (chat, version) = scan.source_observed(key, true, |record, _| {
                 if app == "codex" && identity_matches.is_none() {
                     identity_matches =
                         Some(record["type"] == "session_meta" && record["payload"]["id"] == id);
@@ -211,6 +214,7 @@ impl Library {
             (None, version)
         };
         let mut review = ResumeReview {
+            project_folder: scan.project_folder(key, &project),
             project,
             storage,
             program,

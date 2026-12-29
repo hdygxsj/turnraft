@@ -1502,6 +1502,7 @@ code {
 .related-copy + .related-copy {
   margin-top: 6px;
 }
+.select-misplaced,
 .select-improved,
 .copy-gain {
   color: var(--green);
@@ -1509,13 +1510,16 @@ code {
   line-height: 1.5;
   font-weight: 550;
 }
+.select-misplaced,
 .select-improved {
+  margin-right: 6px;
   background: var(--paper);
   border: 1px solid var(--field);
   border-radius: 7px;
   padding: 5px 10px;
   margin-bottom: 8px;
 }
+.select-misplaced:hover,
 .select-improved:hover {
   border-color: var(--green);
 }

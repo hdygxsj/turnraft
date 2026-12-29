@@ -57,6 +57,8 @@ pub struct CopyAdditions {
 #[derive(Serialize)]
 pub struct CopyCheck {
     pub status: CopyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_folder: Option<ProjectFolder>,
     pub saved: Option<CopyCounts>,
     pub current: Option<CopyCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +71,7 @@ impl CopyCheck {
     fn empty(status: CopyStatus) -> Self {
         Self {
             status,
+            project_folder: None,
             saved: None,
             current: None,
             added: None,
@@ -240,7 +243,9 @@ impl Library {
     fn check_one(&self, key: &str, index: &Index, scan: &mut Scan<'_>) -> Result<CopyCheck> {
         let dest = destination_parts(key)?;
         let (chat, _) = scan.inspect(key)?;
-        self.check_destination(dest, index, &chat)
+        let mut check = self.check_destination(dest, index, &chat)?;
+        check.project_folder = scan.project_folder(key, &chat.project);
+        Ok(check)
     }
 
     // A read-only source or a chat with no receipt has no provable

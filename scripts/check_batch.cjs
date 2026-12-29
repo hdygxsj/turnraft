@@ -61,7 +61,7 @@ async function check(browser, en) {
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(8000);
   let writes = 0;
-  let lastCopy, third, visual;
+  let lastCopy, third, visual, misplaced;
   const opened = [];
   let holdReview, signalReview;
   const pendingReview = new Promise((resolve) => { signalReview = resolve; });
@@ -127,6 +127,16 @@ async function check(browser, en) {
       }
       assert.equal(args.to, "claude");
       assert.equal(args.project, project);
+      if (writes === 4) {
+        const selection = [...batch, "--from", "codex", "--misplaced-only"];
+        const plan = cli(...selection, "--dry-run");
+        assert.deepEqual(plan.selected, [misplaced]);
+        const check = cli("copy", misplaced, "--to", args.to, "--dry-run").review;
+        assert.deepEqual(args.items, [{key: misplaced, version: "review:" + check.token}]);
+        assert.deepEqual(args.repeats, { [misplaced]: check.previous.id });
+        writes++;
+        return cli(...selection, "--review", plan.review.token).results;
+      }
       if (writes === 3) {
         // The desktop selected a reviewed project row. A standalone copy
         // approval also binds CLI policy and cannot replace its row token.
@@ -446,6 +456,44 @@ async function check(browser, en) {
   await button.click();
   await page.locator("#report[open]").waitFor();
   assert.equal(writes, 4);
+  const previous = join(home, ".claude/projects/previous-folder");
+  fs.mkdirSync(previous);
+  misplaced = make(en ? "Check inventory" : "核对库存");
+  const restricted = make(en ? "Check billing" : "核对账单", false, true);
+  const kept = new Map();
+  for (const source of [misplaced, restricted]) {
+    const copy = cli("copy", source, "--to", "claude");
+    const path = join(previous, copy.id + ".jsonl");
+    fs.renameSync(copy.path, path);
+    kept.set(path, fs.readFileSync(path));
+  }
+  await page.reload();
+  await page.locator("#stream article").first().waitFor();
+  await page.click("#back-project");
+  await page.locator("#check-all").check();
+  await page.click("#verify-project");
+  await verify.locator('[data-folder="misplaced"]').first().waitFor();
+  await verify.locator(".copy-check-filters button").filter({ hasText: en ? "Wrong folder" : "目录不符" }).click();
+  assert.equal(await verify.locator(".copy-check-entry:visible").count(), 2);
+  await verify.locator(".copy-check-entry:visible summary").first().click();
+  await verify.locator(".folder-warning").waitFor();
+  assert.doesNotMatch(await verify.innerText(), /private-marker|previous-folder/);
+  assert(await verify.evaluate((d) => [...d.querySelectorAll(".desk-body, .copy-check-label")].every(n => n.scrollWidth <= n.clientWidth + 1)));
+  if (process.env.BATCH_SCREENSHOTS) await page.screenshot({
+    path: join("target", en ? "folder-en.png" : "folder-zh.png"), animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await page.click("#move-project");
+  await choose("claude");
+  await page.click(".select-misplaced");
+  await page.waitForSelector("#write:enabled");
+  assert.equal(await page.locator(".copy-record input:checked").count(), 1);
+  assert.equal(await page.locator('.copy-record[data-folder="recreate"] input:checked').count(), 1);
+  assert.equal(await page.locator(".sensitive-group input:checked, .fresh-record input:checked").count(), 0);
+  await button.click();
+  await page.locator("#report[open]").waitFor();
+  assert.equal(writes, 5);
+  for (const [path, bytes] of kept) assert.deepEqual(fs.readFileSync(path), bytes);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

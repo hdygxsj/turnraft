@@ -169,8 +169,26 @@ def check(cli, root, agent, long_project=False):
         if listing.strip() and json.loads(listing) != []:
             raise RuntimeError("Expected an empty OpenCode profile")
     copied = copy_reviewed(source_key, agent)
+    if agent == "claude" and long_project:
+        # Simulate a pre-fix directory without changing any transcript bytes.
+        old = Path(copied["path"])
+        misplaced = old.parent.parent / "former-project" / old.name
+        misplaced.parent.mkdir()
+        old.rename(misplaced)
+        history = misplaced.read_bytes()
+        batch = ["copy-project", str(project), "--from", "codex", "--to", agent, "--misplaced-only"]
+        plan = run(*batch, "--dry-run")
+        assert plan["selected"] == [source_key]
+        report = run(*batch, "--review", plan["review"]["token"])
+        copied = report["results"][0]["receipt"]
+        assert Path(copied["path"]).parent == old.parent and copied["id"] != old.stem
+        assert misplaced.read_bytes() == history and not old.exists()
+        print("Claude Code replacement created in the reviewed project folder")
     key = agent + ":" + copied["id"]
     review = run("resume", key)
+    if agent == "claude":
+        assert review["project_folder"] == "matched"
+        run("copy-check", key, "--require-project-folder", "--require-intact")
     if (
         Path(review["storage"]) != storage
         or Path(review["project"]) != project

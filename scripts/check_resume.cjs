@@ -295,6 +295,25 @@ async function check(browser, en) {
   await confirm.click();
   await dialog.waitFor({ state: "detached" });
   assert.equal(fs.readFileSync(log, "utf8"), [project, join(home, ".local/share"), "--session", copy.id, ""].join("\n"));
+  fs.unlinkSync(log);
+  fs.writeFileSync(join(bin, "claude"), script, { mode: 0o700 });
+  const chat = read("copy", "codex:" + id, "--to", "claude");
+  key = "claude:" + chat.id;
+  const former = join(home, ".claude/projects/former");
+  fs.mkdirSync(former);
+  const moved = join(former, chat.id + ".jsonl");
+  fs.renameSync(chat.path, moved);
+  await page.reload();
+  await open();
+  await dialog.locator(".folder-warning").waitFor();
+  fs.renameSync(moved, chat.path);
+  await confirm.click();
+  await again.waitFor();
+  assert(!fs.existsSync(log));
+  await again.click();
+  await confirm.waitFor();
+  assert.equal(await dialog.locator(".folder-warning").count(), 0);
+  await page.keyboard.press("Escape");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

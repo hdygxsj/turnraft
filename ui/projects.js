@@ -456,6 +456,7 @@ async function reviewProject(retry = null) {
           filterToken: review.token,
           filterReview: review,
           improvements: {},
+          misplaced: old?.folder_issue ? { [to]: old.folder_issue } : {},
           hideSensitive,
           count: review.count ?? p.count,
           preservation: { ...p.preservation, [to]: review.preservation },
@@ -509,25 +510,35 @@ async function reviewProject(retry = null) {
     if (!records.hidden) {
       if (flagged.length) records.append(option());
       const groups = [];
-      const better = previous.filter((p) => !p.privacy?.records && !changed.has(p.key) && p.improvements?.[to]?.gain);
-      if (better.length) {
-        const only = action(
-          txt("仅选可多保留内容的 " + better.length + " 条", "Select only improved copies (" + better.length + ")"),
-          "select-improved",
-          () => {
-            selected.clear();
-            for (const p of better) selected.add(p.key);
-            for (const sync of groups) sync();
-            update(to);
-            const first = records.querySelector(".copy-record:has(input:checked) + .copy-gain");
-            if (first) {
-              first.closest("details").open = true;
-              first.scrollIntoView({ block: "nearest" });
-            }
-          },
-        );
-        records.append(only);
+      const eligible = previous.filter((p) => !p.privacy?.records && !changed.has(p.key));
+      function offerSelection(rows, label, className, selector) {
+        if (!rows.length) return;
+        records.append(action(label, className, () => {
+          selected.clear();
+          for (const p of rows) selected.add(p.key);
+          for (const sync of groups) sync();
+          update(to);
+          const first = records.querySelector(selector);
+          if (first) {
+            first.closest("details").open = true;
+            first.scrollIntoView({ block: "nearest" });
+          }
+        }));
       }
+      const misplaced = eligible.filter((p) => p.misplaced?.[to] === "recreate");
+      offerSelection(
+        misplaced,
+        txt("仅选目录不符的 " + misplaced.length + " 条", "Select only misplaced copies (" + misplaced.length + ")"),
+        "select-misplaced",
+        '.copy-record[data-folder="recreate"]:has(input:checked)',
+      );
+      const better = eligible.filter((p) => p.improvements?.[to]?.gain);
+      offerSelection(
+        better,
+        txt("仅选可多保留内容的 " + better.length + " 条", "Select only improved copies (" + better.length + ")"),
+        "select-improved",
+        ".copy-record:has(input:checked) + .copy-gain",
+      );
       // Keep flagged sessions outside every ordinary Select all control.
       for (const sensitive of [false, true]) {
         for (const [rows, repeat, returning] of [
@@ -889,6 +900,15 @@ function copySelectionGroup({
       detail.append(el("div", "copy-gain", copyGainText(gain)));
     }
     if (!repeat) continue;
+    const folderIssue = p.misplaced?.[to];
+    if (folderIssue) {
+      line.dataset.folder = folderIssue;
+      const warning = folderIssue === "changed"
+        ? txt("目录不符，副本有变化", "Wrong folder, copy changed")
+        : txt("目录不符", "Wrong folder");
+      line.append(el("small", "folder-label", warning));
+      input.setAttribute("aria-label", input.getAttribute("aria-label") + " · " + warning);
+    }
     const id = returning ? p.originals[to] : p.copies[to];
     if (listed(p)) {
       const archived = metadata.get(to + ":" + id)?.archived;

@@ -20,6 +20,10 @@ pub struct ProjectArgs {
     /// Only recopy unchanged copies that can retain more tools or images. Skip possible credentials.
     #[arg(long, conflicts_with_all = ["copy_again", "exclude_all_images", "hide_sensitive"])]
     improved_only: bool,
+    /// Only recreate verified, unchanged copies in the wrong Claude Code or Qoder CLI folder.
+    /// Skip possible credentials. Requires --dry-run followed by --review.
+    #[arg(long, conflicts_with_all = ["copy_again", "improved_only", "exclude_all_images", "hide_sensitive"])]
+    misplaced_only: bool,
     /// Leave every embedded user and tool image out of every copy
     #[arg(long)]
     exclude_all_images: bool,
@@ -131,7 +135,7 @@ impl ProjectArgs {
             ..
         } = *self;
         let confirming = self.dry_run || self.review.is_some();
-        let skip_sensitive = self.skip_sensitive || improved_only;
+        let skip_sensitive = self.skip_sensitive || improved_only || self.misplaced_only;
         let mut batch = Batch::default();
         let Batch {
             ready,
@@ -145,15 +149,17 @@ impl ProjectArgs {
             duplicates,
         } = &mut batch;
         for item in plan {
-            let include_repeat =
-                copy_again || (improved_only && item.improvements.contains_key(to.as_str()));
+            let include_repeat = copy_again
+                || (improved_only && item.improvements.contains_key(to.as_str()))
+                || (self.misplaced_only
+                    && item.misplaced.get(to.as_str()) == Some(&turnraft::FolderIssue::Recreate));
             if let Some(winner) = item.duplicates.get(to.as_str()) {
                 duplicates.insert(&item.key, winner);
             } else if let Some(id) = item.originals.get(to.as_str()).filter(|_| !copy_again) {
                 originals.insert(&item.key, id);
             } else if let Some(id) = item.copies.get(to.as_str()).filter(|_| !include_repeat) {
                 previous.insert(item.key.clone(), id.clone());
-            } else if improved_only && !include_repeat {
+            } else if (improved_only || self.misplaced_only) && !include_repeat {
                 skipped.push(&item.key);
             } else if item.targets.contains(&to.as_str())
                 && skip_sensitive
@@ -205,7 +211,7 @@ impl ProjectArgs {
         } = batch;
         let to = &self.to;
         let improved_only = self.improved_only;
-        let skip_sensitive = self.skip_sensitive || improved_only;
+        let skip_sensitive = self.skip_sensitive || improved_only || self.misplaced_only;
         for item in plan {
             if let Some(winner) = duplicates.get(&item.key) {
                 println!(
@@ -232,7 +238,9 @@ impl ProjectArgs {
                     item.key.escape_debug(),
                     to.escape_debug(),
                     id.escape_debug(),
-                    if item.listed.get(to.as_str()) == Some(&true) {
+                    if item.misplaced.contains_key(to.as_str()) {
+                        " (project folder mismatch)"
+                    } else if item.listed.get(to.as_str()) == Some(&true) {
                         ""
                     } else {
                         " (not listed in target project)"
@@ -251,6 +259,10 @@ impl ProjectArgs {
             }
             let status = if item.project_required.contains(&to.as_str()) {
                 super::project_hint(to)
+            } else if self.misplaced_only
+                && item.misplaced.get(to.as_str()) != Some(&turnraft::FolderIssue::Recreate)
+            {
+                "skipped (no verified copy to recreate)"
             } else if improved_only
                 && item.targets.contains(&to.as_str())
                 && !item.improvements.contains_key(to.as_str())
@@ -261,6 +273,8 @@ impl ProjectArgs {
                 && item.targets.contains(&to.as_str())
             {
                 "skipped (possible credentials)"
+            } else if item.misplaced.contains_key(to.as_str()) {
+                "ready (project folder mismatch, old copy kept)"
             } else if item.targets.contains(&to.as_str()) {
                 "ready"
             } else {
@@ -292,7 +306,8 @@ impl ProjectArgs {
             ready.len(),
             plan.len() - ready.len()
         );
-        if !improved_only && (!previous.is_empty() || !originals.is_empty()) {
+        if !improved_only && !self.misplaced_only && (!previous.is_empty() || !originals.is_empty())
+        {
             println!(
                 "{} with previous copies or originals. Use --copy-again to include them.",
                 previous.len() + originals.len()
@@ -301,6 +316,16 @@ impl ProjectArgs {
     }
 
     pub fn run(mut self, lib: &mut Library, json: bool) -> Result<()> {
+        if self.misplaced_only {
+            ensure!(
+                matches!(self.to.as_str(), "claude" | "qoder-cli"),
+                "--misplaced-only supports Claude Code and Qoder CLI"
+            );
+            ensure!(
+                self.dry_run || self.review.is_some(),
+                "Use --misplaced-only with --dry-run first, then confirm with --review TOKEN."
+            );
+        }
         let codex = super::copy_destination(lib, &self.to, self.profile.as_deref(), json)?;
         self.only.sort();
         let (plan, issues) = self.plan(lib)?;
@@ -368,7 +393,8 @@ impl ProjectArgs {
                 || !previous.is_empty()
                 || !originals.is_empty()
                 || !sensitive.is_empty()
-                || (improved_only && plan.iter().any(|item| item.targets.contains(&to.as_str()))),
+                || ((improved_only || self.misplaced_only)
+                    && plan.iter().any(|item| item.targets.contains(&to.as_str()))),
             "No eligible sessions for this project and destination"
         );
         let mut results = if ready.is_empty() {

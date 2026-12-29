@@ -1011,6 +1011,28 @@ turnraft export claude:UUID --added-only --format html --review TOKEN --output f
 
 `preview` 会打印未脱敏原文。仅想知道条数时用 `copy-check`。把 `TOKEN` 换成上一步的 `token`，导出范围、内容或选项变化后需要重新预演。`--format json` 的新增记录文件包含 `first_record`（从 1 开始的首条记录编号）和 `messages`。
 
+#### 客户端找不到旧副本
+
+Claude Code 和 Qoder CLI 根据项目目录查找会话。旧版 Turnraft 写出的副本可能内容完整，文件却放错了目录。比如项目名包含表情、通过符号链接打开，或路径特别长。
+
+1. 在项目里勾选目标会话，点「核对副本」→「目录不符」。目录和内容分别统计，同一条会话可能同时属于「完整」和「目录不符」。若无法确定目录，请先[核对长路径项目](#核对长路径项目)。
+2. 核实当前项目和配置。切回来源 Agent，选择该项目的原会话，点「复制项目」，选择原来的目标。点「仅选目录不符的 N 条」会清空其他选择。检查列表后再确认。单条复制时也会标记上次副本的目录问题。
+3. 新副本有独立 ID，只包含本次选定的来源内容。旧文件保留在原处，里面新增的对话不会自动合并。如果只剩目标副本，请先在 Turnraft 打开或导出它。
+
+![核对示例项目的会话目录，目录不符但内容完整](folder-zh.png)
+
+快捷选择仅包含能验证为同一来源版本、上次副本内容未变、且本次从原会话直接复制的条目。含疑似凭据、已过滤、经中转、缺失、无法验证或已有续聊的条目需要单独核对。这个选择不会改变默认的去重规则。
+
+```sh
+turnraft copy-check claude:UUID --require-intact --require-project-folder --json
+turnraft copy-project "$PWD" --from codex --to claude --misplaced-only --dry-run --json
+turnraft copy-project "$PWD" --from codex --to claude --misplaced-only --review TOKEN
+```
+
+将 `UUID` 替换为目标会话 ID，`TOKEN` 替换为预览返回的 `review.token`。目标也可换成 `qoder-cli`。`--misplaced-only` 必须先预览，不能与 `--copy-again`、`--improved-only`、`--exclude-all-images` 或 `--hide-sensitive` 同用。原会话、目标内容或目录匹配结果变化后，请重新预览。
+
+`copy-check` 与 `resume` 对可读的 Claude Code 和 Qoder CLI 会话返回 `project_folder`。`matched` 表示目录匹配，`misplaced` 表示目录不符，`unverified` 表示无法核实。目录匹配无法保证客户端已建立索引或已登录。`--require-intact` 只检查历史内容，`--require-project-folder` 要求所有条目目录匹配，对不支持的客户端也会报错。
+
 ### 复制前检查疑似凭据
 
 **[查看图片](inspect-image.png)** 可从会话底部、展开的工具结果或复制确认框打开。选定目标后，每张图都会标明是否保留、附在工具结果文字后或跳过。左右方向键翻页，`+` 和 `-` 缩放，`0` 适应窗口，`Esc` 返回。批量复制时可在查看器中「取消勾选此会话」，也可以在列表中重新勾选。切换目标会重新计算可选会话。

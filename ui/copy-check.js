@@ -29,8 +29,27 @@ function copyCheckInfo(status) {
   }[status];
 }
 
+function projectFolderNotice(status, copy = false) {
+  if (status === "misplaced") return copy
+    ? txt(
+        "副本不在当前项目对应的目录，客户端可能找不到它。核对项目后，可从原会话另建副本。旧副本和其中的续聊会保留。",
+        "The client may miss this copy because it is outside the expected project folder. Check the project before copying from the source again. The old copy and its follow-ups will stay in place.",
+      )
+    : txt(
+        "会话不在当前项目对应的目录，客户端可能找不到它。请核对项目和配置。",
+        "This chat is outside the expected project folder. The client may not find it. Check the project and profile.",
+      );
+  if (status === "unverified") return txt(
+    "无法核对会话目录，请检查项目路径和客户端配置。",
+    "Cannot verify the session folder. Check the workspace and client profile.",
+  );
+  return "";
+}
+
 function copyCheckDetail(check, row) {
   const detail = el("div", "copy-comparison");
+  const notice = projectFolderNotice(check.project_folder, !!check.saved);
+  if (notice) detail.append(el("p", "folder-warning", notice));
   const notes = {
     no_receipt: txt(
       "未找到匹配的本机记录。原会话、移过项目的副本或已续聊的旧版副本都可能出现此情况。",
@@ -110,7 +129,7 @@ function copyCheckDetail(check, row) {
 function renderCopyChecks(panel, rows, checks) {
   const list = el("div", "copy-check-list");
   const single = rows.length === 1;
-  const groups = { intact: 0, different: 0, unknown: 0 };
+  const groups = { intact: 0, different: 0, unknown: 0, misplaced: 0 };
   for (const [i, check] of checks.entries()) {
     const row = rows[i];
     const [label, group] = copyCheckInfo(check.status);
@@ -118,11 +137,17 @@ function renderCopyChecks(panel, rows, checks) {
     const block = el(single ? "section" : "details", "copy-check-entry");
     block.dataset.group = group;
     block.dataset.status = check.status;
+    if (check.project_folder) block.dataset.folder = check.project_folder;
+    if (check.project_folder === "misplaced") groups.misplaced++;
     const line = el(single ? "div" : "summary", "copy-check-label");
     const title = single ? names[row.app] : row.title || t("untitled");
     const name = el("strong", "", title);
     name.title = title;
-    line.append(icon(row.app), name, el("span", "", label));
+    line.append(icon(row.app), name);
+    if (check.project_folder === "misplaced") {
+      line.append(el("span", "folder-label", txt("目录不符", "Wrong folder")));
+    }
+    line.append(el("span", "", label));
     block.append(line);
     if (single) block.append(copyCheckDetail(check, row));
     else {
@@ -141,12 +166,16 @@ function renderCopyChecks(panel, rows, checks) {
       ["intact", txt("完整", "Intact"), groups.intact],
       ["different", txt("有变化", "Different"), groups.different],
       ["unknown", txt("未核实", "Unverified"), groups.unknown],
+      ["misplaced", txt("目录不符", "Wrong folder"), groups.misplaced],
     ]) {
       if (!count && group !== "all") continue;
       const filter = action(title + " " + count, "", () => {
         for (const b of tabs.children) b.setAttribute("aria-pressed", String(b === filter));
-        for (const item of list.children)
-          item.hidden = group !== "all" && item.dataset.group !== group;
+        for (const item of list.children) {
+          item.hidden = group === "misplaced"
+            ? item.dataset.folder !== group
+            : group !== "all" && item.dataset.group !== group;
+        }
         panel.body.scrollTop = 0;
       });
       filter.setAttribute("aria-pressed", String(group === "all"));

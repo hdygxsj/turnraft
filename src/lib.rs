@@ -19,7 +19,7 @@ use history::{Format, Tools};
 pub use image_review::{ImageReview, ImageStatus};
 mod copies;
 pub use copies::check::{CopyAdditions, CopyCheck, CopyCounts, CopyStatus};
-pub use copies::review::{CopyGain, CopyReview, Related};
+pub use copies::review::{CopyGain, CopyReview, FolderIssue, Related};
 mod privacy;
 mod resume;
 pub use config::codex_terminal::{CodexChoice, CodexCopyTarget, CodexResume};
@@ -29,7 +29,7 @@ pub use resume::{OpenCodeResume, ResumeReview};
 mod project;
 mod scan;
 use scan::Scan;
-pub use scan::ScanIssues;
+pub use scan::{ProjectFolder, ScanIssues};
 mod stores;
 pub mod teams;
 pub use project::{

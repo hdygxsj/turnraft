@@ -3,6 +3,16 @@
 use super::*;
 use std::collections::{hash_map::Entry, BTreeMap};
 
+/// Whether the transcript sits in the folder derived from its recorded project.
+/// This does not assert that a particular client has indexed the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolder {
+    Matched,
+    Misplaced,
+    Unverified,
+}
+
 /// Count failures by source and reason. Never include paths, keys or OS errors.
 #[derive(Default, Serialize)]
 #[serde(transparent)]
@@ -136,6 +146,32 @@ impl<'a> Scan<'a> {
             .context("Duplicate session ID. Resolve the duplicate files first.")?;
         check_directories(&file.path, &self.lib.homes[file.app.name()])?;
         Ok(file)
+    }
+
+    // Reuse the exact same folder resolver as the writer. A Qoder transcript
+    // can also be nested inside a legacy transcript/ subdirectory.
+    pub fn project_folder(&mut self, key: &str, project: &Path) -> Option<ProjectFolder> {
+        let (agent, _) = key.split_once(':')?;
+        if !matches!(agent, "claude" | "qoder-cli") {
+            return None;
+        }
+        let home = self.lib.homes.get(agent)?;
+        let file = self.file(key).ok()?;
+        let app = file.app;
+        let relative = file.path.strip_prefix(home.join(app.root())).ok()?;
+        let actual = relative.components().next()?.as_os_str().to_owned();
+        if !project.is_absolute() || project.parent().is_none() || !project.is_dir() {
+            return Some(ProjectFolder::Unverified);
+        }
+        let expected = self
+            .folders
+            .entry((app.name(), project.to_owned()))
+            .or_insert_with(|| app.project_folder(home, project));
+        Some(match expected {
+            Some(folder) if folder.as_os_str() == actual => ProjectFolder::Matched,
+            Some(_) => ProjectFolder::Misplaced,
+            None => ProjectFolder::Unverified,
+        })
     }
 
     // Check only the referenced JSONL summaries. For SQLite-backed

@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -45,6 +46,28 @@ def check(cli, root, length):
     listing = run("qodercli", "--list-sessions")
     assert copy["id"] in listing and PAIRS[0][1] in listing, "Missing copy in Qoder CLI"
     assert path.read_bytes() == original and Path(copy["project"]) == alias
+    if not length:
+        # Reproduce the old one-dash-per-code-point folder for the emoji.
+        folder = profile / "projects" / re.sub("[^a-zA-Z0-9]", "-", str(project))
+        folder.mkdir()
+        old = folder / Path(copy["path"]).name
+        Path(copy["path"]).rename(old)
+        assert copy["id"] not in run("qodercli", "--list-sessions")
+        history = old.read_bytes()
+        key = "qoder-cli:" + copy["id"]
+        result = json.loads(run(cli, "copy-check", key, "--require-intact", "--json"))[0]
+        assert result["status"] == "match" and result["project_folder"] == "misplaced"
+        assert json.loads(run(cli, "resume", key, "--json"))["project_folder"] == "misplaced"
+        batch = [cli, "copy-project", alias, "--from", "codex", "--to", "qoder-cli",
+                 "--misplaced-only", "--json"]
+        selection = json.loads(run(*batch, "--dry-run"))
+        assert selection["selected"] == ["codex:" + session]
+        report = json.loads(run(*batch, "--review", selection["review"]["token"]))
+        new = report["results"][0]["receipt"]
+        assert new["id"] != copy["id"] and new["id"] in run("qodercli", "--list-sessions")
+        assert json.loads(run(*batch, "--dry-run"))["selected"] == []
+        assert old.read_bytes() == history and path.read_bytes() == original
+        print("Qoder CLI found the replacement. Original and old copy preserved")
     print("Qoder CLI listed the copied ID and title via a symlink,", length or "emoji", "case")
 
 

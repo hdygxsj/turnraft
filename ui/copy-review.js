@@ -271,7 +271,9 @@ function singleCopyReview(row, plan, refresh, { hiding: savedHiding, changed, pe
     line.dataset.status = item.status;
     const info = el("div");
     info.append(el("strong", "", label), el("span", "", status[item.status]));
-    if (!origin && item.id && item.status === "changed") {
+    if (item.folder_issue)
+      info.append(el("span", "folder-label", txt("目录不符", "Wrong folder")));
+    if (!origin && item.id && (item.status === "changed" || item.folder_issue)) {
       const check = action(txt("核对副本", "Verify copy"), "verify-previous", () =>
         verifyCopies([{ key: to + ":" + item.id, app: to }]),
       );
@@ -369,6 +371,10 @@ function singleCopyReview(row, plan, refresh, { hiding: savedHiding, changed, pe
     records.hidden = false;
     if (review.original) records.append(related(to, review.original, true));
     if (review.previous) records.append(related(to, review.previous, false));
+    if (review.previous?.folder_issue) records.append(el("div", "repeat-notice", txt(
+      "客户端可能找不到上次副本。另建副本会使用当前项目目录，只复制来源内容。",
+      "The client may not find the previous copy. A new copy uses the current project folder and includes only the source history.",
+    )));
     if (review.gain) records.append(el("div", "copy-gain", copyGainText(review.gain)));
     if (sensitive) records.append(credentialLocations(row, plan), option());
     if (hiding) {
@@ -455,6 +461,7 @@ function projectRepeatReview(project, to, task, choices) {
           const id = previous ? p.copies[to] : p.originals[to];
           if (!review?.token || !row || row.id !== id ||
               (!previous && review.previous) ||
+              (previous && row.folder_issue !== p.misplaced?.[to]) ||
               (row.status !== "not_listed") !== p.listed[to]) {
             throw new Error("Copy record changed");
           }

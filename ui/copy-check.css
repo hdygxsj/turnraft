@@ -35,6 +35,7 @@
 }
 .copy-check .desk-body p.copy-check-note { font-size: 12px; }
 .copy-check-filters {
+  flex-wrap: wrap;
   position: sticky;
   z-index: 1;
   top: 0;
@@ -73,6 +74,7 @@ summary.copy-check-label::-webkit-details-marker { display: none; }
 .copy-check-label svg { color: var(--muted); }
 .copy-check-entry[open] .copy-check-label svg { transform: rotate(90deg); }
 .copy-check-label strong {
+  min-width: 0;
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -81,6 +83,9 @@ summary.copy-check-label::-webkit-details-marker { display: none; }
 }
 .copy-check-label span { color: var(--muted); font-weight: 550; }
 .copy-check-entry[data-group=intact] .copy-check-label span { color: var(--green); }
+.copy-check-entry[data-folder=misplaced] .copy-check-label span.folder-label,
+.related-copy span.folder-label,
+.copy-record small.folder-label,
 .copy-check-entry[data-group=different] .copy-check-label span,
 .copy-check .desk-body .copy-diff { color: var(--hint); }
 .copy-check-entry[open] .copy-comparison { margin: 0 2px 16px 27px; }
@@ -101,6 +106,12 @@ section.copy-check-entry .copy-comparison { margin-top: 15px; }
 .copy-comparison tr > :first-child { text-align: left; }
 .copy-comparison thead th { color: var(--muted); font-size: 12px; }
 .copy-comparison tbody tr > * { border-top: 1px solid var(--rule); }
+.copy-check .desk-body p.folder-warning, .resume-review p.folder-warning {
+  color: var(--hint);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0 0 12px;
+}
 .copy-check .copy-comparison table + p { margin-top: 8px; }
 
 .related-copy button.verify-previous {

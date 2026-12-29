@@ -183,6 +183,16 @@ fn print_messages(messages: &[turnraft::Message]) {
     }
 }
 
+fn print_folder_check(folder: Option<turnraft::ProjectFolder>) {
+    use turnraft::ProjectFolder::*;
+    match folder {
+        Some(Matched) => println!("  Project folder matches the recorded workspace."),
+        Some(Misplaced) => println!("  Project folder mismatch. The client may not find this chat. Check the workspace before creating a new copy from the source."),
+        Some(Unverified) => println!("  Could not verify the project folder. Check the workspace and client profile."),
+        None => (),
+    }
+}
+
 fn print_copy_check(number: usize, check: &turnraft::CopyCheck) {
     use turnraft::CopyStatus::*;
     let label = match check.status {
@@ -194,6 +204,7 @@ fn print_copy_check(number: usize, check: &turnraft::CopyCheck) {
         Unavailable => "Could not read the session or receipt",
     };
     println!("#{number}  {label}");
+    print_folder_check(check.project_folder);
     let line = |name: &str, row: turnraft::CopyCounts| {
         println!(
             "  {name}: {} records ({} messages, {} calls, {} results), {} images",
@@ -363,6 +374,9 @@ enum Command {
         /// Exit with an error if any copied history cannot be confirmed intact
         #[arg(long)]
         require_intact: bool,
+        /// Also require every Claude Code or Qoder CLI project folder to match. Reject other clients.
+        #[arg(long)]
+        require_project_folder: bool,
     },
     /// Review a native terminal session. Only --review launches the interactive client
     Resume {
@@ -444,6 +458,7 @@ fn main() -> Result<()> {
         Command::CopyCheck {
             sessions,
             require_intact,
+            require_project_folder,
         } => {
             let checks = lib.check_copies(&sessions)?;
             if args.json {
@@ -452,6 +467,12 @@ fn main() -> Result<()> {
                 for (i, check) in checks.iter().enumerate() {
                     print_copy_check(i + 1, check);
                 }
+            }
+            if require_project_folder {
+                ensure!(
+                    checks.iter().all(|c| c.project_folder == Some(turnraft::ProjectFolder::Matched)),
+                    "Could not verify every project folder. Only Claude Code and Qoder CLI are supported. No session was modified."
+                );
             }
             if require_intact {
                 ensure!(
@@ -485,6 +506,7 @@ fn main() -> Result<()> {
                     println!("Project: {}", plan.project.display());
                     println!("Storage: {}", plan.storage.display());
                     println!("Client: {}", plan.program.display());
+                    print_folder_check(plan.project_folder);
                     if let Some(route) = &plan.codex {
                         if !route.profiles.is_empty() {
                             println!("Available Codex profiles: {}", route.profiles.join(", "));

@@ -510,6 +510,8 @@ function launchChat(r, initialProfile = "") {
         locations.append(el("dt", "", label), path);
       }
       x.body.replaceChildren(header);
+      const folderNotice = projectFolderNotice(plan.project_folder);
+      if (folderNotice) x.body.append(el("p", "folder-warning", folderNotice));
       if (plan.codex || plan.opencode) {
         const route = plan.codex ? resumeCodex(plan.codex, (name) => {
           profile = name;

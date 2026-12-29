@@ -745,3 +745,62 @@ fn desktop_choice_is_verified_before_the_batch_and_again_before_publishing() {
     let receipt = lib.migrate(&key, "codex", &plan.version).unwrap();
     assert!(receipt.resume.contains("--profile office"));
 }
+
+#[test]
+fn project_folder_check_is_independent_of_content_and_invalidates_old_launch() {
+    let f = Fixture::new();
+    for agent in ["claude", "qoder-cli"] {
+        let copy = f.json(&["copy", &f.key, "--to", agent]);
+        let key = format!("{agent}:{}", copy["id"].as_str().unwrap());
+        let path = PathBuf::from(copy["path"].as_str().unwrap());
+        let review = f.json(&["resume", &key]);
+        assert_eq!(review["project_folder"], "matched");
+        let token = review["token"].as_str().unwrap();
+        let other = path.parent().unwrap().with_file_name("previous-location");
+        fs::create_dir(&other).unwrap();
+        let moved = other.join(path.file_name().unwrap());
+        fs::rename(&path, &moved).unwrap();
+        let check = f.json(&["copy-check", &key, "--require-intact"]);
+        assert_eq!(check[0]["status"], "match");
+        assert_eq!(check[0]["project_folder"], "misplaced");
+        let output = f
+            .command()
+            .args(["copy-check", &key, "--json", "--require-project-folder"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            !text.contains("previous-location")
+                && !text.contains(&key)
+                && !text.contains("private")
+        );
+        let plan = f.json(&["resume", &key]);
+        assert_eq!(plan["project_folder"], "misplaced");
+        f.denied(
+            f.command()
+                .args(["resume", &key, "--review", token])
+                .output()
+                .unwrap(),
+            "expired",
+        );
+        fs::rename(&moved, &path).unwrap();
+        assert_eq!(
+            f.json(&["copy-check", &key, "--require-project-folder"])[0]["project_folder"],
+            "matched"
+        );
+        fs::remove_dir(&f.project).unwrap();
+        assert_eq!(
+            f.json(&["copy-check", &key])[0]["project_folder"],
+            "unverified"
+        );
+        fs::create_dir(&f.project).unwrap();
+    }
+    f.denied(
+        f.command()
+            .args(["copy-check", &f.key, "--require-project-folder"])
+            .output()
+            .unwrap(),
+        "Only Claude Code",
+    );
+}

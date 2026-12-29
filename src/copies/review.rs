@@ -13,8 +13,19 @@ pub struct CopyReview {
     pub original: Option<Related>,
 }
 
+/// Advice only. Creating a separate copy always needs explicit selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderIssue {
+    Recreate,
+    Changed,
+    Review,
+}
+
 #[derive(Serialize)]
 pub struct Related {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_issue: Option<FolderIssue>,
     pub id: Option<String>,
     pub status: &'static str,
     #[serde(skip)]
@@ -134,6 +145,7 @@ impl Route {
             .map(|hash| scan.original(app, hash, project));
         let mut inspect = |id: Option<String>, original: bool| -> Result<Related> {
             let mut row = Related {
+                folder_issue: None,
                 id,
                 status: "not_listed",
                 revision: None,
@@ -142,7 +154,11 @@ impl Route {
                 return Ok(row);
             };
             row.status = "unverified";
-            let Ok((chat, _)) = scan.inspect(&format!("{app}:{id}")) else {
+            let key = format!("{app}:{id}");
+            if !original && scan.project_folder(&key, project) == Some(ProjectFolder::Misplaced) {
+                row.folder_issue = Some(FolderIssue::Review);
+            }
+            let Ok((chat, _)) = scan.inspect(&key) else {
                 return Ok(row);
             };
             if chat.project != *project {
@@ -172,6 +188,19 @@ impl Route {
                 gain = CopyGain::compared_to(&plan.preservation[app], &chat);
             }
             row.status = if same { "unchanged" } else { "changed" };
+            if row.folder_issue.is_some() {
+                if !same {
+                    row.folder_issue = Some(FolderIssue::Changed);
+                } else if family.depth == 0
+                    && plan.privacy.records == 0
+                    && plan.hidden_records == 0
+                    && plan.excluded.is_empty()
+                {
+                    // A descendant may have lost records along the way.
+                    // Only the unchanged original can be selected in bulk.
+                    row.folder_issue = Some(FolderIssue::Recreate);
+                }
+            }
             Ok(row)
         };
         let previous = previous_id.map(|id| inspect(Some(id), false)).transpose()?;

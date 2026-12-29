@@ -3318,3 +3318,107 @@ fn long_qoder_folder_requires_unique_evidence_and_fresh_review() {
     assert_eq!(batch_result(cmd().arg("--dry-run"))["would_create"], true);
     assert_eq!(fs::read(&source).unwrap(), original);
 }
+
+#[test]
+fn misplaced_selection_requires_fresh_approval_and_preserves_old_files() {
+    let s = Store::new();
+    let (key, source) = s.sample();
+    let original = fs::read(&source).unwrap();
+    let old_dir = s.claude.join("projects/old");
+    fs::create_dir_all(&old_dir).unwrap();
+    let move_copy = |k: &str| {
+        let copy = batch_result(&mut single_cli(&s, k, "claude"));
+        let path = PathBuf::from(copy["path"].as_str().unwrap());
+        let old = old_dir.join(path.file_name().unwrap());
+        fs::rename(&path, &old).unwrap();
+        (
+            path,
+            old,
+            format!("claude:{}", copy["id"].as_str().unwrap()),
+        )
+    };
+    let (path, old, dest) = move_copy(&key);
+    let bytes = fs::read(&old).unwrap();
+    let (changed, _) = s.sample();
+    let (_, edited, _) = move_copy(&changed);
+    let content = fs::read_to_string(&edited)
+        .unwrap()
+        .replace("第一段", "private-change");
+    fs::write(&edited, &content).unwrap();
+    let (secret, _) = s.add(
+        "codex",
+        vec![s.meta(), item("user", "API_KEY=private-marker-87")],
+    );
+    move_copy(&secret);
+    let (correct, _) = s.sample();
+    batch_result(&mut single_cli(&s, &correct, "claude"));
+    let (missing, _) = s.sample();
+    let (_, deleted, _) = move_copy(&missing);
+    fs::remove_file(deleted).unwrap();
+    let (fresh, _) = s.sample();
+    let batch = |args: &[&str]| batch_result(batch_command(&s).arg("--misplaced-only").args(args));
+    let plan = batch(&["--dry-run"]);
+    assert_eq!(plan["selected"], json!([key]));
+    assert!(!plan.to_string().contains("private-"));
+    let row = |key: &str| {
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .unwrap()
+    };
+    assert_eq!(row(&key)["misplaced"]["claude"], "recreate");
+    assert_eq!(row(&changed)["misplaced"]["claude"], "changed");
+    assert_eq!(row(&secret)["misplaced"]["claude"], "review");
+    for other in [&correct, &missing, &fresh] {
+        assert!(row(other)["misplaced"].is_null());
+    }
+    let token = plan["review"]["token"].as_str().unwrap();
+    let single = batch_result(single_cli(&s, &key, "claude").arg("--dry-run"));
+    assert_eq!(single["review"]["previous"]["folder_issue"], "recreate");
+    for flag in [
+        "--copy-again",
+        "--improved-only",
+        "--exclude-all-images",
+        "--hide-sensitive",
+    ] {
+        assert!(!batch_command(&s)
+            .args(["--misplaced-only", "--dry-run", flag])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert!(!batch_command(&s)
+        .arg("--misplaced-only")
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::rename(&old, &path).unwrap();
+    let stale = batch_command(&s)
+        .args(["--misplaced-only", "--review", token])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("preview expired"));
+    assert!(!single_cli(&s, &key, "claude")
+        .args(["--review", single["review"]["token"].as_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::rename(&path, &old).unwrap();
+    let confirmed = batch(&["--review", token]);
+    let new = &confirmed["results"][0]["receipt"];
+    assert_ne!(format!("claude:{}", new["id"].as_str().unwrap()), dest);
+    assert_eq!(
+        PathBuf::from(new["path"].as_str().unwrap()).parent(),
+        path.parent()
+    );
+    assert_eq!(batch(&["--dry-run"])["ready"], 0);
+    assert_eq!(fs::read(old).unwrap(), bytes);
+    assert_eq!(fs::read(source).unwrap(), original);
+    assert_eq!(fs::read_to_string(edited).unwrap(), content);
+}

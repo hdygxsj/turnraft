@@ -97,6 +97,9 @@ impl CopyArgs {
                         r.id.as_deref().unwrap_or("unknown").escape_debug(),
                         r.status
                     );
+                    if r.folder_issue.is_some() {
+                        super::print_folder_check(Some(turnraft::ProjectFolder::Misplaced));
+                    }
                 }
             }
         }
