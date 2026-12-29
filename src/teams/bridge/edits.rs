@@ -5,7 +5,7 @@ use super::*;
 const CHAT_ONLY: &str = "Invalid task edit: chat approval only";
 const CHANGED: &str = "Invalid task edit: pending assignment changed";
 
-fn valid_task(text: &str) -> bool {
+pub(super) fn valid_task(text: &str) -> bool {
     !text.trim().is_empty() && !text.contains('\0') && text.len() <= 8192
 }
 
@@ -195,8 +195,15 @@ mod tests {
             reason: "failed".into(),
         })
         .unwrap();
-        chat.delegate(&job.team, "codex:3".into(), "first".into(), Some(1), vec![])
-            .unwrap();
+        chat.delegate(
+            &job.team,
+            "codex:3".into(),
+            "first".into(),
+            Some(1),
+            vec![],
+            None,
+        )
+        .unwrap();
         job.check_approval(false, false).unwrap();
         let task = "  revised\n";
         let mut edit = Some(task.to_owned());

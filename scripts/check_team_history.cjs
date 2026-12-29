@@ -59,8 +59,14 @@ async function check(browser, en) {
     team,
     version: "v1",
     state: "done",
-    chat: { events },
-    desktop: { messages: [{ type: "user", text: "Desktop continuation", after: 41 }] },
+    chat: {
+      events, help_for: {2:1},
+      help_requests: {1:{role:"Regression tester", task:"Test " + "x".repeat(8187)}},
+    },
+    desktop: { messages: [
+      { type: "user", text: "Desktop continuation", after: 41 },
+      ...Array.from({length:90}, (_, i) => ({ type:"reply", text:"Native note " + i, after:60 })),
+    ] },
   };
   const page = await browser.newPage({
     locale: local("zh-CN", "en-US"),
@@ -159,7 +165,7 @@ async function check(browser, en) {
     getSelection().removeAllRanges();
     getSelection().addRange(range);
   });
-  await active.locator(".member-quote").click();
+  await active.locator(":scope > .member-quote").click();
   const quoted = await draft.inputValue();
   assert(quoted.startsWith("Unsent draft\n\nClaude Code"));
   assert(quoted.includes("#1") && quoted.endsWith("> " + excerpt));
@@ -179,8 +185,19 @@ async function check(browser, en) {
   await input.fill(word);
   await hits.nth(3).locator("mark").waitFor();
   await hits.nth(2).click();
-  await active.locator(".member-quote").click();
+  await active.locator(":scope > .member-quote").click();
   assert((await draft.inputValue()).endsWith("> " + report.replace("\n", "\n> ")));
+  const saved = await draft.inputValue();
+  assert(await active.locator(".team-help").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  const helper = page.locator('.team-call[open][data-call="2"]');
+  assert.equal(await helper.count(), 0);
+  await active.locator(".team-help-link").click();
+  await helper.locator("summary").waitFor();
+  assert.equal(await active.count(), 0);
+  await helper.locator(".team-help-link").press("Enter");
+  assert(await active.locator(".team-help").evaluate(n => n === document.activeElement));
+  assert.equal(await draft.inputValue(), saved);
+  assert.equal(await rows.count(), 80);
   assert.deepEqual(sent, []);
   assert.deepEqual(errors, []);
   await page.close();

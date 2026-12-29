@@ -4,6 +4,7 @@
 // inside its assignment, even when that pair straddles the page boundary.
 function teamHistoryEntries(job) {
   const events = job.chat.events;
+  const calls = new Map();
   const desktop = new Map();
   for (const msg of job.desktop?.messages || []) {
     if (msg.type !== "user" && msg.type !== "reply") continue;
@@ -31,7 +32,20 @@ function teamHistoryEntries(job) {
         : null;
     const role = event.type === "delegate" &&
       (job.chat.assignment_scopes?.[event.call]?.role || job.chat.invites?.[event.call]?.role);
-    entries.push({ event, index: i, report, role });
+    const entry = { event, index: i, report, role };
+    if (event.type === "user") calls.clear();
+    if (event.type === "delegate") {
+      const request = report && job.chat.help_requests?.[event.call];
+      if (typeof request?.role === "string" && typeof request.task === "string")
+        entry.help = { role: request.role, task: request.task, responses: [] };
+      const source = calls.get(job.chat.help_for?.[event.call]);
+      if (source?.entry.help && source.entry.event.to !== event.to) {
+        source.entry.help.responses.push({index: entries.length, call: event.call, member: event.to});
+        entry.requester = {index: source.index, call: source.entry.event.call, member: source.entry.event.to};
+      }
+      calls.set(event.call, {index:entries.length, entry});
+    }
+    entries.push(entry);
   }
   return entries;
 }
@@ -42,16 +56,19 @@ function teamHistoryHits(entries, term, scope) {
   const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
   const hits = [];
   for (let i = entries.length - 1; i >= 0; i--) {
-    const { event, external, report, role } = entries[i];
+    const { event, external, report, role, help } = entries[i];
     const assignment = event.type === "delegate";
     if (scope === "external" && !external) continue;
     if (scope === "assignments" && !assignment) continue;
+    if (scope === "help" && !help) continue;
     if (scope.startsWith("member:") && (!assignment || scope.slice(7) !== event.to)) continue;
-    const fields = assignment
+    const fields = scope === "help" && !term ? [["helpTask", help.task]] : assignment
       ? [
           ["report", report],
-          ["task", event.task],
-          ["role", term && role],
+          ["task", scope !== "help" && event.task],
+          ["role", scope !== "help" && term && role],
+          ["helpRole", term && help?.role],
+          ["helpTask", term && help?.task],
         ]
       : [["text", event.text]];
     for (const [field, value] of fields) {
@@ -85,12 +102,13 @@ function teamQuoteText(draft, label, message) {
   return new TextEncoder().encode(next).length <= 32768 ? next : null;
 }
 
-function teamQuoteButton(job, member, call, text, number, panel) {
+function teamQuoteButton(job, member, call, text, {number, panel, help} = {}) {
   const warn = (msg) => {
     if (panel) panel.error.textContent = msg;
     else feedback(msg);
   };
-  const add = action(txt("引用到草稿", "Quote in draft"), "team-path member-quote", () => {
+  const caption = help ? txt("引用求助", "Quote request") : txt("引用到草稿", "Quote in draft");
+  const add = action(caption, "team-path member-quote", () => {
     const box = teamComposer(job);
     if (!box)
       return warn(txt("主对话已更新，请重新打开。", "The lead chat changed. Reopen this view."));
@@ -112,7 +130,7 @@ function teamQuoteButton(job, member, call, text, number, panel) {
       instanceName(member) +
       txt(" · 指派 #", " · Assignment #") +
       call +
-      (number == null
+      (help ? txt(" · 求助", " · Help request") : number == null
         ? txt(" · 成员报告", " · Report")
         : txt(" · 后续回复 #", " · Follow-up #") + number) +
       (partial ? txt(" · 节选", " · Excerpt") : "");
@@ -153,6 +171,7 @@ function teamHistoryDialog(job, main, entries, navigate) {
   );
   const choices = [["all", txt("全部内容", "All messages")]];
   if (members.size) choices.push(["assignments", txt("指派与报告", "Tasks and reports")]);
+  if (entries.some(e => e.help)) choices.push(["help", txt("成员求助", "Help requests")]);
   if (entries.some((e) => e.external)) choices.push(["external", txt("来自 Codex", "From Codex")]);
   for (const member of members) choices.push(["member:" + member, instanceName(member)]);
   const scope = picker(choices, initial.scope, reset, { label: txt("查找范围", "Search scope") });
@@ -187,6 +206,8 @@ function teamHistoryDialog(job, main, entries, navigate) {
           instanceBadge(event.to),
           txt("指派 #", "Assignment #") + event.call,
           el("span", "", field === "role" ? txt("职责", "Role")
+            : field === "helpRole" ? txt("需要的专长", "Requested role")
+            : field === "helpTask" ? txt("求助", "Help request")
             : field === "task" ? txt("任务", "Task") : txt("报告", "Report")),
         );
       } else {
@@ -305,7 +326,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     for (let i = from; i < to; i++) {
       if (entries[i].external && (i === from || !entries[i - 1].external))
         batch.append(el("div", "team-external-label", txt("来自 Codex", "From Codex")));
-      renderEntry(batch, entries[i]);
+      renderEntry(batch, entries[i], jumpToAssignment);
       batch.lastElementChild.dataset.entry = i;
     }
     return batch;
@@ -327,12 +348,27 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     earlier.after(page(start, end));
     sync();
   }
+  // Following a help link should preserve the recipient's pending choices.
+  // Replace the current window only when a page boundary separates the pair.
+  function jumpToAssignment(index, source) {
+    if (index < start || index >= end) {
+      main.dataset.paged = "1";
+      replaceWindow(Math.max(0, Math.min(index - size / 2, entries.length - size)));
+    }
+    const row = main.querySelector('[data-entry="' + index + '"]');
+    row.open = true;
+    const target = row.querySelector(source ? ".team-help" : "summary");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+  }
   function navigate(hit) {
     main.dataset.paged = "1";
     replaceWindow(Math.max(0, Math.min(hit.index - size / 2, entries.length - size)));
     const row = main.querySelector('[data-entry="' + hit.index + '"]');
     const target =
-      hit.field === "report"
+      hit.field === "helpRole" ? row.querySelector(".team-help-role")
+        : hit.field === "helpTask" ? row.querySelector(".team-help-task")
+        : hit.field === "report"
         ? row.querySelector(".team-report")
         : hit.field === "task"
           ? row.querySelector(".team-text")

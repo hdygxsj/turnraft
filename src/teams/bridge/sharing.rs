@@ -171,8 +171,15 @@ mod tests {
         chat.events.push(Event::Stopped {
             reason: "failed".into(),
         });
-        chat.delegate(&job.team, "codex:3".into(), "check".into(), Some(2), vec![])
-            .unwrap();
+        chat.delegate(
+            &job.team,
+            "codex:3".into(),
+            "check".into(),
+            Some(2),
+            vec![],
+            None,
+        )
+        .unwrap();
         assert!(chat.take_delivery(once).is_err());
         assert!(chat.shared_reports.is_empty());
         let fresh = job.approve_reports(&[1]).unwrap();

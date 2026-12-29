@@ -1,8 +1,8 @@
-# Turnraft 0.125.0 预览
+# Turnraft 0.126.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.125.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.126.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,8 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[查看成员求助](guide.md#成员请求协助)。** 0.126.0 起，成员可以向主 Agent 说明卡点和需要的专长。在求助报告与关联的指派间跳转，确认后再交给下一位成员。
+
 - **[派发前修改任务](guide.md#修改待确认的任务)。** 0.125.0 起，待确认的指派、子 Agent 邀请和重派都能改正文。确认前可恢复原文，之后可查看两版内容。命令行用 `teams approve --task-stdin` 读取替换正文。
 
 - **找回旧副本。** Claude Code 或 Qoder CLI 里看不到会话时，先查看[核对副本 → 目录不符](guide.md#客户端找不到旧副本)。旧文件不会自动移动。重新复制会生成独立会话，不会合并旧副本里的续聊。0.59.0 的副本缺少分隔原文与续聊的记录，无法单独导出新增内容。
@@ -35,7 +37,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.125.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.126.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -55,6 +57,8 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 3. **Refresh scripted previews.** Discard old copy approvals. For one chat, run `copy --dry-run`, then replace `--dry-run` with `--review TOKEN`, keeping the same filters and image options. Running `copy` directly can still write immediately.
 
 ### What to try next
+
+- **[Follow a help request](team-help-en.png).** In 0.126.0, a member can ask the lead for help. Jump from the request to the proposed handoff and review it before anyone starts work.
 
 - **[Edit tasks before approval](task-edit-en.png).** In 0.125.0, you can revise pending assignments, invitations and reassignments. Compare the proposal and approved task in the chat history. The CLI reads replacement text with `teams approve --task-stdin`.
 

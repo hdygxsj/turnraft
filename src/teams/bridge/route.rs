@@ -107,6 +107,7 @@ impl Conversation {
         else {
             bail!("No pending delegation");
         };
+        self.check_help_target(prior, self.help_for.get(call).copied(), to, *retry_of)?;
         if let Some(original) = retry_of {
             // A retry may override the requested recipient only for the
             // exact failed task, not by adding a retry flag to a proposal.

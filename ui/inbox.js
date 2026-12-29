@@ -106,11 +106,13 @@ function logTeamNotice(job) {
   const call = reviewCall(job);
   const label = call && job.chat.invites?.[call]
     ? txt("待确认邀请", "Review invitation") : teamStatus(job.state, job.chat);
+  const context = call && job.chat.help_for?.[call]
+    ? txt("成员求助", "Help request") : t("teams");
   // Only text goes to the desktop pet and system notifications. Keep names
   // in the inbox and never persist the task, model reply or run version here.
   publishNotices([
     {
-      text: t("teams") + " · " + label,
+      text: context + " · " + label,
       kind: call !== null ? "review" : job.state === "failed" ? "warn" : "ok",
       teamName: job.team.name,
       teamId: job.team.id,

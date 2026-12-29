@@ -183,11 +183,11 @@ def run(*args, legacy=False, stdin=None):
     return json.loads(result.stdout)
 
 
-def current_context(name):
+def current_context(name, index=-1):
     # A resumed Codex request includes earlier untrusted context in history.
     # Only inspect the inputs after the previous model answer.
     values = []
-    for item in reversed(requests[-1]["input"]):
+    for item in reversed(requests[index]["input"]):
         if item.get("role") == "assistant":
             break
         if item.get("name") == name:
@@ -955,20 +955,19 @@ def native_report_handoff():
     ]
     before = len(requests)
 
-    def delegate(n, share=None):
+    def delegate(n, share=None, **options):
         to, task, _ = calls[n - 1]
-        decision = dict(protocol="turnraft/v1", type="delegate", to=to, task=task)
+        decision = dict(protocol="turnraft/v1", type="delegate", to=to, task=task, **options)
         if share:
             decision["share_reports"] = share
         return json.dumps(decision)
 
     def check_assignment(n, shared):
-        items = requests[before + 2 * n - 1]["input"]
+        index = before + 2 * n - 1
+        items = requests[index]["input"]
         # Codex serializes untrusted additionalContext as tool output, apart
         # from the member's own task. Read the actual local model input.
-        (context,) = (item for item in items if item.get("name") == "turnraft_assignment")
-        assert context["type"] == "function_call_output"
-        data = json.loads(context["output"])
+        data, = current_context("turnraft_assignment", index)
         assert data["call"] == n and data["to"] == calls[n - 1][0]
         assert ("reports" in data) == bool(shared)
         assert data.get("reports", []) == [
@@ -1047,24 +1046,57 @@ def native_report_handoff():
     check_native_threads(done, prompt, calls, lead_turns=5)
     assert ports[before:] == [srv.server_port] * 5 + [second.server_port] * 2 + [srv.server_port] * 2
 
-    # A new user turn on the same thread cannot forward an old report.
-    replies.append(delegate(1))
-    later = run("say", job_id, "Start a fresh inspection", "--version", done["version"])
+    # A help request must interrupt auto even for a fixed member with no
+    # attachment proposal. Only the next lead decision gets the suggestion.
+    suggestion = dict(role="Mooring specialist", task="Inspect the help-only cleat.")
+    text = "Verified the post. The load limit is unclear."
+    request = json.dumps(dict(protocol="turnraft/v1", type="help", text=text, **suggestion))
+    replies.extend([delegate(1), request, delegate(2, help_for=5)])
+    later = run("say", job_id, "Start a fresh inspection", "--version", done["version"], "--auto")
+    assert later["state"] == "review" and not later["chat"]["auto"]
+    assert len(requests) == before + 12 and not replies
+    report = {"type": "report", "call": 5, "from": "codex:2", "text": text}
+    assert later["chat"]["events"][-2] == report and current_context("turnraft_report") == [report]
+    assert later["chat"]["help_requests"] == {"5": suggestion}
+    assert later["chat"]["help_for"] == {"6": 5}
+    team_input, = current_context("turnraft_team")
+    assert team_input["help_request"] == {"call": 5, "from": "codex:2", **suggestion}
     assert not current_context("turnraft_approved_task")
     assert later["chat"]["original_tasks"] == {"4": proposal}
+    # Help does not grant access to reports from earlier turns.
     approval = ["approve", job_id, "--version", later["version"]]
     assert command(*approval, "--share-reports", "1").returncode
-    assert len(requests) == before + 10 and run("show", job_id)["version"] == later["version"]
+    assert len(requests) == before + 12 and run("show", job_id)["version"] == later["version"]
     replies.extend(["New inspection", "Done"])
-    fresh = run(*approval)
+    fresh = run(*approval, "--share-reports", "5")
     assert fresh["state"] == "done" and fresh["chat"]["original_tasks"] == {"4": proposal}
     assert not current_context("turnraft_approved_task")
-    assert fresh["chat"]["events"][-3]["task"] == calls[0][1]
+    assert fresh["chat"]["events"][-3]["task"] == calls[1][1]
+    assert fresh["chat"]["shared_reports"]["6"] == [5]
+    team_input, = current_context("turnraft_team")
+    assert "help_request" not in team_input
+    assignment, = current_context("turnraft_assignment", -2)
+    assert assignment["call"] == 6 and assignment["to"] == "codex:3"
+    assert assignment["reports"] == [{"call": 5, "from": "codex:2", "text": text}]
+    assert not {"help_request", "help_requests", "help_for"} & assignment.keys()
+    assert all(value not in str(team_input) for value in suggestion.values())
     assert not any(marker in str(requests[-2]["input"])
                    for marker in ("jetty-marker", "untrusted-marker", "survey-marker", "Audit complete",
-                                  "复核泊位", "proposal-only-marker"))
-    assert not replies and credentials[before:] == [None] * 12
-    print("Native edits and report sharing bound gateway approval, preserved exact input and stayed scoped to one call")
+                                  "复核泊位", "proposal-only-marker", *suggestion.values()))
+
+    # Codex must still recognize the original structured reply when it
+    # resumes the member's native thread for a private question.
+    history = run("member-history", job_id, "--call", "5", "--review-settings")
+    assert history["thread_id"] == fresh["chat"]["codex_threads"]["5"] and not history["turns"]
+    replies.append("Private clarification")
+    private = run("member-say", job_id, "--call", "5", "Explain privately", "--confirm-settings",
+                  "--version", history["member_version"])
+    assert private["thread_id"] == history["thread_id"] and private["total"] == 1
+    assert private["turns"][0]["messages"][-1] == dict(type="reply", text="Private clarification")
+    assert all(value in str(requests[-1]["input"]) for value in suggestion.values())
+    assert run("show", job_id) == fresh
+    assert not replies and credentials[before:] == [None] * 15
+    print("Native approval scoped edits and reports, help paused auto and private replies stayed in the original thread")
 
 
 native_report_handoff()

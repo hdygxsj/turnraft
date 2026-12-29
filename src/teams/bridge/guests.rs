@@ -12,6 +12,10 @@ pub(super) struct Invitation {
     pub role: String,
 }
 
+pub(super) fn valid_role(role: &str) -> bool {
+    !role.trim().is_empty() && role.chars().count() <= 120 && !role.chars().any(char::is_control)
+}
+
 pub(super) fn guest_id(id: &str) -> Option<(&str, usize)> {
     let (agent, suffix) = id.split_once(":sub")?;
     let n = suffix.parse::<usize>().ok()?;
@@ -49,9 +53,7 @@ impl Conversation {
     fn validate_invitation(&self, invitation: &Invitation) -> Result<()> {
         ensure!(self.slots() > 0, "This chat already has four subagents");
         ensure!(
-            !invitation.role.trim().is_empty()
-                && invitation.role.chars().count() <= 120
-                && !invitation.role.chars().any(char::is_control),
+            valid_role(&invitation.role),
             "Enter a short subagent role, up to 120 characters"
         );
         ensure!(
@@ -67,11 +69,12 @@ impl Conversation {
         mut invitation: Invitation,
         task: String,
         share_reports: Vec<usize>,
+        help_for: Option<usize>,
     ) -> Result<()> {
         invitation.role = invitation.role.trim().to_owned();
         self.validate_invitation(&invitation)?;
         let id = format!("{}:sub{}", invitation.agent, self.next_guest_number()?);
-        let call = self.delegate(team, id, task, None, share_reports)?;
+        let call = self.delegate(team, id, task, None, share_reports, help_for)?;
         self.assignment_scopes.insert(
             call,
             AssignmentScope {

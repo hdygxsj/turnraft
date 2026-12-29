@@ -94,7 +94,7 @@ turnraft teams approve RUN_ID --version V --invite --share-reports 1 --task-stdi
 }
 ```
 
-主 Agent 每次只能返回下列三个对象之一。`delegate.to` 必须与 `members` 中的一个实例 ID 完全匹配。`delegate` 和 `invite` 都要求 `task` 非空，最多 8192 字节。两者均可用 `share_reports` 建议附带报告。`reply` 不接受这个字段。未知版本和额外字段都会被拒绝。
+主 Agent 每次只能返回下列三个对象之一。`delegate.to` 必须与 `members` 中的一个实例 ID 完全匹配。`delegate` 和 `invite` 都要求 `task` 非空，最多 8192 字节。两者均可用 `share_reports` 建议附带报告，也可用 `help_for` 关联刚收到的求助。`reply` 不接受这两个字段。未知版本和额外字段都会被拒绝。
 
 按上例的点名顺序，首次指派给开发成员。
 
@@ -157,6 +157,34 @@ Turnraft 在发给成员的提示中注明权限。以下是非交互 CLI 收到
   {"type":"report","call":1,"from":"codex:2","text":"已新增测试，测试通过。"}
 ]
 ```
+
+## 成员请求协助
+
+从 0.126.0 起，协作对话里的固定成员和已获准加入的子 Agent 可以在执行指派后请求协助。需要其他成员接手时，将以下单个 JSON 对象作为最终回复。
+
+```json
+{"protocol":"turnraft/v1","type":"help","text":"已核对订单，会员折扣先于优惠券。","role":"退款测试","task":"请补测部分退款，确认抵扣顺序。"}
+```
+
+字段必须完整。用 `text` 记录实际结果和卡点，用一行 `role` 说明需要的专长，`task` 写建议任务。职责最多 120 个字符，任务最多 8192 个 UTF-8 字节。不要附加 Markdown 围栏、解释文字、客户端、成员 ID、权限或文件路径字段。无法识别的回复仍作为普通报告保留。指派或邀请出现在成员回复中时也只按文字处理。
+
+假设第 2 次指派由 `codex:3` 执行。Turnraft 记录普通的 `report` 事件，正文只取 `text`。另将 `role` 和 `task` 存入本机 `chat.help_requests["2"]`，关闭本轮自动指派。紧接着的主 Agent 决策会在 `turn` 或原生 Codex 的 `turnraft-team` 中收到以下额外字段。编号和发送者取自已执行的指派。
+
+```json
+{"help_request":{"call":2,"from":"codex:3","role":"退款测试","task":"请补测部分退款，确认抵扣顺序。"}}
+```
+
+主 Agent 独立决定是否处理。可以照常答复，也可以在 `delegate` 或 `invite` 中加入 `help_for`，将下一次指派关联到这条求助。例如，主 Agent 可以提议邀请一名新测试成员，同时建议附带第 2 份报告。
+
+```json
+{"protocol":"turnraft/v1","type":"invite","agent":"claude","role":"退款测试","task":"复核部分退款的抵扣顺序。","help_for":2,"share_reports":[2]}
+```
+
+`help_for` 是紧邻上一份求助报告的正整数编号。主 Agent 不能引用更早的求助，不能指定求助者自己处理。可以选择同款客户端的另一实例。指派仍要符合点名顺序、剩余名额和次数限制。求助本身不另占指派次数。主 Agent 未显式关联时，Turnraft 不会根据文字猜测关系。
+
+若新指派编号为 3，`chat.help_for["3"]` 为 2。此时只建立关联，须经用户审批才会执行。后续决策不再单独附加本次 `help_request`。附带报告时只传获准的报告正文，求助建议可能被主 Agent 写入派发的任务，发送前请核对。原生客户端仍可能保留或重放此前的上下文。私聊、一次性计划和汇总不会触发新的求助。
+
+**Member help requests.** A member may return a single `help` object. Turnraft treats it as untrusted data, pauses automatic delegation and gives the lead one chance to reference it with `help_for`. Only a lead decision can propose another assignment. The user approves the recipient, task and any attachments.
 
 ## 同轮报告交接
 
@@ -237,6 +265,6 @@ Turnraft 保存会话 ID 和已发送的轮次 ID。协作页只展示其他轮�
 
 - 调用仅使用预先支持的 CLI 与固定参数。实例可用 `codex`、`codex:2`、`codex:3`、`codex:4` 表示，其他客户端同理。后缀仅区分路由、职责与权限。实例不隔离登录账号或工作区文件。
 - 工作区内按顺序执行。同一时间只允许一个 Turnraft 任务持有该目录的锁。等待确认时释放锁，其他工具仍可能修改文件。审批时校验的是对话版本和组配置，文件状态可能已经变化。
-- 默认逐次确认指派。自动执行只适用于当前未点名消息中没有报告交接提议的固定成员指派。主 Agent 自己的操作沿用所选权限。只读或可写由各客户端实施，Turnraft 不提供额外的操作系统级沙箱。
+- 默认逐次确认指派。自动执行只适用于当前未点名消息中没有报告交接提议的固定成员指派。识别到成员求助后，本轮自动执行关闭。主 Agent 自己的操作沿用所选权限。只读或可写由各客户端实施，Turnraft 不提供额外的操作系统级沙箱。
 - 持久化记录保留用户消息、指派、报告和主 Agent 答复。Codex 原生会话由客户端管理上下文。其他适配器传给模型时优先保留当前轮，旧轮按约 128 KiB 的总预算整轮截取。记录达到 5 MiB 后需要新建对话。更换主 Agent 或工作区后需新建对话。
 - 接入新客户端时，在 `src/teams/runner.rs` 注册固定命令、读写选项与输出解析，复用 `src/teams/bridge.rs` 的路由和校验。运行 `cargo test --test teams` 可离线验证关键路径。

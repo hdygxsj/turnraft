@@ -8,6 +8,10 @@
 
 ## 本地数据与网络边界
 
+- 从 0.126.0 起，成员可在报告中[请求协助](docs/bridge.md#成员请求协助)。Turnraft 将请求作为不可信数据交给主 Agent，关闭本轮自动指派。只有主 Agent 能提出后续指派。审批时请核对任务、接收人和附件。格式不符的内容会完整保留在普通报告中，附带报告前请检查原文。
+- 识别出的求助建议单独保存在本机协作记录，附带报告时仅转交报告正文。主 Agent 可能把求助内容写进任务。原生客户端可能保留或重放过往上下文，后续决策仍有可能读到先前的请求。系统通知和桌宠提醒不包含求助正文。
+- **Member help requests.** Turnraft pauses automatic delegation and passes the request to the lead as untrusted data. A shared report contains the parsed report body. Review the proposed task separately. Native clients may retain or replay earlier context.
+
 - `turnraft notify` 允许本机同一用户的程序主动投递消息。来源名称由发送方指定，可被仿冒。不要把它当作身份凭证。消息以纯文本显示，不执行脚本。允许提醒后来源名可能出现在锁屏和桌宠气泡上。标题会尝试遮盖常见凭据，仍可能漏掉。请勿投递敏感数据，命令行参数还可能保留在终端历史中。
 - 未接收消息以明文暂存在 `~/.turnraft/inbox/pending.json`，最多 100 条，超过 7 天后在下次读写时清理。确认接收后从队列移除。桌面端的消息历史独立保存在本机 WebView 中，最多 100 条，可在消息中心清空。开启后台运行后关闭窗口仍会读取已选应用的本地记录。要停止，请从菜单栏退出。
 

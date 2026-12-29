@@ -487,7 +487,7 @@
   color: var(--muted);
   font-size: 12px;
 }
-.team-call summary::after {
+.team-call-state::after {
   content: "";
   width: 6px;
   height: 6px;
@@ -495,7 +495,7 @@
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
-.team-call[open] summary::after {
+.team-call[open] .team-call-state::after {
   transform: rotate(45deg);
 }
 .team-call-id {
@@ -506,6 +506,11 @@
 }
 .team-call-state {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+  padding-inline-end: 2px;
 }
 .team-call summary > .team-call-preview:not(.badge) {
   order: 1;
@@ -521,6 +526,39 @@
 .team-call[open] .team-call-preview {
   display: none;
 }
+.team-requesting:not([open]) .team-call-state {
+  font-weight: 600;
+  color: var(--green);
+}
+.team-help {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--rail);
+  overflow-wrap: anywhere;
+}
+.team-help:focus-visible, .team-help-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.team-help strong { font-size: 13px; }
+.team-help-role { min-width: 0; font-size: 13px; font-weight: 550; }
+.team-help .team-help-task { color: var(--ink); margin: 6px 0; }
+.team-help .desk-group { flex-wrap: wrap; gap: 4px 14px; }
+.team-help .desk-group button {
+  height: auto;
+  padding-inline: 0;
+  min-height: 28px;
+  white-space: normal;
+}
+.team-path.team-help-link {
+  color: var(--green);
+  min-height: 28px;
+  max-width: 100%;
+  font-weight: 550;
+}
+.team-call > .team-help-link { margin: 6px 14px 12px 0; vertical-align: middle; }
+.team-help-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .team-task-actions, .team-attachments {
   display: inline-flex;
   vertical-align: middle;

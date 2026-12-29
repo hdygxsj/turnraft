@@ -220,7 +220,7 @@ pub(super) fn history(job: &Job, call: usize, before: Option<usize>) -> Result<R
                 && *m == call
                 && from == member
                 && !snapshot.aborted
-                && snapshot.report.as_deref() == Some(text.trim())
+                && chat.matches_report(call, text, snapshot.report.as_deref())
         }
         [Event::Delegate { call: n, .. }, Event::Stopped { .. }] => *n == call && snapshot.aborted,
         _ => false,

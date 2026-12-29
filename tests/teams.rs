@@ -2864,7 +2864,7 @@ set -eu
 name=${0##*/}
 if [ "$name" = opencode ] && [ "$1" = --version ]; then echo 1.3.3; exit; fi
 cat > "$HOME/request"
-if grep -q '^TURNRAFT BRIDGE' "$HOME/request"; then
+if grep -Eq '^TURNRAFT (BRIDGE|SUMMARY)' "$HOME/request"; then
     if [ -f "$HOME/decision" ]; then
         cat "$HOME/decision"
         rm "$HOME/decision"
@@ -2961,7 +2961,7 @@ fi
 
         // None means validation must fail before the run starts. An accepted
         // edit can still result in a failed worker or lead turn.
-        fn edit(
+        pub(super) fn edit(
             f: &Fixture,
             job: &Value,
             flags: &[&str],
@@ -3153,6 +3153,268 @@ fi
             assert_eq!(material["reports"][1]["task"], "final revision");
             assert!(!material.to_string().contains("initial proposal"));
             assert!(!material.to_string().contains("first revision"));
+        }
+    }
+
+    mod help_requests {
+        use super::*;
+
+        fn help(text: &str) -> String {
+            json!({"protocol":"turnraft/v1","type":"help","text":text,"role":"suggested auditor","task":"suggested audit"}).to_string()
+        }
+
+        fn assign(to: &str, call: usize) -> String {
+            json!({"protocol":"turnraft/v1","type":"delegate","to":to,"task":"check tests","help_for":call}).to_string()
+        }
+
+        fn workers(f: &Fixture) -> usize {
+            fs::read_to_string(f.home.join("log"))
+                .unwrap()
+                .lines()
+                .count()
+        }
+
+        #[test]
+        fn invited_worker_can_ask_for_help_but_only_the_lead_can_propose_a_new_helper() {
+            let (f, team) = setup();
+            let decision = f.home.join("decision");
+            let report = f.home.join("report");
+            fs::write(&decision, INVITE).unwrap();
+            let first = f.call(&["chat", &team, "review", "--route", "+codex,+codex,codex:3"]);
+            let text = "  已排查\n仍需确认范围  ";
+            fs::write(&report, help(text)).unwrap();
+            let mut invite: Value = serde_json::from_str(INVITE).unwrap();
+            invite["help_for"] = json!(1);
+            invite["share_reports"] = json!([1]);
+            fs::write(&decision, invite.to_string()).unwrap();
+            let second = f.call(&approve(&first, &["--invite"]));
+            assert_eq!(second["state"], "review");
+            assert_eq!(last(&second["chat"])["to"], "codex:sub2");
+            assert_eq!(
+                second["chat"]["help_requests"],
+                json!({"1":{"role":"suggested auditor","task":"suggested audit"}})
+            );
+            assert_eq!(second["chat"]["help_for"], json!({"2":1}));
+            let input = lead_input(&f);
+            assert_eq!(
+                input["help_request"],
+                json!({"call":1,"from":"codex:sub1","role":"suggested auditor","task":"suggested audit"})
+            );
+            let body = json!({"call":1,"from":"codex:sub1","text":text});
+            let mut event = body.clone();
+            event["type"] = json!("report");
+            assert_eq!(last(&input["history"]), &event);
+            assert!(!input["history"].to_string().contains("suggested"));
+            denied(&f, &approve(&second, &["--share-reports", "1"]));
+            assert_eq!(workers(&f), 1);
+
+            // A second request can refer onward. Neither recipient receives
+            // the suggestion or the link, even when its report is attached.
+            fs::write(
+                &report,
+                help("need another check").replace("suggested", "later"),
+            )
+            .unwrap();
+            fs::write(&decision, assign("codex:3", 2)).unwrap();
+            let third = task_edits::edit(
+                &f,
+                &second,
+                &["--invite", "--share-reports", "1"],
+                "approved audit",
+                Some("review"),
+            );
+            let delegated = member(&f);
+            assert_eq!(delegated["task"], "approved audit");
+            assert_eq!(delegated["reports"], json!([body]));
+            assert!(delegated.get("help_for").is_none());
+            assert!(!delegated.to_string().contains("suggested"));
+            assert_eq!(third["chat"]["guests"]["codex:sub2"]["write"], false);
+            let input = lead_input(&f);
+            assert_eq!(input["help_request"]["call"], 2);
+            assert_eq!(input["help_request"]["task"], "later audit");
+            assert!(!input.to_string().contains("suggested"));
+            fs::write(&report, "verified").unwrap();
+            let done = f.call(&approve(&third, &["--share-reports", "2"]));
+            assert_eq!(
+                member(&f)["reports"],
+                json!([{"call":2,"from":"codex:sub2","text":"need another check"}])
+            );
+            assert!(lead_input(&f).get("help_request").is_none());
+            let again = f.call(&follow_up(&done));
+            assert_eq!(again["chat"]["help_for"], json!({"2":1,"3":2}));
+            let input = lead_input(&f).to_string();
+            for private in ["help_request", "help_for", "suggested audit", "later audit"] {
+                assert!(!input.contains(private));
+            }
+            assert_eq!(workers(&f), 3);
+        }
+
+        #[test]
+        fn auto_stops_even_when_the_lead_replies_or_assigns_without_a_reference() {
+            let (f, team) = setup();
+            fs::write(f.home.join("report"), help("blocked")).unwrap();
+            let decision = f.home.join("decision");
+            fs::write(&decision, DELEGATE).unwrap();
+            let done = f.call(&["chat", &team, "ask", "--auto"]);
+            assert_eq!(done["summary"], "verified");
+            assert_eq!(done["chat"]["auto"], false);
+            fs::write(&decision, assign("codex:3", 1)).unwrap();
+            let stale = f.failed_job(&follow_up(&done));
+            assert!(stale["error"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid help reference"));
+            assert!(lead_input(&f).get("help_request").is_none());
+
+            fs::write(&decision, DELEGATE).unwrap();
+            fs::write(
+                f.home.join("answer"),
+                DELEGATE.replace("codex:2", "codex:3"),
+            )
+            .unwrap();
+            let pending = f.call(&["chat", &team, "again", "--auto"]);
+            assert_eq!(pending["state"], "review");
+            assert_eq!(pending["chat"]["auto"], false);
+            assert!(pending["chat"].get("help_for").is_none());
+            assert_eq!(workers(&f), 2);
+            // A report in the same turn also expires as soon as another arrives.
+            fs::write(f.home.join("report"), "ordinary").unwrap();
+            fs::write(&decision, assign("codex:4", 1)).unwrap();
+            let late = f.failed_job(&approve(&pending, &[]));
+            assert!(late["error"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid help reference"));
+            assert_eq!(workers(&f), 3);
+        }
+
+        #[test]
+        fn malformed_or_overreaching_help_remains_verbatim_report_text() {
+            let (f, team) = setup();
+            let valid = help("blocked");
+            for body in [
+                valid.replacen('{', r#"{"agent":"claude","#, 1),
+                valid.replacen('{', r#"{"role":"another","#, 1),
+                valid.replace("suggested auditor", " "),
+                help("invalid\0report"),
+                format!("```json\n{valid}\n```"),
+            ] {
+                fs::write(f.home.join("decision"), DELEGATE).unwrap();
+                fs::write(f.home.join("report"), &body).unwrap();
+                let done = f.call(&["chat", &team, "check", "--auto"]);
+                assert_eq!(done["chat"]["events"][2]["text"], body);
+                assert_eq!(done["chat"]["auto"], true);
+                assert!(done["chat"].get("help_requests").is_none());
+                assert!(lead_input(&f).get("help_request").is_none());
+            }
+        }
+
+        #[test]
+        fn help_cannot_target_the_requester_a_future_call_or_bypass_the_user_route() {
+            let (f, team) = setup();
+            fs::write(f.home.join("report"), help("blocked")).unwrap();
+            for proposal in [
+                assign("codex:2", 1),
+                assign("codex:3", 0),
+                assign("codex:3", 2),
+            ] {
+                fs::write(f.home.join("decision"), DELEGATE).unwrap();
+                fs::write(f.home.join("answer"), proposal).unwrap();
+                let stopped = f.failed_job(&["chat", &team, "check", "--auto"]);
+                assert_eq!(stopped["summary_reports"], 1);
+                assert!(stopped["chat"].get("help_for").is_none());
+            }
+            fs::write(f.home.join("decision"), DELEGATE).unwrap();
+            fs::write(f.home.join("answer"), assign("codex:3", 1)).unwrap();
+            let pending = f.call(&["chat", &team, "check", "--route", "codex:2,codex:4"]);
+            let stopped = f.failed_job(&approve(&pending, &[]));
+            assert!(stopped["error"]
+                .as_str()
+                .unwrap()
+                .contains("Routing mismatch"));
+            assert_eq!(workers(&f), 4);
+        }
+
+        #[test]
+        fn claude_guest_history_binds_the_original_help_even_after_splitting_the_report() {
+            let (f, team) = claude_fixture(true, false);
+            // Native storage contains the complete JSON while the job stores
+            // its text and its help suggestion separately.
+            let reply = help("member result");
+            let path = f.home.join("bin/claude");
+            let script = fs::read_to_string(&path)
+                .unwrap()
+                .replace(
+                    r#""text":"member result""#,
+                    &format!(r#""text":{}"#, json!(reply)),
+                )
+                .replace(
+                    r#"echo "member result""#,
+                    &format!("printf '%s\\n' '{reply}'"),
+                );
+            fs::write(path, script).unwrap();
+            let next = f.home.join("next");
+            fs::write(&next, INVITE.replace("codex", "claude")).unwrap();
+            let pending = f.call(&["chat", &team, "start"]);
+            fs::remove_file(&next).unwrap();
+            let done = f.call(&approve(&pending, &["--invite"]));
+            assert_eq!(done["chat"]["events"][2]["text"], "member result");
+            assert_eq!(
+                done["chat"]["help_requests"]["1"]["task"],
+                "suggested audit"
+            );
+            let root = f.home.join(".claude/projects");
+            let folder = f
+                .project
+                .to_string_lossy()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            fs::rename(root.join("shared"), root.join(folder)).unwrap();
+            let id = done["id"].as_str().unwrap();
+            let query = ["member-history", id, "--call", "1"];
+            let history = f.call(&query);
+            assert_eq!(history["member"], "claude:sub1");
+            assert!(history["member_version"].is_string());
+            let path = f.home.join(format!(".turnraft/teams/{id}.run"));
+            let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            saved["chat"]["help_requests"]["1"]["role"] = json!("changed role");
+            fs::write(path, saved.to_string()).unwrap();
+            assert!(f.call(&query).get("member_version").is_none());
+        }
+
+        #[test]
+        fn manual_retry_keeps_the_help_reference_and_spends_the_normal_call_budget() {
+            let (f, team) = setup();
+            let report = f.home.join("report");
+            let answer = f.home.join("answer");
+            fs::write(&report, help("blocked")).unwrap();
+            fs::write(f.home.join("decision"), DELEGATE).unwrap();
+            fs::write(&answer, assign("codex:3", 1)).unwrap();
+            let second = f.call(&["chat", &team, "review", "--auto"]);
+            fs::remove_file(&report).unwrap();
+            let failed = f.failed_job(&approve(&second, &[]));
+            let id = failed["id"].as_str().unwrap();
+            let version = failed["version"].as_str().unwrap();
+            let reassign = |to| ["reassign", id, "--to", to, "--version", version];
+            denied(&f, &reassign("codex:2"));
+            let retry = f.call(&reassign("codex:4"));
+            assert_eq!(retry["chat"]["help_for"], json!({"2":1,"3":1}));
+            fs::write(&report, help("retry report")).unwrap();
+            fs::write(&answer, assign("codex:3", 3)).unwrap();
+            let fourth = f.call(&approve(&retry, &[]));
+            assert_eq!(fourth["state"], "review");
+            fs::write(&answer, assign("codex:4", 4)).unwrap();
+            let stopped = f.failed_job(&approve(&fourth, &[]));
+            assert_eq!(lead_input(&f)["remaining"], 0);
+            assert_eq!(workers(&f), 4);
+            assert_eq!(stopped["summary_reports"], 3);
+            assert!(stopped["chat"]["help_for"]["5"].is_null());
+            fs::write(&answer, REPLY).unwrap();
+            let done = f.call(&summarize(&stopped));
+            assert_eq!(done["state"], "done");
+            let summary = lead_input(&f);
+            assert_eq!(summary["reports"][0]["result"], "blocked");
+            assert!(!summary.to_string().contains("suggested audit"));
+            assert_eq!(workers(&f), 4);
         }
     }
 

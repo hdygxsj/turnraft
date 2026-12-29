@@ -291,6 +291,8 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 Check the client, role and task, then select **Invite and run**. Subagents start with read-only access by default and need approval for every assignment. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
 
+**Members can [ask for help](docs/team-help-en.png).** A reviewer who spots a gap in refund coverage can ask the lead for a tester. The lead can assign an existing teammate, propose a new subagent or answer you directly. Select **View request** on the proposed assignment to read the original report. You approve the next assignment and choose any reports to share.
+
 **Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 
 ![Choose an existing member or a new subagent in a test workspace with simulated replies](docs/solo-helpers-en.png)

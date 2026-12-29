@@ -3,6 +3,36 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { teamHistoryEntries, teamHistoryHits, teamQuoteText } = require("../ui/team-history.js");
 
+test("help links anchor to a valid report, including native inserts and reassignments", () => {
+  const chat = {
+    events: [
+      {type:"user", text:"Check checkout"},
+      {type:"delegate", to:"codex:sub1", call:1, task:"Check price"},
+      {type:"report", from:"codex:sub1", call:1, text:"Discount is applied twice"},
+      {type:"delegate", to:"claude", call:2, task:"Investigate"},
+      {type:"stopped", reason:"failed"},
+      {type:"delegate", to:"codex:2", call:3, retry_of:2, task:"Inspect coupons"},
+    ],
+    help_requests:{1:{role:"Refund audit", task:"Verify retry #5"}},
+    help_for:{2:1, 3:1},
+  };
+  const desktop = {messages: Array.from({length: 90}, () => ({type:"user", text:"Wait", after:3}))};
+  const rows = teamHistoryEntries({chat, desktop});
+  assert.deepEqual(rows[1].help.responses.map(link => link.index), [92, 93]);
+  assert.deepEqual(rows[93].requester, {index:1, member:"codex:sub1", call:1});
+  assert.equal(teamHistoryHits(rows, "", "all").length, 95);
+  assert.equal(teamHistoryHits(rows, "", "help").length, 1);
+  assert.equal(teamHistoryHits(rows, "discount", "help")[0].field, "report");
+  assert.equal(teamHistoryHits(rows, "audit", "member:codex:sub1")[0].field, "helpRole");
+  assert.equal(teamHistoryHits(rows, "#5", "all")[0].field, "helpTask");
+  assert.equal(teamHistoryHits(rows, "retry", "member:codex:2").length, 0);
+  assert.equal(teamHistoryHits(rows, "price", "help").length, 0);
+  chat.events.splice(3, 0, {type:"user", text:"Next turn"});
+  assert(!teamHistoryEntries({chat}).some(row => row.requester));
+  chat.events[2].from = "claude";
+  assert(!teamHistoryEntries({chat}).some(row => row.help));
+});
+
 test("search the role as recorded at assignment time without duplicating empty searches", () => {
   const events = [
     { type: "delegate", to: "claude:sub1", call: 1, task: "Check totals" },

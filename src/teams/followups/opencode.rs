@@ -30,6 +30,7 @@ struct Snapshot {
     pending: Option<Exchange>,
     after_stop: bool,
     origin: String,
+    origin_report: String,
     revision: String,
     page: Page,
     v2: bool,
@@ -102,7 +103,8 @@ pub(super) fn history(
         before,
         &stops(job, call)?.1,
     )?;
-    let events = &job.chat.as_ref().context(INVALID)?.events;
+    let chat = job.chat.as_ref().context(INVALID)?;
+    let events = &chat.events;
     let (assignment, report) = events
         .windows(2)
         .find_map(|pair| match pair {
@@ -115,7 +117,8 @@ pub(super) fn history(
         })
         .context(INVALID)?;
     ensure!(
-        digest(&(&snapshot.origin, assignment, report))? == expected,
+        chat.matches_report(call, report, Some(&snapshot.origin_report))
+            && digest(&(&snapshot.origin, assignment, &snapshot.origin_report))? == expected,
         INVALID
     );
     let page = &snapshot.page;
@@ -258,6 +261,7 @@ fn read_db(
     let mut page = Page::default();
     let mut pending: Option<Exchange> = None;
     let mut origin = None;
+    let mut origin_report = None;
     let mut prefix = String::new();
     let mut after_stop = false;
     let clock = digest(&(busy, idle))?;
@@ -402,6 +406,7 @@ fn read_db(
                     INVALID
                 );
             }
+            origin_report = turn.reply;
             origin = Some(prefix.clone());
             continue;
         }
@@ -421,6 +426,7 @@ fn read_db(
         last_model,
         model_override,
         origin: origin.context(INVALID)?,
+        origin_report: origin_report.context(INVALID)?,
         revision,
         prefix,
         clock,

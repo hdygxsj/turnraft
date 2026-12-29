@@ -538,7 +538,7 @@ async function viewMemberHistory(job, call, id, member) {
         const answer = el("p", "team-text team-answer", m.text);
         item.append(instanceBadge(member), answer);
         if (!turn.aborted && teamComposer(job)) {
-          const add = teamQuoteButton(job, member, call, answer, turn.number, x);
+          const add = teamQuoteButton(job, member, call, answer, {number: turn.number, panel: x});
           add.setAttribute("aria-label", add.textContent + " · #" + turn.number);
           item.append(add);
         }
@@ -1222,7 +1222,9 @@ function codexControls(job, controls, main) {
 function memberRecovery(job, team) {
   const bar = el("div", "team-reassign");
   const guests = job.chat.guests || {};
-  const members = [...team.members, ...Object.keys(guests)].map((id) => [
+  const source = job.chat.help_for?.[job.reassignable_call];
+  const requester = source && job.chat.events.find(e => e.type === "report" && e.call === source)?.from;
+  const members = [...team.members, ...Object.keys(guests)].filter(id => id !== requester).map((id) => [
     id,
     instanceName(id) +
       " · " +
@@ -1484,7 +1486,9 @@ function teamFailure(job) {
     "This chat already has four subagents": txt("本次对话已有四个子 Agent。请先移出一位。", "This chat has four subagents. Remove one to make room."),
     "Enter a short subagent role, up to 120 characters": txt("请让主 Agent 用 120 字以内的一行文字说明分工。", "Ask the lead for a single-line role of up to 120 characters."),
   };
-  const guidance = job.error.startsWith("Invalid report sharing:")
+  const guidance = job.error.startsWith("Invalid help reference:")
+    ? txt("这次指派没有对应的有效求助，已停止。请核对最近一份成员报告，选择其他成员协助。", "This assignment did not match a valid help request. Check the latest report and choose a different helper.")
+    : job.error.startsWith("Invalid report sharing:")
     ? txt("主 Agent 请求的报告不可用，已停止指派。请检查本轮报告。", "The lead requested an unavailable report. Review this turn before continuing.")
     : job.error.startsWith("Routing mismatch")
     ? txt("主 Agent 的分工与点名顺序不符，已拦截这次指派。请核对已收到的报告后再继续。",
@@ -1527,6 +1531,31 @@ function assignmentScope(chat, event) {
   return [scope?.role || chat.invites?.[id]?.role, access].filter(Boolean).join(" · ");
 }
 
+function helpLink(link, source, jump) {
+  const label = source ? txt("查看求助", "View request") : txt("查看指派", "View assignment");
+  const button = action("", "team-path team-help-link", () => jump(link.index, source));
+  const text = el("span", "", label + " #" + link.call + " · " + instanceName(link.member));
+  if (source) button.append(icon("back"), text);
+  else button.append(text, icon("arrow"));
+  return button;
+}
+
+function helpRequest(job, event, help, quotable, jump) {
+  const section = el("section", "team-help");
+  section.tabIndex = -1;
+  const title = txt("请求协助", "Help requested");
+  section.setAttribute("aria-label", title + " · #" + event.call);
+  const task = el("p", "team-text team-help-task", help.task);
+  const links = group(...help.responses.map(link => helpLink(link, false, jump)));
+  if (quotable) links.append(teamQuoteButton(job, event.to, event.call, task, {help: true}));
+  section.append(
+    group(el("strong", "", txt("需要的专长", "Requested role")), el("span", "team-help-role", help.role)),
+    task,
+  );
+  if (links.childElementCount) section.append(links);
+  return section;
+}
+
 function renderConversation(job, team, clients) {
   const live = teamBusy(job.state);
   const controls = group();
@@ -1565,7 +1594,7 @@ function renderConversation(job, team, clients) {
   const quotable = canContinue && !live && !job.desktop?.busy && !job.desktop_error;
   // Search can recreate rows. Keep this one pending choice only for the current render.
   const selectedReports = [];
-  function renderEntry(batch, { event: e, index: i, external, report }) {
+  function renderEntry(batch, { event: e, index: i, external, report, help, requester }, jump) {
     if (e.type === "user") {
       const line = el("p", "team-text team-user", e.text);
       if (external) line.title = txt("来自 Codex", "From Codex");
@@ -1616,6 +1645,8 @@ function renderConversation(job, team, clients) {
         !job.chat.guests?.[e.to] && !job.chat.dismissed?.includes(e.to)));
     const label = declined ? txt("未加入", "Not added") : failed
       ? teamStatus("failed")
+      : help
+        ? txt("请求协助", "Help requested")
       : report
         ? txt("已返回", "Reported")
         : pending
@@ -1631,7 +1662,6 @@ function renderConversation(job, team, clients) {
     );
     const scope = (pending || declined) && invitation ? invitation.role : assignmentScope(job.chat, e);
     if (scope) summary.append(el("small", "team-call-scope", scope));
-    summary.append(el("small", "team-call-state", label));
     detail.dataset.call = e.call;
     detail.open =
       expanded.get(String(e.call)) ??
@@ -1641,9 +1671,11 @@ function renderConversation(job, team, clients) {
       summary.append(
         el("small", "", txt("重新指派", "Reassigned") + " · #" + e.retry_of),
       );
+    summary.append(el("small", "team-call-state", label));
     const taskText = el("p", "team-text", e.task);
     detail.append(summary, taskText);
     const canApprove = pending && sameTeam && !job.desktop?.busy && !job.desktop_error;
+    if (requester) detail.append(helpLink(requester, true, jump));
     TeamTaskEdit.render(detail, job, e, taskText, canApprove);
     if (!pending || canApprove) TeamReports.render(detail, preview.chat, i, canApprove ? selectedReports : null);
     if (report) {
@@ -1653,6 +1685,10 @@ function renderConversation(job, team, clients) {
       const text = el("p", "team-text team-report", report);
       detail.append(text);
       if (quotable) detail.append(teamQuoteButton(job, e.to, e.call, text));
+      if (help) {
+        detail.classList.add("team-requesting");
+        detail.append(helpRequest(job, e, help, quotable, jump));
+      }
     }
     if (stoppedWithSession && !job.chat.dismissed?.includes(e.to)) {
       detail.append(el("p", "team-resume-note", txt(

@@ -44,6 +44,10 @@ async function check(browser, en) {
   const result = text("重试只返还一次。建议补充并发退款测试。", "The coupon was restored once. Add a concurrent refund test.");
   const summary = text("退款重试没有重复返券。需要我安排一次并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I arrange a concurrency test?");
   const audit = "<b>审计</b> · Remboursement ✓";
+  const help = {
+    role: text("退款测试", "Refund testing"),
+    task: text("请补测部分退款，确认会员折扣与优惠券的抵扣顺序。", "Check the discount order on a partial refund."),
+  };
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n");
   fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$1"\n', {mode: 0o700});
   fs.writeFileSync(join(home, "client.cjs"), `
@@ -60,6 +64,8 @@ async function check(browser, en) {
       });
     }
     const {agents, tasks, reports, answer} = ${JSON.stringify({agents, tasks, reports, answer})};
+    const help = ${JSON.stringify(help)};
+    const ask = text => JSON.stringify({protocol:"turnraft/v1",type:"help",text,...help});
     const input = JSON.parse(fs.readFileSync(0, "utf8").trim().split("\\n").at(-1));
     fs.appendFileSync(process.env.HOME + "/turns", (input.to || input.lead) + "\\n");
     if (fs.existsSync(process.env.HOME + "/invite")) {
@@ -68,7 +74,7 @@ async function check(browser, en) {
       if (fs.existsSync(process.env.HOME + "/handoff")) {
         const audit = ${JSON.stringify(audit)};
         if (input.to === "codex:sub1") return console.log("🔍".repeat(8192));
-        if (input.to === "codex:sub2") return console.log(audit);
+        if (input.to === "codex:sub2") return console.log(ask(audit));
         if (input.to === "claude:sub3") {
           if (input.task !== ${JSON.stringify(guestTask)}) process.exit(12);
           require("node:assert/strict").deepEqual(input.reports, [{call:2,from:"codex:sub2",text:audit}]);
@@ -76,7 +82,8 @@ async function check(browser, en) {
         }
         const count = input.history.events.filter(e => e.type === "report").length;
         if (count === 3) return console.log(JSON.stringify({protocol:invite.protocol, type:"reply", text:"done"}));
-        return console.log(JSON.stringify(count < 2 ? {...invite, agent:"codex"} : {...invite, share_reports:[1,2]}));
+        if (count === 2) require("node:assert/strict").deepEqual(input.help_request, {call:2,from:"codex:sub2",...help});
+        return console.log(JSON.stringify(count < 2 ? {...invite, agent:"codex"} : {...invite, help_for:2, share_reports:[1,2]}));
       }
       if (input.to === "claude:sub1") return console.log(text);
       if (input.history.events.at(-1).type === "report") {
@@ -98,7 +105,7 @@ async function check(browser, en) {
       }
       if (input.call === 1) fs.writeFileSync("checkout.txt", "fixed");
       else if (fs.readFileSync("checkout.txt", "utf8") !== "fixed") process.exit(2);
-      console.log(reports[input.call - 1]);
+      console.log(input.call === 2 ? ask(reports[1]) : reports[input.call - 1]);
     } else {
       const received = input.history.events.filter(e => e.type === "report");
       if (JSON.stringify(input.requested_route) !== JSON.stringify(agents.slice(received.length+1))) process.exit(8);
@@ -108,6 +115,10 @@ async function check(browser, en) {
       const decision = n === 3 ? {type: "reply", text: answer}
         : {type: "delegate", to: agents[n+1], task: tasks[n]};
       if (n === 1 || n === 2) decision.share_reports = [1];
+      if (n === 2) {
+        require("node:assert/strict").deepEqual(input.help_request, {call:2,from:"codex:3",...help});
+        decision.help_for = 2;
+      } else if ("help_request" in input) process.exit(14);
       console.log(JSON.stringify({protocol: "turnraft/v1", ...decision}));
     }
   `);
@@ -314,6 +325,22 @@ async function check(browser, en) {
         assert((await call.innerText()).includes(tasks[2]));
         await page.setViewportSize({width:1200, height:838});
         await page.emulateMedia({colorScheme:"light"});
+        const request = page.locator('.team-call[data-call="2"] .team-help');
+        await call.locator(".team-help-link").click();
+        assert.equal(await request.locator(".team-help-role").textContent(), help.role);
+        assert.equal(await request.locator(".team-help-task").textContent(), help.task);
+        assert(await request.evaluate(n => n === document.activeElement));
+        await noOverflow(".team-chat");
+        if (process.env.GROUP_SCREENSHOTS) {
+          await page.setViewportSize({width:1200, height:1110});
+          await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
+          await shot("team-help");
+          await page.setViewportSize({width:1200, height:838});
+        }
+        await request.locator(".team-help-link").press("Enter");
+        assert(await call.locator("summary").evaluate(n => n === document.activeElement));
+        assert.match(await attach.innerText(), /#2/);
+        await page.locator('.team-call[data-call="2"] summary').click();
         await call.locator(".team-edit-task").click();
         await body.fill(revised);
         await shot("task-edit");
@@ -342,6 +369,8 @@ async function check(browser, en) {
   assert.deepEqual(completed.chat.report_requests, {"2":[1], "3":[1]});
   assert.deepEqual(completed.chat.shared_reports, {"3":[2]});
   assert.deepEqual(completed.chat.original_tasks, {"3": tasks[2]});
+  assert.deepEqual(completed.chat.help_requests, {"2":help});
+  assert.deepEqual(completed.chat.help_for, {"3":2});
   const history = page.locator('.team-call[data-call="3"]');
   await history.locator("summary").click();
   await history.locator(".team-task-compare").click();
@@ -361,6 +390,13 @@ async function check(browser, en) {
   assert.deepEqual(await page.locator(".team-call-preview").allInnerTexts(), reports);
   await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
   await shot("group-chat");
+  await auto.check();
+  await page.locator('.team-call[data-call="2"] summary').click();
+  await page.locator(".team-help .member-quote").click();
+  assert(!(await auto.isChecked()));
+  assert((await page.locator(".team-input").inputValue()).includes(help.task));
+  await page.fill(".team-input", "");
+  await page.locator('.team-call[data-call="2"] summary').click();
   await auto.check();
   await page.click(".team-request-draft");
   await page.click('[data-member="codex:2"]');
@@ -593,6 +629,16 @@ async function check(browser, en) {
   for (const n of [1,2])
     await page.locator('.team-guest-pending[data-call="'+n+'"] button.primary').click();
   const third = page.locator('.team-guest-pending[data-call="3"]');
+  await third.locator(".team-help-link").click();
+  const helpSection = page.locator('.team-call[data-call="2"] .team-help');
+  await noOverflow(".team-help");
+  await noOverflow(".team-chat");
+  assert(await third.locator(".team-call-state").evaluate(node => {
+    const arrow = getComputedStyle(node, "::after");
+    return getComputedStyle(node).whiteSpace === "nowrap" && parseFloat(arrow.width) > 0;
+  }));
+  await shot("team-help-compact");
+  await helpSection.locator(".team-help-link").click();
   await third.locator(".team-edit-task").click();
   await body.fill(guestTask);
   await apply.click();
@@ -618,6 +664,20 @@ async function check(browser, en) {
   assert.equal(handoff.chat.guests["claude:sub3"].write, false);
   assert.deepEqual(handoff.chat.shared_reports, {"3":[2]});
   assert.deepEqual(handoff.chat.original_tasks, {"3": invite.task});
+  assert.deepEqual(handoff.chat.help_for, {"3":2});
+  await page.click(".team-find-toggle");
+  await page.locator(".team-find [role=combobox]").click();
+  await page.getByRole("option", {name:text("成员求助","Help requests"), exact:true}).click();
+  assert.equal(await page.locator(".team-find-row").count(), 1);
+  await page.fill(".team-find input", help.role);
+  await page.locator(".team-find-row").filter({hasText:help.role}).first().click();
+  await helpSection.locator(".team-help-role mark").waitFor();
+  await helpSection.locator(".member-quote").click();
+  assert((await box.inputValue()).includes(help.task));
+  assert(!(await box.inputValue()).includes(audit));
+  assert.equal(await auto.count(), 0);
+  assert.equal(handoff.chat.auto, false);
+  assert.equal(calls().length, 27);
   assert.deepEqual(calls().slice(20), ["codex","codex:sub1","codex","codex:sub2","codex","claude:sub3","codex"]);
   console.log(lang, "guest report handoff, UTF-8 limit, literal text and independent write permission passed");
   assert.deepEqual(errors, []);

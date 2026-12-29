@@ -78,16 +78,15 @@ pub(super) fn history(
         "before":page.turns.front().map(|t|t.number).filter(|&n|n>1),
         "after_stop":after_stop,
     });
-    if before.is_some() || page.busy || job.running() {
-        return Ok(result);
-    }
     // Old links authenticate the first exchange but don't bind the job event.
     // Verify the recorded protocol envelope before offering an in-app send.
-    let events = &job.chat.as_ref().context(INVALID)?.events;
+    let chat = job.chat.as_ref().context(INVALID)?;
+    let events = &chat.events;
     let Some((task, outcome)) = events.windows(2).find_map(|pair| match pair {
         [Event::Delegate { call: n, task, .. }, next] if *n == call => Some((task, next)),
         _ => None,
     }) else {
+        ensure!(before.is_none(), INVALID);
         return Ok(result);
     };
     let expected_event = match outcome {
@@ -99,11 +98,20 @@ pub(super) fn history(
             !stopped
                 && *n == call
                 && from == member
-                && snapshot.report.as_deref() == Some(text.trim())
+                && chat.matches_report(call, text, snapshot.report.as_deref())
         }
         Event::Stopped { .. } => stopped,
         _ => false,
     };
+    // Terminal resume requests a page before the first private turn.
+    // Verify its original report too, even when no send token is issued.
+    if before.is_some() {
+        ensure!(expected_event, INVALID);
+        return Ok(result);
+    }
+    if page.busy || job.running() {
+        return Ok(result);
+    }
     let Some(request) = snapshot.assignment else {
         return Ok(result);
     };

@@ -17,7 +17,7 @@ async function check(browser, zh) {
     name: "Private bookstore",
     lead: "claude",
     workspace: "/private/workspace",
-    members: [], writers: [], roles: {},
+    members: ["claude:2"], writers: [], roles: {},
   };
   const runId = "f7fd9bce-7a58-4678-8726-b776d07cf5a1";
   const guest = "claude:sub1";
@@ -57,9 +57,11 @@ async function check(browser, zh) {
     if (req.action === "approve") {
       job.version = "private-version-2";
       job.chat.guests = { [guest]: { role, write: false } };
+      job.chat.help_requests = {1: {role:"Private expert", task:"Confidential request"}};
+      job.chat.help_for = {2:1};
       job.chat.events.push(
         { type: "report", call: 1, from: guest, text: "Confidential report" },
-        { ...invite, call: 2, task: "Follow-up task" },
+        { ...invite, to: "claude:2", call: 2, task: "Follow-up task" },
       );
     }
     return job;
@@ -113,6 +115,9 @@ async function check(browser, zh) {
   await inbox();
   assert.equal(await reviews.count(), 1);
   assert.match(await reviews.innerText(), zh ? /待确认指派/ : /Review delegation/);
+  assert.match(await reviews.innerText(), zh ? /成员求助/ : /Help request/);
+  assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("desk-alerts")), /Confidential|Private expert|Auditor|Follow-up task/);
+  assert.doesNotMatch(JSON.stringify(delivered), /Private|Confidential|Follow-up task|Auditor/);
   assert.equal(delivered.length, 2);
 
   // A late lookup must not steal navigation after the user changes filters.

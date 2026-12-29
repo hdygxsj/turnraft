@@ -302,14 +302,17 @@ def check(home, cli):
             # distinct and ensure the helper gets only the approved evidence.
             start = len(requests)
             evidence = "Fixture verified · 已核对"
+            suggestion = dict(role="Harbor specialist", task="Inspect the help-only berth.")
+            request = json.dumps(dict(protocol=protocol, type="help", text=evidence, **suggestion),
+                                 ensure_ascii=False)
             proposal = "Check the evidence including proposal-only-marker."
             task = '  只读复核\n\tCheck the "fixture" report independently.  \n'
             handoff.extend([
                 json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                 task="Verify the local artifact.")),
-                evidence,
+                request,
                 json.dumps(dict(protocol=protocol, type="invite", agent="opencode",
-                                role="Audit", task=proposal, share_reports=[1])),
+                                role="Audit", task=proposal, share_reports=[1], help_for=1)),
                 "Independently confirmed.",
                 json.dumps(dict(protocol=protocol, type="reply", text="Both reports received.")),
             ])
@@ -317,6 +320,10 @@ def check(home, cli):
             assert lead["state"] == "review" and len(requests) == start + 1
             pending = run("approve", lead["id"], "--version", lead["version"])
             assert pending["state"] == "review" and len(requests) == start + 3
+            report = {"type": "report", "call": 1, "from": "opencode:2", "text": evidence}
+            assert pending["chat"]["events"][-2] == report
+            assert pending["chat"]["help_requests"] == {"1": suggestion}
+            assert pending["chat"]["help_for"] == {"2": 1}
             assert pending["chat"]["report_requests"] == {"2": [1]}
             assert pending["chat"]["events"][-1]["task"] == proposal
             assert "shared_reports" not in pending["chat"] and "original_tasks" not in pending["chat"]
@@ -327,6 +334,7 @@ def check(home, cli):
             assert shared["chat"]["shared_reports"] == {"2": [1]}
             saved = run("show", shared["id"])["chat"]
             assert saved["original_tasks"] == {"2": proposal}
+            assert saved["help_requests"] == {"1": suggestion} and saved["help_for"] == {"2": 1}
             approved = dict(type="delegate", call=2, to="opencode:sub1", task=task)
             assert saved["events"][-3] == approved
             threads = shared["chat"]["opencode_threads"]
@@ -345,13 +353,34 @@ def check(home, cli):
                     content = "".join(part.get("text", "") for part in content)
                 return json.loads(content.strip().splitlines()[-1])
 
+            lead_input = envelope(requests[start + 2][1])
+            assert lead_input["help_request"] == {"call": 1, "from": "opencode:2", **suggestion}
+            assert lead_input["history"]["events"][-1] == report
             assignment = envelope(messages)
             assert assignment["to"] == "opencode:sub1" and assignment["task"] == task
             assert assignment["reports"] == [{"call":1, "from":"opencode:2", "text":evidence}]
-            assert envelope(requests[start + 4][1])["history"]["events"][-2] == approved
+            final_input = envelope(requests[start + 4][1])
+            assert final_input["history"]["events"][-2] == approved
+            for payload, source in ((assignment, messages), (final_input, requests[start + 4][1])):
+                assert not {"help_request", "help_requests", "help_for"} & payload.keys()
+                assert all(value not in str(source) for value in suggestion.values())
             assert run("member-history", shared["id"], "--call", "2")["thread_id"] == threads["2"]["id"]
             assert len(requests) == start + 5
-            print(version, "edited task and selected report reached a read-only OpenCode guest without the proposal")
+
+            # The requester's native transcript retains its structured reply.
+            # A private follow-up must resume that session without a lead turn.
+            history = run("member-history", shared["id"], "--call", "1")
+            assert history["thread_id"] == threads["1"]["id"] and not history["turns"]
+            handoff.append("Private clarification")
+            private = run("member-say", shared["id"], "--call", "1", "Explain privately",
+                          "--version", history["member_version"])
+            assert private["thread_id"] == history["thread_id"] and private["total"] == 1
+            assert private["turns"][0]["messages"][-1] == dict(type="reply", text="Private clarification")
+            assert all(value in str(requests[-1][1]) for value in suggestion.values())
+            assert run("show", shared["id"]) == shared
+            assert len(requests) == start + 6 and not handoff
+            print(version, "OpenCode help reached the lead once, the guest received the edited task and report,"
+                  " and private replies stayed in the requester's session")
         finally:
             server.shutdown()
 
