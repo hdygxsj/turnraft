@@ -694,13 +694,13 @@ function dismissGuest(job, id) {
   d.bar.querySelector(".secondary").focus();
 }
 
-function guestRoster(job) {
+function guestRoster(job, memberBadge) {
   const section = el("div", "team-guests");
   section.setAttribute("aria-label", txt("本次对话的子 Agent", "Subagents in this chat"));
   section.setAttribute("role", "group");
   for (const [id, scope] of Object.entries(job.chat.guests)) {
     const item = group(
-      instanceBadge(id),
+      memberBadge(id),
       el("small", "", scope.role + (scope.write ? txt(" · 可写", " · Write") : txt(" · 只读", " · Read only"))),
     );
     if (!teamBusy(job.state) && job.state !== "review") {
@@ -714,7 +714,7 @@ function guestRoster(job) {
   return section;
 }
 
-function teamOverview(team, actions, job) {
+function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   const root = el("section", "team-overview");
   const path = action(team.workspace, "team-path", () =>
     copyValue(team.workspace),
@@ -724,7 +724,7 @@ function teamOverview(team, actions, job) {
   const lineup = el("div", "team-roster");
   for (const a of [team.lead, ...team.members]) {
     const item = group(
-      instanceBadge(a),
+      memberBadge(a),
       el(
         "small",
         "",
@@ -756,7 +756,7 @@ function teamOverview(team, actions, job) {
   if (job) appendTeamCheck(meta, job, teamCodexRows(job));
   root.append(heading(team.name, actions), meta, lineup);
   if (job?.chat?.guests && Object.keys(job.chat.guests).length)
-    root.append(guestRoster(job));
+    root.append(guestRoster(job, memberBadge));
   return root;
 }
 
@@ -1582,7 +1582,8 @@ function renderConversation(job, team, clients) {
     team.workspace === job.team.workspace &&
     team.lead === job.team.lead;
   const host = area();
-  const previous = host.querySelector(".team-chat");
+  const priorChat = host.querySelector(".team-chat");
+  const previous = TeamDrafts.conversations.get(priorChat)?.id === job.id ? priorChat : null;
   const follow =
     !previous || host.scrollHeight - host.clientHeight - host.scrollTop < 70;
   const expanded = new Map(
@@ -1594,7 +1595,8 @@ function renderConversation(job, team, clients) {
   const quotable = canContinue && !live && !job.desktop?.busy && !job.desktop_error;
   // Search can recreate rows. Keep this one pending choice only for the current render.
   const selectedReports = [];
-  function renderEntry(batch, { event: e, index: i, external, report, help, requester }, jump) {
+  function renderEntry(batch, entry, jump) {
+    const { event: e, index: i, external, report, help, requester } = entry;
     if (e.type === "user") {
       const line = el("p", "team-text team-user", e.text);
       if (external) line.title = txt("来自 Codex", "From Codex");
@@ -1628,32 +1630,13 @@ function renderConversation(job, team, clients) {
       );
     if (e.type !== "delegate") return;
     const next = events[i + 1];
-    const pending = !next && job.state === "review";
-    const invitation = job.chat.invites?.[e.call];
+    const {pending, invitation, threadId, declined, state} = TeamAssignments.info(job, entry);
     const isGuest = !!invitation || !!job.chat.guests?.[e.to];
     const detail = el("details", "team-call");
     const summary = el("summary");
-    const failed = next?.type === "stopped" && next.reason === "failed";
     const client = teamClient(e.to);
-    const threadId = client === "claude" ? job.chat.claude_threads?.[e.call]?.id
-      : client === "opencode" ? job.chat.opencode_threads?.[e.call]?.id
-      : client === "codex" ? job.chat.codex_threads?.[e.call] : null;
     const stoppedWithSession = client === "claude" && threadId && next?.type === "stopped";
-    const declined = invitation && next?.type === "stopped" &&
-      (next.reason === "user replaced pending instructions" ||
-       (next.reason === "cancelled" && !threadId &&
-        !job.chat.guests?.[e.to] && !job.chat.dismissed?.includes(e.to)));
-    const label = declined ? txt("未加入", "Not added") : failed
-      ? teamStatus("failed")
-      : help
-        ? txt("请求协助", "Help requested")
-      : report
-        ? txt("已返回", "Reported")
-        : pending
-          ? invitation ? txt("待确认邀请", "Review invitation") : teamStatus("review", true)
-          : !next && live
-            ? teamStatus("working")
-            : txt("已停止", "Stopped");
+    const label = TeamAssignments.label(state);
     summary.append(
       el("small", "team-call-id", "#" + e.call),
       instanceBadge(job.team.lead),
@@ -1737,7 +1720,7 @@ function renderConversation(job, team, clients) {
     }
     batch.append(detail);
   }
-  renderTeamHistory(host, main, preview, previous, follow, renderEntry, controls, expanded);
+  const memberBadge = renderTeamHistory(host, main, preview, previous, follow, renderEntry, controls, expanded);
   if (!live && job.desktop_error)
     main.append(el("p", "problem", job.desktop_error));
   if (!live && job.desktop?.busy)
@@ -1763,7 +1746,8 @@ function renderConversation(job, team, clients) {
     !job.desktop_error
   )
     main.append(memberRecovery(job, team));
-  codexControls(job, controls, main);
+  const native = group();
+  codexControls(job, native, main);
   if (!canContinue)
     main.append(
       el(
@@ -1797,16 +1781,18 @@ function renderConversation(job, team, clients) {
     main.append(input);
   }
   const top = host.scrollTop;
-  const oldBox = host.querySelector(".team-input");
+  const oldBox = previous?.querySelector(".team-input");
   const focused = oldBox && document.activeElement === oldBox;
   const selection = focused && [oldBox.selectionStart, oldBox.selectionEnd];
   const keepAuto =
     previous?.dataset.version === job.version &&
     oldBox && host.querySelector(".team-compose input[type=checkbox]")?.checked;
-  host.replaceChildren(
-    teamOverview(canContinue && !live ? team : job.team, controls, job),
-    main,
-  );
+  const overview = teamOverview(canContinue && !live ? team : job.team, controls, job, memberBadge);
+  const header = overview.querySelector(".tool-heading");
+  header.classList.add("team-toolbar");
+  header.querySelector("h1").title = header.querySelector("h1").textContent;
+  if (native.childElementCount) overview.querySelector(".team-meta").append(native);
+  host.replaceChildren(header, overview, main);
   const newBox = main.querySelector(".team-input");
   if (oldBox && newBox && focused) {
     newBox.focus({ preventScroll: true });

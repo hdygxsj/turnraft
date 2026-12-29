@@ -875,7 +875,7 @@
   min-width: 0;
 }
 
-.team-overview .desk-group .team-find-toggle { padding: 0; width: 33px; }
+.team-toolbar .desk-group .team-find-toggle { padding: 0; width: 33px; }
 .team-find .desk-body { overflow: hidden; }
 .team-find .desk-body > .desk-group { flex-wrap: nowrap; }
 .team-find input { flex: 1; min-width: 0; }
@@ -943,7 +943,7 @@
 }
 .team-history-nav {
   position: sticky;
-  top: -24px;
+  top: 28px;
   z-index: 1;
   justify-content: space-between;
   padding: 6px 0;

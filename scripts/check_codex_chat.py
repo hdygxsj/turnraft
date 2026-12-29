@@ -411,7 +411,7 @@ assert run("show",run_id) == view and len(requests) == before+2
 print("Codex member resumed with private history, stale path and stale send rejected")
 
 
-def four_codex_threads():
+def eight_codex_threads():
     group = run("create", "harbor", "--workspace", str(work), "--lead", "codex",
                 "--members", "codex:2,codex:3,codex:4")
     # Deliberately route out of roster order. The call number is not the
@@ -449,6 +449,87 @@ def four_codex_threads():
     assert len(requests) == before + 7
     print("Four Codex instances shared one workspace, routed three isolated reports and reopened four native threads")
 
+    # Fill all four guest slots in one more user turn. Call numbers continue
+    # from the fixed roster, while guest IDs start at one in this conversation.
+    job_id, lead = result["id"], result["codex"]["id"]
+    fixed = result["chat"]["codex_threads"]
+    guests = [
+        ("codex:sub1", "Inspect hold A", "Hold A clear"),
+        ("codex:sub2", "Check berth B", "Berth B free"),
+        ("codex:sub3", "Read tide gauge C", "Gauge C steady"),
+        ("codex:sub4", "Verify manifest D", "Manifest D complete"),
+    ]
+    roles = ["Inspector", "Dockmaster", "Observer", "Clerk"]
+    calls.extend(guests)
+    route = ["+codex"] * len(guests)
+    request = "Get four independent departure checks"
+    expected.append(dict(type="user", text=request, route=route))
+    replies.append(invite(roles[0], guests[0][1]))
+    result = run("say", job_id, request, "--version", result["version"], "--route", ",".join(route))
+    roster = {}
+    for i, (guest, task, report) in enumerate(guests):
+        call = len(fixed) + i + 1
+        expected.append(dict(type="delegate", call=call, to=guest, task=task))
+        assert result["state"] == "review" and result["codex"]["id"] == lead
+        assert result["chat"]["events"] == expected and result["chat"].get("guests", {}) == roster
+        assert len(result["chat"]["codex_threads"]) == call - 1
+        assert result["chat"]["invites"][str(call)] == dict(agent="codex", role=roles[i])
+        team_input, = current_context("turnraft_team")
+        assert team_input["requested_route"] == route[i:]
+        assert team_input["guest_slots"] == team_input["remaining"] == len(guests) - i
+        assert len(requests) == before + 8 + 2 * i and not replies
+
+        # Grant just one guest write access. Later approvals must not inherit it.
+        write = guest == "codex:sub2"
+        roster[guest] = dict(role=roles[i], write=write)
+        flags = ["--allow-write"] if write else []
+        decision = invite(roles[i + 1], guests[i + 1][1]) if i + 1 < len(guests) else "Departure checks complete"
+        replies.extend([report, decision])
+        result = run("approve", job_id, "--version", result["version"], "--invite", *flags)
+        assignment, = current_context("turnraft_assignment", -2)
+        assert assignment["to"] == guest and assignment["call"] == call and assignment["responsibility"] == roles[i]
+        body = str(requests[-2]["input"])
+        assert task in body and prompt not in body and request not in body
+        assert all(other not in body for _, other, _ in calls if other != task)
+        assert all(text not in body for _, _, text in calls)
+        returned = {"type": "report", "call": call, "from": guest, "text": report}
+        assert current_context("turnraft_report") == [returned]
+        expected.append(returned)
+
+    expected.append(dict(type="reply", text="Departure checks complete"))
+    assert result["state"] == "done" and result["codex"]["id"] == lead and result["team"] == group
+    chat = result["chat"]
+    assert chat["events"] == expected and chat["guests"] == roster
+    assert all(chat["codex_threads"][call] == thread for call, thread in fixed.items())
+    team_input, = current_context("turnraft_team")
+    assert team_input["guest_slots"] == team_input["remaining"] == 0
+    assert team_input["requested_route"] == team_input["invite_clients"] == []
+    assert {m["agent"] for m in team_input["members"]} == {agent for agent, _, _ in calls}
+    check_native_threads(result, prompt, calls, lead_turns=9)
+    for n, (agent, _, _) in enumerate(calls, 1):
+        page = run("member-history", job_id, "--call", str(n))
+        assert page["thread_id"] == chat["codex_threads"][str(n)] and page["member"] == agent
+        assert page["write"] == chat["codex_permissions"][str(n)] == (agent == "codex:sub2")
+        assert not page["turns"] and page["review_revision"]
+    # At capacity, reject a ninth instance without a lead turn or a new thread.
+    assert command("say", job_id, "Another check", "--version", result["version"], "--route", "+codex").returncode
+    assert run("show", job_id) == result and not replies
+    assert ports[before:] == [srv.server_port] * 16 and credentials[before:] == [None] * 16
+
+    # A private follow-up reviewed for the last guest must not reach the
+    # writable guest, even though both use the same client and workspace.
+    reviewed = run("member-history", job_id, "--call", "7", "--review-settings")
+    followup = ["Confirm the manifest privately", "--confirm-settings", "--version", reviewed["member_version"]]
+    assert command("member-say", job_id, "--call", "5", *followup).returncode
+    assert len(requests) == before + 16
+    replies.append("Private manifest confirmation")
+    private = run("member-say", job_id, "--call", "7", *followup)
+    assert private["thread_id"] == chat["codex_threads"]["7"] and private["total"] == 1
+    body = str(requests[-1]["input"])
+    assert calls[-1][2] in body and all(report not in body for _, _, report in calls[:-1])
+    assert run("show", job_id) == result and len(requests) == before + 17 and not replies
+    print("Eight Codex threads reopened in one workspace with seven isolated reports and a member-bound private reply")
+
 
 def check_native_threads(result, prompt, calls, lead_turns):
     lead = result["codex"]["id"]
@@ -485,12 +566,12 @@ def check_native_threads(result, prompt, calls, lead_turns):
         p.wait()
 
 
-four_codex_threads()
-
-
 def invite(role, task, **options):
     return json.dumps(dict(protocol="turnraft/v1", type="invite", agent="codex",
                            role=role, task=task, **options))
+
+
+eight_codex_threads()
 
 
 def routed_codex_turn():

@@ -157,6 +157,18 @@ function teamQuoteButton(job, member, call, text, {number, panel, help} = {}) {
   return add;
 }
 
+function teamFindScopes(entries) {
+  const members = new Set(
+    entries.filter(({ event }) => event.type === "delegate").map(({ event }) => event.to),
+  );
+  const choices = [["all", txt("全部内容", "All messages")]];
+  if (members.size) choices.push(["assignments", txt("指派与报告", "Tasks and reports")]);
+  if (entries.some(e => e.help)) choices.push(["help", txt("成员求助", "Help requests")]);
+  if (entries.some((e) => e.external)) choices.push(["external", txt("来自 Codex", "From Codex")]);
+  for (const member of members) choices.push(["member:" + member, instanceName(member)]);
+  return choices;
+}
+
 function teamHistoryDialog(job, main, entries, navigate) {
   const panel = sheet(txt("查找协作记录", "Find in team chat"));
   panel.d.classList.add("team-find");
@@ -166,14 +178,7 @@ function teamHistoryDialog(job, main, entries, navigate) {
     initial.term,
   );
   query.maxLength = 512;
-  const members = new Set(
-    entries.filter(({ event }) => event.type === "delegate").map(({ event }) => event.to),
-  );
-  const choices = [["all", txt("全部内容", "All messages")]];
-  if (members.size) choices.push(["assignments", txt("指派与报告", "Tasks and reports")]);
-  if (entries.some(e => e.help)) choices.push(["help", txt("成员求助", "Help requests")]);
-  if (entries.some((e) => e.external)) choices.push(["external", txt("来自 Codex", "From Codex")]);
-  for (const member of members) choices.push(["member:" + member, instanceName(member)]);
+  let choices = teamFindScopes(entries);
   const scope = picker(choices, initial.scope, reset, { label: txt("查找范围", "Search scope") });
   const list = el("div", "team-find-list");
   const status = el("span", "desk-meta");
@@ -278,13 +283,32 @@ function teamHistoryDialog(job, main, entries, navigate) {
     if (e.key === "Enter") jump(0);
     else list.firstChild.focus();
   };
-  panel.d.addEventListener("close", () => clearTimeout(timer));
-  reset();
-  if (initial.shown > shown) {
-    list.querySelector(".more-messages")?.remove();
-    append(initial.shown);
+  function restore(count, scroll) {
+    reset();
+    if (count > shown) {
+      list.querySelector(".more-messages")?.remove();
+      append(count);
+    }
+    list.scrollTop = scroll || 0;
   }
-  list.scrollTop = initial.scroll || 0;
+  panel.d.updateSearch = (nextJob, nextMain, nextEntries, nextNavigate) => {
+    if (nextJob.id !== job.id) return;
+    const refocus = list.contains(document.activeElement);
+    job = nextJob;
+    main = nextMain;
+    entries = nextEntries;
+    navigate = nextNavigate;
+    const fresh = teamFindScopes(entries);
+    if (JSON.stringify(choices) !== JSON.stringify(fresh)) {
+      choices = fresh;
+      scope.setOptions(choices, scope.value);
+    }
+    panel.error.textContent = "";
+    restore(shown, list.scrollTop);
+    if (refocus) query.focus();
+  };
+  panel.d.addEventListener("close", () => clearTimeout(timer));
+  restore(initial.shown, initial.scroll);
   query.focus();
   query.select();
 }
@@ -301,6 +325,8 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   let start = preserve ? Math.min(Number(previous.dataset.start), end) : Math.max(0, end - size);
   if (previous?.dataset.paged) main.dataset.paged = "1";
   main.teamSearch = previous?.teamSearch;
+  main.assignmentView = previous?.assignmentView;
+  main.historyOrigin = previous?.historyOrigin;
   const search = () => teamHistoryDialog(job, main, entries, navigate);
   const toggle = action("", "icon team-find-toggle", search);
   toggle.append(icon("find"));
@@ -309,10 +335,29 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     (/Mac/.test(navigator.platform) ? " (⌘ F)" : " (Ctrl F)");
   toggle.setAttribute("aria-label", toggle.title);
   controls.prepend(toggle);
-  const back = action(txt("返回查找结果", "Back to results"), "team-path", search);
-  back.prepend(icon("back"));
+  const fromAssignments = index => {
+    main.historyOrigin = "assignments";
+    sync();
+    jumpToAssignment(index, false);
+  };
+  const assignments = member => TeamAssignments.open(job, main, entries, fromAssignments, member);
+  const counts = new Map();
+  let count = 0;
+  for (const {event} of entries) {
+    if (event.type !== "delegate") continue;
+    counts.set(event.to, (counts.get(event.to) || 0) + 1);
+    count++;
+  }
+  if (count) {
+    const button = action("", "team-assignments-toggle", () => assignments());
+    button.setAttribute("aria-haspopup", "dialog");
+    button.append(icon("batch"), txt("指派记录", "Assignments"), el("span", "", count));
+    controls.prepend(button);
+  }
+  const back = action("", "team-path", () => main.historyOrigin === "assignments" ? assignments() : search());
   const latest = action(txt("跳到最新消息", "Jump to latest"), "team-path", () => {
     main.teamSearch = null;
+    main.historyOrigin = null;
     delete main.dataset.paged;
     replaceWindow(Math.max(0, entries.length - size));
     host.scrollTop = host.scrollHeight;
@@ -334,7 +379,9 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   function sync() {
     earlier.hidden = !start;
     later.hidden = end === entries.length;
-    nav.hidden = !main.teamSearch;
+    nav.hidden = !main.historyOrigin;
+    if (!nav.hidden) back.replaceChildren(icon("back"), main.historyOrigin === "assignments"
+      ? txt("返回指派记录", "Back to assignments") : txt("返回查找结果", "Back to results"));
     main.dataset.start = start;
     if (later.hidden) delete main.dataset.end;
     else main.dataset.end = end;
@@ -362,6 +409,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     target.scrollIntoView({ block: "center" });
   }
   function navigate(hit) {
+    main.historyOrigin = "find";
     main.dataset.paged = "1";
     replaceWindow(Math.max(0, Math.min(hit.index - size / 2, entries.length - size)));
     const row = main.querySelector('[data-entry="' + hit.index + '"]');
@@ -389,6 +437,10 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   }
   main.append(nav, earlier, page(start, end), later);
   sync();
+  // launchTeam can replace the whole workspace after its progress poll.
+  // Open dialogs outlive that element, so bind jumps to the new transcript.
+  document.querySelector(".team-assignments[open]")?.updateAssignments?.(job, main, entries, fromAssignments);
+  document.querySelector(".team-find[open]")?.updateSearch?.(job, main, entries, navigate);
   earlier.onclick = () => {
     const height = host.scrollHeight;
     const top = host.scrollTop;
@@ -404,6 +456,17 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     later.before(page(end, to));
     end = to;
     sync();
+  };
+  return id => {
+    const badge = instanceBadge(id);
+    if (!counts.has(id)) return badge;
+    const open = action("", "team-records-for", () => assignments(id));
+    open.dataset.member = id;
+    open.title = instanceName(id) + txt(" · 查看指派记录", " · View assignments") + " (" + counts.get(id) + ")";
+    open.setAttribute("aria-label", open.title);
+    open.setAttribute("aria-haspopup", "dialog");
+    open.append(badge, icon("right"));
+    return open;
   };
 }
 

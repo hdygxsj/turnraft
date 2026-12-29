@@ -399,7 +399,7 @@ async function check(browser, en) {
   await page.locator('.team-call[data-call="2"] summary').click();
   await auto.check();
   await page.click(".team-request-draft");
-  await page.click('[data-member="codex:2"]');
+  await choose.locator('[data-member="codex:2"]').click();
   await applyOrder.click();
   assert.equal(await auto.isChecked(), false);
   assert.equal(await page.locator(".team-input").inputValue(), "");

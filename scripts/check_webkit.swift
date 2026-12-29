@@ -216,6 +216,24 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   draft.value = "Check again";
   const auto = document.querySelector(".team-compose input");
   auto.checked = true;
+  const assignments = document.querySelector(".team-assignments-toggle");
+  const trigger = assignments.getBoundingClientRect();
+  require(trigger.top >= get("workspace").getBoundingClientRect().top - 1 &&
+    assignments.contains(document.elementFromPoint(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2)),
+    "Assignments unavailable at the end of a long chat");
+  assignments.click();
+  const pane = document.querySelector(".team-assignments[open]");
+  const query = pane.querySelector(".assignment-query");
+  require(query === document.activeElement && pane.scrollWidth <= pane.clientWidth + 1, "Assignment filter layout");
+  query.value = "#1";
+  key(query, "Enter");
+  await wait();
+  const detail = document.querySelector('.team-call[open][data-call="1"] summary');
+  require(detail && detail === document.activeElement, "Jump to assignment");
+  const detailBounds = detail.getBoundingClientRect();
+  require(detail.contains(document.elementFromPoint(detailBounds.left + 12, detailBounds.top + 8)), "Assignment behind toolbar");
+  document.querySelector(".team-history-nav button:last-child").click();
+  require(draft.value === "Check again" && auto.checked, "Assignment jump changed pending message");
   key(draft, "f", true);
   const term = document.querySelector(".team-find[open] input");
   require(term, "Team shortcut");

@@ -295,6 +295,8 @@ Check the client, role and task, then select **Invite and run**. Subagents start
 
 **Hand the results back.** The lead can assign a new review to the requester. Select **Attach reports** to include the test results. To continue in the requester's original Codex, Claude Code or OpenCode thread, choose **Return to** on the helper's report. Review the full report or a selected excerpt in the [private draft](docs/team-return-draft-en.png) before sending.
 
+**Looking for a report?** Select a member in the roster or open [Assignments](docs/team-assignments-en.png) to filter by instance, status or keyword. Enter `#8` to find assignment 8. Select its task to jump to the chat, or **Member thread** to open its linked native conversation. Search stays local and excludes private follow-ups.
+
 **Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 
 ![Choose an existing member or a new subagent in a test workspace with simulated replies](docs/solo-helpers-en.png)

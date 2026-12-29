@@ -137,6 +137,8 @@ python3 scripts/package_macos.py
 
 ### 验证协作、点名与临时邀请
 
+修改[指派记录](docs/guide.md#按成员查看指派记录)时，运行 `node --test tests/team-assignments.test.cjs` 和 `node scripts/run_ui.cjs --cli target/debug/turnraft team_assignments team_history`。核对任务状态、原线程归属、已移出成员、跨页定位，以及面板开着时的任务更新。设置 `TEAM_ASSIGNMENT_SCREENSHOTS=1` 可在临时目录保存中英文测试截图。列表在点开具体会话前不能读取私聊。
+
 修改[成员求助](docs/bridge.md#成员请求协助)后，运行 `cargo test --locked -p turnraft --test teams help_requests` 和 `node --test tests/team-history.test.cjs`。核对求助者身份、主 Agent 的接单关联、逐次确认和报告隔离。界面测试 `group_chat`、`team_history` 和 `inbox` 涵盖双向跳转、引用、查找和提醒。启用 `GROUP_SCREENSHOTS=1` 可生成 `target/team-help-{zh,en}.png` 及小窗口版本。
 
 验证[交回协助报告](docs/bridge.md#交回协助报告)时，`help_requests` 还会检查 `help_result` 只出现一次、群聊审批、节选与大小限制、离组和版本过期。运行 `node scripts/run_ui.cjs --cli target/release/turnraft claude_member`，核对生成或追加草稿时没有发送，确认后只有求助者的原线程收到私信。
@@ -158,7 +160,7 @@ python3 scripts/package_macos.py
 
 安装 Codex CLI 和 Python 3.14 后，运行 `python3.14 -B scripts/check_codex_chat.py target/release/turnraft`。脚本在临时主目录中启动本机 `codex app-server` 和回环模拟服务，不使用真实凭据。检查以下行为。
 
-- 四实例按 Codex 4、2、3 的顺序回报，重启服务后能读回四个不同的原生线程。只有主 Agent 时，可在一条消息内连续邀请两人，逐次确认权限，移出后沿用原主线程。
+- 四实例按 Codex 4、2、3 的顺序回报，再在同一对话中邀请四位子 Agent。重启服务后读回八条独立的原生线程，核对七份报告和每次授权，检查第九位成员被拒绝、私聊确认不能跨成员使用。只有主 Agent 时，可在一条消息内连续邀请两人，逐次确认权限，移出后沿用原主线程。
 - 点名 `codex:2,+codex` 后，检查每次请求中最新的 `turnraft_team.requested_route`。它依次为完整列表、仅剩的新邀请和空列表。下一条未点名消息省略该字段。另测提前提问、成员收不到点名列表、错误目标与类型、多派、调换顺序后服务地址确认失效。
 - 原生续聊覆盖并发写保护、失败改派、旧记录恢复、中断和私聊隔离。两个回环服务分别核对主线程、成员指派和私聊的目标地址，验证供应商恢复、临时方案、密钥轮换和原配置未变。用 `DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文方案选择截图。
 
