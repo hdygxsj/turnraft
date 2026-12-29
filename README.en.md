@@ -285,9 +285,9 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 **Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. Each chat can have up to four additional subagents at a time, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. Each user message allows up to four assignments, including the first task for each new helper. By default, each member receives its own assignment and can see changes in the shared workspace.
 
-**Let the lead choose a helper.** Describe the task in chat. The lead can assign a teammate or propose a new instance. Even with just a Codex lead, you can ask for a second opinion.
+**Ask the lead to invite multiple subagents.** Even with just a Codex lead, you can split the review across several helpers.
 
-> Invite a Claude Code subagent to audit refunds independently.
+> Invite Claude Code to check refund retries, then ask a new Codex instance to look for duplicate coupon refunds. After both report back, tell me which cases still need tests.
 
 By default, review each assignment. Check the client, role and task, then select **Invite and run**. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
 
@@ -322,6 +322,28 @@ turnraft teams chat TEAM_ID "Fix duplicate coupon deductions, review discount or
 Use `--route codex:2,+claude` to assign Codex 2 first, then invite a fresh Claude Code instance. Ordered assignments require approval at each step and cannot use `--auto`. Each message allows four assignments, including repeats and reassignments after a failure. This runs your installed, signed-in CLIs and can incur charges.
 
 ![Four Codex instances in a test workspace with simulated replies](docs/group-chat-en.png)
+
+### Saved orders
+
+To reuse a sequence, select **Save** next to **Assignment order** and give it a name. In another chat with the same team, workspace and lead, select the add-person icon, then **Saved orders → Load → Apply order**. This updates the draft. Send your instructions when ready.
+
+For example, save `+codex,+claude,@1` to have the lead invite two new reviewers and bring the first one back for a final check. Each time you use the order, `@1` refers to the helper invited in step 1 of this message. New helpers start read-only. Approve each assignment and attach any reports it needs.
+
+If you select a guest who already joined the chat, the app previews a fresh invitation when you save. Later steps for that guest use the new instance. Permanent teammates keep their IDs and use the team’s current permissions. The order stores no message text, guest history or permissions.
+
+![Saved assignment orders in a sample workspace](docs/team-orders-en.png)
+
+```sh
+turnraft teams save-order TEAM_ID "Refund review" --route '+codex,+claude,@1'
+turnraft teams orders TEAM_ID
+turnraft teams chat TEAM_ID "Check refund retries, review the findings, then verify the edge cases." --order ORDER_ID --order-version ORDER_VERSION
+```
+
+Use the order’s `id` and `version` from `teams orders`. For an existing chat, add the same two flags to `teams say RUN_ID "Your message" --version RUN_VERSION`. Get the chat version from `teams show RUN_ID`. Saved orders cannot be combined with `--auto`, `--auto-invite` or `--route`.
+
+To update a saved order, add `--order ORDER_ID --version ORDER_VERSION` to `teams save-order`. To delete it, run `turnraft teams remove-order TEAM_ID ORDER_ID --version ORDER_VERSION`. Check the latest order version first. Changes leave drafts and pending assignments intact.
+
+### Review and manage assignments
 
 **Edit a task before approval.** If the lead suggests running every test, select [Edit task](docs/task-edit-en.png) and narrow the scope to refunds. Check the recipient, permissions and attachments before approving. Both the member and lead can see the approved task. Open the assignment later to compare it with the original proposal. The CLI accepts the exact replacement text on stdin with [`teams approve --task-stdin`](docs/bridge.md#审批时修改任务).
 

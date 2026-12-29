@@ -59,14 +59,16 @@ const TeamRoute = (() => {
     return "";
   }
 
-  function summary(route, progress = "", seated = []) {
+  function summary(route, progress = "", seated = [], roster) {
     const line = el("div", "team-route-summary");
-    line.append(el("small", "", txt("指派顺序", "Assignment order")));
+    if (!roster) line.append(el("small", "", txt("指派顺序", "Assignment order")));
     route.forEach((id, i) => {
       if (i) line.append(icon("arrow"));
       const label = el("span");
       const step = describe(route, i, seated);
       label.append(icon(step.client), step.label);
+      if (roster?.members.includes(id))
+        label.append(el("small", "", roster.writers.includes(id) ? txt("可写", "Write") : txt("只读", "Read only")));
       line.append(label);
     });
     if (progress) line.append(el("small", "", progress));
@@ -169,7 +171,15 @@ const TeamRoute = (() => {
       const status = el("div", "team-route-count");
       status.setAttribute("role", "status");
       const choices = [];
-      d.body.append(status, ordered);
+      const saved = TeamOrders.controls(team, box, guests, problem, () => route, next => {
+        route = next;
+        draw();
+        d.body.scrollTop = 0;
+        (ordered.querySelector("button:enabled") || apply).focus({preventScroll:true});
+      });
+      const heading = el("div", "team-order-actions");
+      heading.append(status, saved.save, saved.browse);
+      d.body.append(heading, ordered);
       const add = (id, description) => {
         const option = action("", "team-recipient", () => {
           route.push(id);
@@ -196,7 +206,6 @@ const TeamRoute = (() => {
       }
       if (!choices.length && !route.length) {
         d.body.append(el("p", "team-note", txt("没有可用的客户端，请安装后刷新。", "Install a supported CLI, then refresh Teams.")));
-        return;
       }
       d.actions(txt("应用顺序", "Apply order"), async () => {
         if (!box.isConnected || box.readOnly) throw Error(txt("对话已更新，请重新选择。", "The chat changed. Reopen the chooser."));
@@ -225,6 +234,7 @@ const TeamRoute = (() => {
       const syncModes = slots > 0 && available.length && autoInvite
         ? TeamAutoInvite.install(d, team, box, available, slots, autoInvite) : null;
       function draw() {
+        saved.refresh();
         status.textContent = txt("指派顺序", "Assignment order") + " · " + route.length + " / " + limit;
         d.error.textContent = problem(route);
         apply.disabled = !!d.error.textContent || (!route.length && !box.teamRoute.length);
@@ -265,7 +275,7 @@ const TeamRoute = (() => {
         syncModes?.(route.length > 0 || box.teamRoute.length > 0);
       }
       draw();
-      (d.body.querySelector("button:enabled") || apply).focus();
+      (d.body.querySelector(".team-recipient:enabled") || saved.browse).focus({preventScroll:true});
     }
     return { strip, trigger, refresh };
   }

@@ -1206,6 +1206,95 @@ assert unchanged["codex"]["id"] == tid and len(requests) == before + 4
 print("Changed endpoints pause drafts and approvals, stale tokens rejected, same native ID retained")
 
 
+def native_saved_order():
+    before = len(requests)
+    team_id = run("create", "buoys", "--workspace", str(work), "--lead", "codex")["id"]
+    route = ["+codex", "@1"]
+    flags = ["--route", ",".join(route)]
+    order = run("save-order", team_id, "local-order-marker", *flags)
+    assert order["route"] == route and run("orders", team_id)["orders"] == [order]
+    calls = []
+
+    def use(item):
+        return ["--order", item["id"], "--order-version", item["version"]]
+
+    def reject_stale(current, item, *confirm):
+        # Detect even a native app-server launch without a model request.
+        count = len(requests)
+        runs = set((home / ".turnraft/teams").glob("*.run"))
+        guard = bin_dir / "codex"
+        guard.write_text('#!/bin/sh\n: > "$HOME/stale-order-launched-codex"\nexit 1\n')
+        guard.chmod(0o700)
+        try:
+            assert command("chat", team_id, "stale start", *use(item)).returncode
+            assert command("say", current["id"], "Check east", "--version", current["version"],
+                           *use(item), *confirm).returncode
+        finally:
+            guard.unlink()
+        assert not (home / "stale-order-launched-codex").exists() and len(requests) == count
+        assert set((home / ".turnraft/teams").glob("*.run")) == runs
+        assert run("show", current["id"]) == current
+
+    def finish(current, side, guest):
+        # A saved order only supplies targets. Every assignment still needs
+        # approval, and @1 identifies a different guest on the next turn.
+        assert current["chat"]["events"][-2] == dict(type="user", text="Check " + side, route=route)
+        for step, action in enumerate(("Inspect", "Verify")):
+            task = f"{action} {side} buoy"
+            report = task + " complete"
+            n = len(calls) + 1
+            calls.append((guest, task, report))
+            roster, = current_context("turnraft_team")
+            assert roster["requested_route"] == ([guest] if step else route)
+            assert current["state"] == "review" and current["codex"]["id"] == lead
+            assert current["chat"]["events"][-1] == dict(type="delegate", call=n, to=guest, task=task)
+            approve = ["approve", current["id"], "--version", current["version"]]
+            count = len(requests)
+            assert command(*approve).returncode and len(requests) == count
+            delegate = dict(protocol="turnraft/v1", type="delegate", to=guest, task=f"Verify {side} buoy")
+            replies.extend([report, side + " cleared" if step else json.dumps(delegate)])
+            current = run(*approve, "--invite")
+            assert "requested_route" not in str(requests[-2]["input"])
+        assert current["state"] == "done" and current["summary"] == side + " cleared"
+        return current
+
+    replies.append(invite("Observer", "Inspect west buoy"))
+    start = run("chat", team_id, "Check west", *use(order))
+    lead = start["codex"]["id"]
+    done = finish(start, "west", "codex:sub1")
+    follow = ["say", done["id"], "Check east", "--version", done["version"]]
+    settings.write_text(changed)
+    try:
+        # The same route entered manually or selected after a rename is a
+        # different approval, even with identical instructions and endpoint.
+        confirm = ["--confirm-destination", blocked(*follow, *use(order))["token"]]
+        assert blocked(*follow, *flags, *confirm)["expired"]
+        updated = run("save-order", team_id, "updated-order-marker", *flags,
+                      "--order", order["id"], "--version", order["version"])
+        assert updated["id"] == order["id"] and updated["version"] != order["version"]
+        reject_stale(done, order, *confirm)
+        fresh = blocked(*follow, *use(updated), *confirm)
+        assert fresh["expired"] and fresh["token"] != confirm[-1]
+        replies.append(invite("Observer", "Inspect east buoy"))
+        review = run(*follow, *use(updated), "--confirm-destination", fresh["token"])
+        # Removing the order cannot invalidate an already sent message or
+        # let a stale follow-up replace the pending invitation.
+        run("remove-order", team_id, updated["id"], "--version", updated["version"])
+        reject_stale(review, updated)
+        result = finish(review, "east", "codex:sub2")
+    finally:
+        settings.write_text(original)
+    check_native_threads(result, "Check west", calls, lead_turns=6)
+    assert all(value not in str(requests[before:]) for item in (order, updated)
+               for value in (item["id"], item["name"], item["version"]))
+    assert ports[before:] == [srv.server_port] * 5 + [second.server_port] * 5
+    assert credentials[before:] == [None] * 10 and not replies
+    print("Saved orders reused each turn's own guest. Stale versions left the pending review and native thread intact")
+
+
+native_saved_order()
+
+
 def native_auto_invites():
     before = len(requests)
     group = run("create", "lookout", "--workspace", str(work), "--lead", "codex")

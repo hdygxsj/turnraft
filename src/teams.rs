@@ -5,6 +5,7 @@ mod codex;
 mod destination;
 mod drafts;
 mod followups;
+mod orders;
 mod runner;
 mod summary;
 mod thread_links;
@@ -168,6 +169,7 @@ enum Action {
     Start {
         route: Vec<String>,
         auto_invite: bridge::AutoInvite,
+        order: Option<orders::Selection>,
     },
     Approve {
         invite: bool,
@@ -182,6 +184,7 @@ enum Action {
         team: Option<Value>,
         route: Vec<String>,
         auto_invite: bridge::AutoInvite,
+        order: Option<orders::Selection>,
     },
 }
 fn root() -> Result<PathBuf> {
@@ -434,11 +437,23 @@ Assignments and results: {}"#,
                 "Team changed, request a fresh plan"
             );
         }
-        if let Action::Start { route, auto_invite }
+        if let Action::Start {
+            route,
+            auto_invite,
+            order,
+        }
         | Action::FollowUp {
-            route, auto_invite, ..
-        } = &action
+            route,
+            auto_invite,
+            order,
+            ..
+        } = &mut action
         {
+            // The roster lock also serializes editing and deleting saved
+            // orders. Persist only the validated steps in the user event.
+            if let Some(order) = order {
+                *route = order.expand(&self.team)?;
+            }
             auto_invite.check(&self)?;
             self.check_route(route)?;
         }
@@ -520,7 +535,9 @@ Assignments and results: {}"#,
             let now = chrono::Utc::now().timestamp_millis();
             self.updated = Some(now.max(self.updated.unwrap_or(self.created).saturating_add(1)));
             match action {
-                Action::Start { route, auto_invite } => {
+                Action::Start {
+                    route, auto_invite, ..
+                } => {
                     self.send(self.task.clone(), auto, route)?;
                     permissions = auto_invite;
                 }
@@ -633,6 +650,10 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    if matches!(action, "orders" | "save-order" | "remove-order") {
+        return orders::run(req);
+    }
+    let order = orders::Selection::parse(req)?;
     let auto_invite = bridge::AutoInvite::parse(req)?;
     ensure!(
         req.get("retry_of").is_none(),
@@ -728,6 +749,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 Action::Start {
                     route: targets,
                     auto_invite,
+                    order,
                 },
                 req["auto"] == true,
                 None,
@@ -844,6 +866,7 @@ pub fn run(req: &Value) -> Result<Value> {
                     team: req.get("team").cloned(),
                     route: targets,
                     auto_invite,
+                    order,
                 },
                 req["auto"] == true,
                 req["confirm_destination"].as_str(),

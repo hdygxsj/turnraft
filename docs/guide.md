@@ -118,6 +118,48 @@ turnraft teams chat TEAM_ID "请 Codex 排查重复扣款，请 Claude Code 复�
 
 如果中间一步失败，又移除了后面还要用的子 Agent，原顺序就无法继续。可先汇总已收到的报告，再发一条消息安排剩余工作。已经完成的步骤不受移出成员的影响。
 
+### 保存和载入常用顺序
+
+从 0.135.0 起，可以把上面的三步存为「退款复核」。下次只需写清这次要查的问题，就能请主 Agent 依次邀请 Codex、Claude Code，再让**本轮第一位 Codex** 验收。这个顺序占两个子 Agent 名额、三次指派。
+
+1. 点主对话输入框旁的人形加号，依次选「邀请子 Agent」下的 Codex 和 Claude Code，再点第一行的「再指派」。已经用 `@` 排好顺序时，直接点输入框上方的「编辑」。
+2. 点「指派顺序」旁的「保存」，输入名称，核对步骤后保存。名称为 1–60 个字符，同一列表内不能重名。
+3. 下次打开人形加号，点「常用顺序」→「载入」。这会替换窗口里的排列。核对后点「应用顺序」，输入框里的正文保持不变。保存、载入和应用都不会发送消息。
+4. 写下本次需求并发送。每一步都要确认。新邀请的成员默认只读，只有首次批准时可以授权写入。第三步沿用第一步成员的职责和权限，需要它查看第二步的结论时，请在审批时[附带报告](#给下一位成员附带报告)。
+
+![模拟书店项目中的三条常用顺序，既可邀请两位新成员，也可搭配固定成员](team-orders-zh.png)
+
+**已经入群的子 Agent 怎么保存？** 以上图「排查、修复、验收」为例。保存时，桌面端会提示你把原来的 Claude Code 子 Agent 换成一次新邀请。应用后再发送，主 Agent 就可以请一位新的 Claude Code 排查，交给固定成员 Codex 2 修复，最后再请本轮第一位验收。固定成员沿用组内当前权限。想继续请原来的 Claude Code 时，在原对话里直接点名。
+
+**修改或删除。** 常用顺序按协作组、工作区和主 Agent 分开保存在本机，不保存消息正文、原成员的会话或权限。打开「常用顺序」，点条目旁的「编辑」可改名。要替换步骤，先在指派窗口排好新顺序，再编辑原条目，勾选「用当前指派顺序替换已保存的步骤」。修改和删除不影响已有草稿、对话或待确认的任务。
+
+**无法应用时**，点「载入修改」检查哪一步不可用。固定成员被移出后可换人。客户端未安装时可先安装并刷新。子 Agent 名额不足时，减少邀请或移出暂时不用的成员。要移除某次邀请，先删掉引用它的后续步骤。
+
+#### 在命令行复用顺序
+
+用 `turnraft teams list` 找到组的 `id`，替换 `TEAM_ID`。保存和列出顺序无需启动客户端。每条顺序有 1–4 步，可填写固定成员 ID、`+客户端名` 和指向先前邀请的 `@N`。不能保存 `codex:sub1` 这类对话内的临时编号。
+
+```sh
+turnraft teams save-order TEAM_ID "退款复核" --route '+codex,+claude,@1'
+turnraft teams orders TEAM_ID
+```
+
+从返回的顺序中取出 `id` 和 `version`，分别替换 `ORDER_ID` 和 `ORDER_VERSION`。新对话用第一条命令。继续已有对话用第二条，额外传入对话 ID 和 `turnraft teams show RUN_ID` 返回的最新对话版本。
+
+```sh
+turnraft teams chat TEAM_ID "先查退款重试，再独立复核，最后请第一位核实边界情况" --order ORDER_ID --order-version ORDER_VERSION
+turnraft teams say RUN_ID "这次检查部分退款" --version RUN_VERSION --order ORDER_ID --order-version ORDER_VERSION
+```
+
+发送时，Turnraft 会把选中的步骤写入本条消息。不能同时指定 `--route`、`--auto` 或 `--auto-invite`。每次确认子 Agent 的任务都要带 `--invite`，详见[邀请子 Agent](#邀请子-agent)。
+
+更新和删除时，`--version` 填**常用顺序**的最新版本。修改后旧版本立即失效。若提示版本变化，重新运行 `teams orders` 核对步骤。下列命令分别用于更新和删除。
+
+```sh
+turnraft teams save-order TEAM_ID "双人复核" --route '+codex,+claude' --order ORDER_ID --version ORDER_VERSION
+turnraft teams remove-order TEAM_ID ORDER_ID --version LATEST_ORDER_VERSION
+```
+
 ### 修改待确认的任务
 
 主 Agent 提议让 Codex 4「验证部分退款的计算」。如果你希望它重点检查优惠券与会员折扣的顺序，可以直接改这条指派。

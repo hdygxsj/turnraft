@@ -234,6 +234,23 @@ impl Destination {
             Action::FollowUp {
                 text,
                 route,
+                order: Some(order),
+                ..
+            } => {
+                return digest(&(
+                    "saved-order-v1",
+                    job,
+                    job.desktop_stamp(),
+                    text,
+                    order,
+                    route,
+                    auto,
+                    stamp,
+                ));
+            }
+            Action::FollowUp {
+                text,
+                route,
                 auto_invite,
                 ..
             } if !auto_invite.is_empty() => {
@@ -370,6 +387,32 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_order_confirmation_binds_identity_version_and_expanded_steps() {
+        let job = pending_job();
+        let scope = |selection: Value, step: &str| {
+            let action = Action::FollowUp {
+                text: "inspect".into(),
+                team: None,
+                route: vec![step.into()],
+                order: orders::Selection::parse(&selection).unwrap(),
+                auto_invite: Default::default(),
+            };
+            Destination::scope(&job, &action, false, "endpoint").unwrap()
+        };
+        let id = uuid();
+        let original = json!({"action":"say", "order":id, "order_version":"a".repeat(64)});
+        let token = scope(original.clone(), "+codex");
+        assert_ne!(token, scope(original, "+claude"));
+        for selection in [
+            json!({"action":"say"}),
+            json!({"action":"say", "order":uuid(), "order_version":"a".repeat(64)}),
+            json!({"action":"say", "order":id, "order_version":"b".repeat(64)}),
+        ] {
+            assert_ne!(token, scope(selection, "+codex"));
+        }
+    }
+
+    #[test]
     fn each_message_binds_the_full_invitation_list_including_duplicates() {
         let job = pending_job();
         let scope = |text: &str, clients: Value| {
@@ -379,6 +422,7 @@ mod tests {
                 text: text.into(),
                 team: None,
                 route: vec![],
+                order: None,
                 auto_invite,
             };
             Destination::scope(&job, &action, false, "endpoint").unwrap()

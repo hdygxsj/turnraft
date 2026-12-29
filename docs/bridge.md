@@ -39,6 +39,49 @@ Turnraft 在本地 `user` 事件中保存非空 `route`，不改写 `text`。主
 
 `teams save-draft --route` 可以将顺序与发给主 Agent 的草稿一起保存。保存时只检查名单格式和长度，发送时再核对成员与名额。给成员单独追问的草稿不能设置 `--route`。
 
+## 常用顺序
+
+从 0.135.0 起，同一协作组的多条对话可复用一套手动点名步骤。下面的顺序先邀请一位新 Codex，再请固定成员 Claude Code 检查，最后把新任务交给第一步邀请的同一位 Codex。
+
+```sh
+turnraft teams save-order TEAM_ID "实现与复核" --route '+codex,claude,@1'
+turnraft teams orders TEAM_ID
+```
+
+`save-order` 返回保存的条目。`orders` 返回按更新时间倒序排列的 `orders` 数组和无法读取的条目数 `unreadable`。每项包含 `id`、`name`、`route`、`updated`（Unix 毫秒）、`version` 和 `missing_members`。最后一项列出已不在组中的固定成员 ID，每位只列一次。可以在客户端离线时管理顺序，空的 `missing_members` 不代表客户端已经安装或有空余名额。
+
+用条目的 `id` 和 `version` 替换下面的 `ORDER_ID` 和 `ORDER_VERSION`。续聊时还要单独传 `teams show RUN_ID` 给出的完整对话版本 `RUN_VERSION`。
+
+```sh
+turnraft teams chat TEAM_ID "检查部分退款逻辑" --order ORDER_ID --order-version ORDER_VERSION
+turnraft teams say RUN_ID "再查一次退款回调" --version RUN_VERSION --order ORDER_ID --order-version ORDER_VERSION
+```
+
+- 每条顺序有 1–4 步，只接受该组的固定成员 ID、`+client` 和引用前面新邀请的 `@N`。不能保存 `codex:sub1` 等仅在原对话中有效的 ID。桌面端会先展示替换方案，把首次出现的临时成员改为新邀请，后续步骤用 `@N` 引用。每条新消息都要重新邀请和审批。
+- `--order` 与 `--route`、`--auto`、`--auto-invite` 互斥。发送时在协作组锁内核对顺序版本、工作区、主 Agent、成员、客户端和剩余名额。若成员被移除，先修改顺序。需要确认 Codex 服务时，令牌同时绑定顺序 ID、版本和实际步骤。修改名称后也要重新核对。
+- 桌面端「载入」将所选版本的步骤复制到编辑框，可继续调整。发送后，`user` 事件只保存普通的 `route`。顺序名称、ID 和版本不会传给模型。之后编辑或删除常用顺序不会修改已有草稿、历史或待审批任务。
+
+更新时同时传原条目 ID 和版本，并给出完整的新名称和步骤。删除时使用最近一次保存或查询得到的版本。并发修改会使旧版本失效。
+
+```sh
+turnraft teams save-order TEAM_ID "双人复核" --route '+codex,claude' --order ORDER_ID --version ORDER_VERSION
+turnraft teams remove-order TEAM_ID ORDER_ID --version NEW_ORDER_VERSION
+```
+
+以下每个对象都是一条独立的 IPC 请求。管理操作可附上列表中的完整 `team` 对象，核对协作组是否已变更。删除成功返回 `null`。
+
+```json
+[
+  {"action":"orders","id":"TEAM_ID"},
+  {"action":"save-order","id":"TEAM_ID","name":"实现与复核","route":["+codex","claude","@1"]},
+  {"action":"say","id":"RUN_ID","version":"RUN_VERSION","task":"复核退款回调","order":"ORDER_ID","order_version":"ORDER_VERSION"},
+  {"action":"save-order","id":"TEAM_ID","name":"双人复核","route":["+codex","claude"],"order":"ORDER_ID","version":"ORDER_VERSION"},
+  {"action":"remove-order","id":"TEAM_ID","order":"ORDER_ID","version":"NEW_ORDER_VERSION"}
+]
+```
+
+常用顺序按协作组 ID、工作区和主 Agent 隔离。名称去掉首尾空白后为 1–60 个字符，不含控制字符，同一范围内不能重名。文件保存在本机 `~/.turnraft/teams/orders/` 下，内容为名称、步骤及标识、范围摘要和更新时间。不会保存消息、报告、成员职责、读写权限或自动授权。
+
 ## 让主 Agent 自动邀请只读成员
 
 从 0.132.0 起，发送消息时可在桌面端选择[「自动邀请」](guide.md#让主-agent-自动邀请只读成员)，或给 `chat`、`say` 加上 `--auto-invite`。名单中的每一项都授权一位新子 Agent 以只读权限执行首个任务。主 Agent 自行决定职责、任务和邀请顺序，也可以只用一部分名额或直接回答。
@@ -55,7 +98,7 @@ turnraft teams say RUN_ID "再找一位成员独立复核遗漏项" --version V 
 ```
 
 - 只接受 `codex`、`claude`、`qoder-cli`、`opencode`，不用 `+` 或实例编号。启用时传 1–4 项，可重复，不能超过剩余的 `guest_slots`。发送前检查全部客户端和名额。列表无效时返回 `Invalid auto invite:` 开头的错误，不调用模型。省略字段或传 `[]` 均为关闭。
-- `--auto-invite`、`--auto` 和 `--route` 最多选一个。只有 `chat` 和 `say` 接受 `auto_invite`。草稿、计划、审批、改派、汇总和成员私聊都不接受该字段。
+- `--auto-invite`、`--auto`、`--route` 和 `--order` 最多选一个。只有 `chat` 和 `say` 接受 `auto_invite`。草稿、计划、审批、改派、汇总和成员私聊都不接受该字段。
 - 主 Agent 从 `turn` 或原生 Codex 的 `turnraft_team` 读取剩余的 `auto_invite`，用完后省略。上例若先邀请 Claude Code，收到普通报告后还剩 `["codex","codex"]`。主 Agent 仍用 `invite` 提议新成员，不能在回复里设置 `auto_invite`。每次获准加入占一个对话名额和一次本轮指派。
 - 仅匹配剩余名额、未提议附带报告且没有求助的有效新邀请可直接执行。指派现有成员、邀请其他可用客户端或建议附带报告都会进入 `review`。一旦暂停，未用名额全部失效。收到有效的成员求助也会立即撤销剩余授权，即使主 Agent 随后省略 `help_for`。
 - 本次发送结束或中断后，不会从历史恢复授权。已加入的成员留在本对话中，保持只读。再次向它指派任务时仍须用 `approve --invite` 确认。固定成员和主 Agent 的权限不变。

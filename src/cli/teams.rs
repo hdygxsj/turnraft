@@ -4,10 +4,52 @@ use serde_json::json;
 use std::path::PathBuf;
 use turnraft::teams;
 
+#[derive(clap::Args)]
+pub struct OrderArgs {
+    /// Use a saved manual order for this message, without --route, --auto or --auto-invite
+    #[arg(long, requires = "order_version")]
+    order: Option<String>,
+    /// Exact version from teams orders
+    #[arg(long, requires = "order")]
+    order_version: Option<String>,
+}
+
+impl OrderArgs {
+    fn attach(self, mut request: serde_json::Value) -> serde_json::Value {
+        if let Some(id) = self.order {
+            request["order"] = json!(id);
+            request["order_version"] = json!(self.order_version);
+        }
+        request
+    }
+}
+
 #[derive(Subcommand)]
 pub enum TeamCommand {
     /// Show teams, runs and available clients
     List,
+    /// List saved assignment orders for the team's current lead and workspace
+    Orders { team: String },
+    /// Save one to four steps without messages, guest IDs or permissions
+    SaveOrder {
+        team: String,
+        name: String,
+        /// Fixed members, +client and @N references, e.g. '+codex,claude,@1'
+        #[arg(long, value_delimiter = ',', required = true)]
+        route: Vec<String>,
+        /// Existing order to update (omit to create)
+        #[arg(long, requires = "version")]
+        order: Option<String>,
+        #[arg(long, requires = "order")]
+        version: Option<String>,
+    },
+    /// Remove a saved order without changing past messages or pending assignments
+    RemoveOrder {
+        team: String,
+        order: String,
+        #[arg(long)]
+        version: String,
+    },
     /// List saved draft metadata without starting an agent
     Drafts {
         /// Include unredacted draft text
@@ -56,11 +98,13 @@ pub enum TeamCommand {
     Chat {
         team: String,
         message: String,
+        #[command(flatten)]
+        saved: OrderArgs,
         /// Require an order, e.g. --route '+codex,claude,@1' (@1 reuses the guest from step 1)
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
         /// Preapprove one new read-only first assignment per entry for this message only
-        /// (e.g. codex,claude,codex). Incompatible with --auto and --route
+        /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
         /// Allow fixed-member delegations without review for this message
@@ -71,6 +115,8 @@ pub enum TeamCommand {
     Say {
         run: String,
         message: String,
+        #[command(flatten)]
+        saved: OrderArgs,
         /// Adopt an edited roster for this new instruction, keeping lead and workspace
         #[arg(long)]
         use_current_team: bool,
@@ -78,7 +124,7 @@ pub enum TeamCommand {
         #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
         route: Vec<String>,
         /// Preapprove one new read-only first assignment per entry for this message only
-        /// (e.g. codex,claude,codex). Incompatible with --auto and --route
+        /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
         #[arg(long)]
@@ -258,6 +304,26 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
     use TeamCommand::*;
     let req = match cmd {
         List => json!({"action":"list"}),
+        Orders { team } => json!({"action":"orders","id":team}),
+        SaveOrder {
+            team,
+            name,
+            route,
+            order,
+            version,
+        } => {
+            let mut req = json!({"action":"save-order","id":team,"name":name,"route":route});
+            if let Some(order) = order {
+                req["order"] = json!(order);
+                req["version"] = json!(version);
+            }
+            req
+        }
+        RemoveOrder {
+            team,
+            order,
+            version,
+        } => json!({"action":"remove-order","id":team,"order":order,"version":version}),
         Drafts { text } => json!({"action":"drafts","text":text}),
         SaveDraft {
             team,
@@ -294,14 +360,18 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         Chat {
             team,
             message,
+            saved,
             auto,
             route,
             auto_invite,
-        } => json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route,
+        } => saved.attach(
+            json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route,
                     "auto_invite":auto_invite}),
+        ),
         Say {
             run,
             message,
+            saved,
             version,
             auto,
             route,
@@ -321,7 +391,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("Team no longer exists"))?;
             }
-            req
+            saved.attach(req)
         }
         Plan { team, task, auto } => json!({"action":"plan","id":team,"task":task,"auto":auto}),
         CodexCheck { run, only, refresh } => {

@@ -159,6 +159,8 @@ python3 scripts/package_macos.py
 
 修改[输入框点名](docs/guide.md#在输入框里点名)后，运行 `node --test tests/team-mention-model.test.cjs` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_mentions group_chat`。检查中文输入法、全角字符、光标位置、私聊、四步限制、自动审批取消和菜单缩放。中英文截图写入 `target/team-mention*.png`。`group_chat` 用实际 CLI 和模拟客户端核对正文与指派顺序，macOS 上还可运行 `swift scripts/check_webkit.swift`。
 
+修改[常用顺序](docs/guide.md#保存和载入常用顺序)后，运行 `cargo test --locked -p turnraft --test team_orders` 和 `node --test tests/team-orders.test.cjs`，检查临时成员复用、版本冲突和权限隔离。`GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_orders` 使用模拟群聊和本机 CLI 核对保存、载入、编辑和删除操作。截图写入 `target/team-order*.png`。
+
 - `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、固定成员上限、改组前后的指派记录、私聊隔离与运行期间的改组保护。
 - `cargo test --locked -p turnraft --test teams guest_invites` 使用模拟客户端，覆盖只有主 Agent 的组、拒绝空计划、主 Agent 与三名固定成员再邀请四位子 Agent、审批过期、移出、中断和拒绝后的汇总。只测点名可用过滤器 `guest_invites::route_`，检查重复邀请与复用实例、错序和多派拦截、审批前复核、重派计入四次上限且不跳过下一步。
 - `node --test tests/team-route.test.cjs` 检查客户端、实例编号、指派上限和名额。调换同款邀请后，`@N` 仍应指向原来的成员。`team_destination` 检查草稿重启和名单变动，`group_chat` 检查「再指派」、逐步审批和实际成员编号。开启下方截图选项可生成 `target/route-reuse-{zh,en}.png`。

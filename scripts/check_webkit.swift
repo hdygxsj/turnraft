@@ -36,6 +36,12 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
       {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
       {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
     ]};
+    if (args.req.action === "orders" && args.req.id === team.id)
+      return {unreadable:0, orders:Array.from({length:6}, (_, i) => ({
+        id:"order-" + i, version:"1", missing_members:[],
+        name:i === 5 ? "Audit-" + "x".repeat(54) : "Sample " + i,
+        route:i === 5 ? ["claude","+opencode","@2","claude"] : ["claude"],
+      }))};
     if (args.req.action === "usage" && args.req.id === "review")
       return {total:1200, cost_usd:null, unpriced_tokens:1200, threads:[
         {agent:"codex",call:null,status:"unlinked",total:0,cost_usd:null,unpriced_tokens:0},
@@ -268,6 +274,38 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   limitDialog.querySelector("button.secondary").click();
   require(!limitDialog.open && !auto.checked && draft.value === "Check again" && !draft.teamRoute.length,
     "Cancel retained permission");
+  // At minimum size the order library opens inside another modal. Verify
+  // hit testing, including a long unbroken name and a four-step order.
+  const reachable = button => {
+    const rect = button.getBoundingClientRect();
+    return rect.width > 0 && rect.bottom <= innerHeight &&
+      button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  };
+  inviteMenu.click();
+  const editor = document.querySelector(".team-recipients[open]");
+  const browse = editor.querySelector(".team-order-browse");
+  require(reachable(browse), "Saved orders shortcut clipped");
+  browse.click();
+  const library = document.querySelector(".team-orders[open]");
+  for (let i=0; i<12 && !library.querySelector(".team-order-row"); i++) await Promise.resolve();
+  const orderSearch = library.querySelector(".team-order-search");
+  require(reachable(orderSearch) && library.querySelectorAll(".team-order-row").length === 6, "Saved order list");
+  orderSearch.value = "Audit";
+  orderSearch.dispatchEvent(new Event("input"));
+  const load = library.querySelector(".team-order-load");
+  require(library.querySelectorAll(".team-order-row").length === 1 && reachable(load) &&
+    library.scrollWidth <= library.clientWidth + 1 && library.querySelector(".team-order-note")
+      .getBoundingClientRect().bottom <= innerHeight, "Saved order load clipped");
+  load.click();
+  for (let i=0; i<12 && library.open; i++) await Promise.resolve();
+  const applyOrder = editor.querySelector("button.primary");
+  require(!library.open && !draft.teamRoute.length && editor.querySelectorAll(".team-route-order li").length === 4 &&
+    reachable(applyOrder) && reachable(editor.querySelector(".team-order-save")), "Saved order preview");
+  applyOrder.click();
+  require(!editor.open && draft.teamRoute.join(",") === "claude,+opencode,@2,claude" &&
+    draft.value === "Check again" && !auto.checked && auto.disabled, "Saved order changed message or authority");
+  draft.teamRoute = [];
+  draft.dispatchEvent(new Event("input", {bubbles:true}));
   auto.checked = true;
   const stats = document.querySelector(".team-usage-toggle");
   const point = stats.getBoundingClientRect();
