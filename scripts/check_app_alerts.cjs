@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp } = require("./browser_app.cjs");
 const binary = resolve(process.argv[2] || "target/debug/turnraft");
 
 async function check(browser, home, zh) {
@@ -104,7 +104,7 @@ async function check(browser, home, zh) {
     };
   });
   const drain = () => page.evaluate(() => pollAppNotices());
-  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await openApp(page);
   await page.waitForFunction(() => alerts.length === 3 && appUnavailable);
   assert.deepEqual(sent, []);
   await click("#view-inbox");

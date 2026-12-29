@@ -2,7 +2,7 @@
 
 # Turnraft
 
-[简体中文](README.md) · [Contributor guide](CONTRIBUTING.md) · [Security](SECURITY.md) · [Team protocol](docs/bridge.md)
+[简体中文](README.md) · [Preview changes since 0.59](docs/preview.md#english) · [Contributor guide](CONTRIBUTING.md) · [Security](SECURITY.md) · [Team protocol](docs/bridge.md)
 
 Copy coding conversations between agents, or talk to one lead agent and let it delegate work in a shared project. A Rust library powers both the macOS desktop app and the CLI. The Linux CLI is available as a preview.
 
@@ -12,7 +12,15 @@ Copy coding conversations between agents, or talk to one lead agent and let it d
 
 ## Start with a read-only check
 
-**Have a build artifact?** Check the commit and platform in the [Package workflow](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml). If no matching build is available, use the source instructions below. For builds from 0.109 onward, compare the inner archive's SHA-256 with the trusted run summary before extracting it. Run `shasum -a 256 -c Turnraft-*-macos-*.zip.sha256` on macOS or `sha256sum -c Turnraft-*-linux-*.tar.gz.sha256` on Linux from the artifact directory. Inside the package, `BUILD.json` identifies the source archive, its SHA-256 and the Git tree. The macOS build is ad-hoc signed. If macOS blocks it, build locally. Run `./turnraft demo` from the extracted folder to try an offline copy.
+**Have a build artifact?** Check the commit and platform in the [Package workflow](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml). If there is no matching build, use the source instructions below. Unzip the outer Actions download only. Take the **package** SHA-256 from the trusted run summary. From a trusted checkout of this branch, run the following with Python 3.11+ and the actual path and digest.
+
+```sh
+python3 scripts/verify_package.py PATH_TO_PACKAGE --sha256 PACKAGE_SHA256
+```
+
+This reads the macOS ZIP or Linux tarball without extracting or running it. It checks the local OS, CPU, build metadata and bundled CLI. Add `--source PATH_TO_SOURCE_ZIP` to compare the exact source archive and `--git-tree "$(git rev-parse 'HEAD^{tree}')"` to compare a checkout at the build commit. Skip these options and the script only reports the source information declared by the package. A matching checksum from the same download alone cannot establish who built it.
+
+**Without Python**, compare the result of `shasum -a 256 Turnraft-*-macos-*.zip` on macOS or `sha256sum Turnraft-*-linux-*.tar.gz` on Linux to the trusted run summary before extracting the package. The macOS build is ad-hoc signed. If macOS blocks it, build locally. Run `./turnraft demo` from the extracted folder to try an offline copy.
 
 **Install on macOS.** After checking the archive, drag `Turnraft.app` into Applications. Starting with 0.111, the app includes the matching CLI. Open **Diagnostics** at the top right, expand [Try Turnraft CLI in Terminal](docs/bundled-cli-en.png), then copy the command into Terminal. It works without editing your shell profile. If you move the app, reopen it and copy the new command.
 
@@ -60,7 +68,7 @@ Initialize the destination client first. Replace `codex:UUID` with a full sessio
 
 This skips versions with a previous copy and chats with detected credentials. Check the reason if you see `would skip`. To create a reviewed copy, replace `--dry-run` with the displayed `--review TOKEN` and keep the other options. For JSON, check `would_create`, `reason` when skipped, and `review.options`. Use `review.token` from that single-session preview. Run a fresh preview after upgrading to 0.108.
 
-Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
+Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, [see why other records become text](docs/tool-reasons-en.png) and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
 
 When copying from Claude Code, [review the fields kept from structured results](docs/structured-fields-en.png). Search titles, links, tool names, plain text from web fetches, and execution output can travel as readable tool history. MCP calls keep the service and tool names, text and supported images. Turnraft skips encrypted payloads and external files. A type mismatch keeps the recognized records as historical text even if their IDs match.
 

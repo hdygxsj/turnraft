@@ -4,7 +4,7 @@
 
 在不同编程 Agent 之间复制会话，在同一工作区指挥多个 Agent 协作。桌面应用和命令行共享 Rust 核心，当前主要在 macOS 上验证。
 
-[English](README.en.md) · [使用手册](docs/guide.md) · [协作协议](docs/bridge.md) · [环境诊断](docs/guide.md#环境诊断) · [贡献指南](CONTRIBUTING.md) · [安全与隐私](SECURITY.md)
+[English](README.en.md) · [从 0.59 升级到预览版](docs/preview.md) · [使用手册](docs/guide.md) · [协作协议](docs/bridge.md) · [环境诊断](docs/guide.md#环境诊断) · [贡献指南](CONTRIBUTING.md) · [安全与隐私](SECURITY.md)
 
 ![Turnraft 项目视图，使用隔离目录中的示例会话](docs/project-overview.png)
 
@@ -12,7 +12,7 @@
 
 ## 快速开始
 
-**已有安装包？** 在 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 找到对应提交的成功构建，核对系统、架构和校验值。没有可用产物时，请用下方的源码构建步骤。[如何核对安装包](CONTRIBUTING.md#核对安装包)
+**已有安装包？** 在 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 找到对应提交的成功构建，核对系统、架构和校验值。没有可用产物时，请用下方的源码构建步骤。[用一条命令离线核对安装包](CONTRIBUTING.md#离线核对安装包) · [手动核对](CONTRIBUTING.md#核对安装包)
 
 **安装 macOS 版。** 核对安装包后，将 `Turnraft.app` 拖到「应用程序」。从 0.111 开始，应用内置同版本的命令行工具。点击右上角「环境诊断」，展开[在终端试用 Turnraft CLI](docs/bundled-cli-zh.png)，复制命令到终端运行。只用命令行也可以在解压目录运行 `./turnraft demo --language zh`。
 

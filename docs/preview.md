@@ -1,0 +1,61 @@
+# Turnraft 0.120.0 预览
+
+[English](#english) · [使用手册](guide.md)
+
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.120.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+
+## 先试一次离线复制
+
+下载预览分支的源码，准备好 Rust stable 和 C 编译工具链，在仓库根目录运行。首次构建通常需要联网下载依赖。已有对应版本的 CLI 可直接运行 `turnraft demo --language zh`。
+
+```sh
+cargo build --locked -p turnraft
+./target/debug/turnraft demo --language zh
+```
+
+示例在临时目录把两轮对话从 Codex 复制到 Claude Code，回读四条消息和[工具调用及结果](demo-tools-zh.png)，然后清理。加 `--from claude` 可反向试用。示例不读个人会话，不需要安装 Agent 或配置密钥。
+
+## 使用个人数据前
+
+1. **备份再启动。** 退出旧版，备份 `~/.turnraft/`、客户端配置和会话数据。两个版本默认使用相同的数据目录。macOS 可运行 `cargo run --locked -p turnraft-desktop`，先在「环境诊断」核对路径。0.100 起会跳过使用相对路径指定的存储目录，请把 `CODEX_HOME` 等覆盖变量改成绝对路径。
+2. **先复制一条。** 检查目标服务商、转成文字的工具记录和截图。复制不会重放工具，续聊时客户端可能把历史发给模型服务。New Qoder 和 OpenCode 写入仍属实验性，请先退出目标应用并备份数据库。TRAE 和 Cursor 仅支持读取。
+3. **重新预演脚本。** 升级前的复制确认令牌请弃用。单条复制先运行 `copy --dry-run`，确认时用 `--review TOKEN` 替换 `--dry-run`，保留筛选和图片选项。直接运行 `copy` 仍可立即写入。
+
+## 升级后值得试的操作
+
+- **找回旧副本。** Claude Code 或 Qoder CLI 里看不到会话时，先查看[核对副本 → 目录不符](guide.md#客户端找不到旧副本)。旧文件不会自动移动。重新复制会生成独立会话，不会合并旧副本里的续聊。0.59.0 的副本缺少分隔原文与续聊的记录，无法单独导出新增内容。
+- **接着问成员。** 在协作记录展开已核实的 Codex、Claude Code 或 OpenCode 指派，点「与成员对话」。检查服务商和文件权限再发送。需要主 Agent 知道的内容可「引用到草稿」，共享目录里的改动对其他成员可见。
+- **查用量变化。** 在[用量 → Token → 日志来源](usage-source-zh.png)分开查看子 Agent 和 Codex 原生归档。已有日志纳入统计后，历史总量、当天预算和桌宠积分可能变化。
+- **让桌宠报信。** 在[消息 → 提醒设置](guide.md#消息与预算)勾选应用。新安装默认不监听，退出后停止。提醒依赖本地记录，可能延迟或遗漏。点单条回复气泡可回到会话。桌宠闲时会自己玩[收藏](oddities-zh.png)，也能右键打开「玩具箱」。
+
+遇到问题请在 [GitHub Issues](https://github.com/hdygxsj/turnraft/issues) 提供分支、提交、系统和客户端版本，以及用虚构数据复现的步骤、预期和实际结果。请勿公开密钥、路径、真实会话、未遮盖的截图、日志或数据库。安全问题请按[私下报告流程](../SECURITY.md#报告问题)处理。
+
+## English
+
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.120.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+
+### Try an offline copy first
+
+Download the preview branch and run these commands from the repository root with stable Rust and a C toolchain. The first build usually downloads dependencies. If you already have the matching CLI, run `turnraft demo` directly.
+
+```sh
+cargo build --locked -p turnraft
+./target/debug/turnraft demo
+```
+
+The demo copies two turns from Codex to Claude Code in a temporary directory, verifies four messages and [a tool call with its result](demo-tools-en.png), then cleans up. Add `--from claude` to reverse direction. It runs offline without reading personal chats, installing agents or using an API key.
+
+### Before opening your own data
+
+1. **Back up first.** Quit the old app and back up `~/.turnraft/`, client settings and conversation stores. Both versions use the same data directories by default. On macOS, run `cargo run --locked -p turnraft-desktop` and check **Diagnostics**. Since 0.100, Turnraft skips stores with relative path overrides. Use absolute paths for variables such as `CODEX_HOME`.
+2. **Copy one chat.** Review the provider, tools converted to text and screenshots. Copying never replays tools. Resuming may send history to the model provider. Writes to New Qoder and OpenCode are experimental. Quit the target and back up its database first. TRAE and Cursor are read-only.
+3. **Refresh scripted previews.** Discard old copy approvals. For one chat, run `copy --dry-run`, then replace `--dry-run` with `--review TOKEN`, keeping the same filters and image options. Running `copy` directly can still write immediately.
+
+### What to try next
+
+- **Find an older copy.** If Claude Code or Qoder CLI can't find a chat, check [Verify copies → Wrong folder](folder-en.png) before copying again. Old files stay in place. A new copy gets a separate ID and won't merge later turns from the old copy. Copies from 0.59.0 lack the information needed to export later turns separately.
+- **Follow up with a member.** Expand a verified Codex, Claude Code or OpenCode assignment and select **Chat with member**. Check the provider and file permissions before sending. Use **Quote in draft** to share an excerpt with the lead. Other members can see changes to shared files.
+- **Explain a usage change.** Open [Usage → Token → Log source](usage-source-en.png) to separate subagent work and native Codex archives. Including existing logs can change historical totals, today's budget calculation and pet points.
+- **Get a reply on your desktop.** Pick apps in [Inbox → Alert settings](../README.en.md#app-alerts-and-daily-pet-wishes). A fresh install watches no apps. Quitting stops monitoring. Local records can arrive late or miss a reply. Click a single reply bubble to open its chat. Idle pets play with [collected toys](oddities-en.png). Right-click the pet and choose **Toys** to pick one yourself.
+
+For feedback, open a [GitHub issue](https://github.com/hdygxsj/turnraft/issues) with the branch, commit, OS, client versions, steps using fictional data, expected result and actual outcome. Leave out keys, personal paths, real chats, unredacted screenshots, logs and databases. Report security concerns [privately](../SECURITY.md#报告问题).

@@ -3,8 +3,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
-const { resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp, petUrl } = require("./browser_app.cjs");
 const fs = require("node:fs");
 const cat = "data:image/png;base64," + fs.readFileSync("ui/paper-cat.png").toString("base64");
 const bird = {
@@ -63,7 +62,7 @@ async function check(browser, compact) {
     await page.screenshot({ path: "target/" + name + "-" + lang + ".png", animations: "disabled" });
   };
   try {
-    await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+    await openApp(page);
     await click("#view-inbox");
     await click("[data-inbox=prefs]");
     assert.equal(await get("[data-watch][aria-pressed=true]").count(), 0);
@@ -125,7 +124,7 @@ async function check(browser, compact) {
     await click("#workspace .tool-heading button");
     await click("[data-inbox=all]");
     assert.equal(await get(".inbox-events > div").count(), 3);
-    await page.goto(pathToFileURL(resolve("ui/pet.html")).href);
+    await page.goto(petUrl);
     await page.evaluate(() =>
       window.speak(JSON.stringify({ text: "Ready", route: "attributes", state: "success" })),
     );

@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp } = require("./browser_app.cjs");
 const { chromium } = require("playwright-core");
 
 const binary = resolve(process.argv[2] || "target/debug/turnraft");
@@ -220,7 +220,7 @@ if(process.argv[2]!=="app-server"){
     Object.defineProperty(navigator, "platform", {value:"MacIntel"});
     window.__TAURI__ = { core: { invoke: window.bridge } };
   });
-  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await openApp(page);
   await page.click("#view-teams");
   await page.click(".team-task");
   const input = page.locator(".team-chat .team-input");

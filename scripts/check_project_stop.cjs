@@ -6,7 +6,7 @@ const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp } = require("./browser_app.cjs");
 const { chromium } = require("playwright-core");
 const binary = resolve(process.argv[2] || "target/debug/turnraft");
 const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "turnraft-stop-")));
@@ -148,7 +148,7 @@ async function check(browser, en, restart = false) {
       },
     };
   });
-  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await openApp(page);
   await page.locator("#stream article").first().waitFor();
   await page.click("#back-project");
   await page.click("#move-project");

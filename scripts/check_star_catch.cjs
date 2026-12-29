@@ -2,8 +2,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
-const { resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp } = require("./browser_app.cjs");
 const fs = require("node:fs");
 const art = (meta, path) => ({
   meta,
@@ -60,7 +59,7 @@ async function exercise(browser, compact) {
       ),
     );
   try {
-    await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+    await openApp(page);
     await click("#view-pets");
     if (compact) {
       await click("[data-pet=bird]");

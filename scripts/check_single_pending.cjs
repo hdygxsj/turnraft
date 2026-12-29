@@ -6,7 +6,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openApp } = require("./browser_app.cjs");
 const { chromium } = require("playwright-core");
 const binary = resolve(process.argv[2] || "target/debug/turnraft");
 const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "turnraft-retry-")));
@@ -104,7 +104,7 @@ async function check(browser, en) {
   await page.addInitScript(() => {
     window.__TAURI__ = { core: { invoke: window.bridge, Channel: class {} } };
   });
-  await page.goto(pathToFileURL(resolve("ui/index.html")).href);
+  await openApp(page);
   const set = (raw) =>
     page.evaluate(([name, value]) => localStorage.setItem(name, value), [storageKey, raw]);
   const get = () => page.evaluate((name) => localStorage.getItem(name), storageKey);

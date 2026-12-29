@@ -66,9 +66,12 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - run: npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
-      - name: Check conversation browsing, team recovery and API profiles
+      - name: Run browser checks
+        working-directory: scripts
         run: |
-          if ! command -v google-chrome >/dev/null; then
-            scripts/node_modules/.bin/playwright-core install chromium
+          if ! CHROME_BIN=$(command -v google-chrome); then
+            node_modules/.bin/playwright-core install chromium
+            CHROME_BIN=$(node -p 'require("playwright-core").chromium.executablePath()')
           fi
-          node scripts/run_ui.cjs
+          export CHROME_BIN
+          node run_ui.cjs

@@ -70,6 +70,10 @@ jobs:
           swift scripts/check_webkit.swift
           cargo install tauri-cli --version '=2.10.1' --locked
           python3 scripts/package_macos.py --prepared
+          python3 scripts/verify_package.py target/dist/Turnraft-*-macos-*.zip \
+            --sha256 "$(cut -d ' ' -f1 target/dist/Turnraft-*-macos-*.zip.sha256)" \
+            --source ../target/dist/Turnraft-*-source.zip \
+            --git-tree "$(git -C .. rev-parse 'HEAD^{tree}')"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat target/dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
@@ -100,6 +104,10 @@ jobs:
           python3 scripts/check_source.py
           cargo test --locked -p turnraft
           bash scripts/package_linux.sh --prepared
+          python3 scripts/verify_package.py target/dist/Turnraft-*-linux-*.tar.gz \
+            --sha256 "$(cut -d ' ' -f1 target/dist/Turnraft-*-linux-*.tar.gz.sha256)" \
+            --source ../target/dist/Turnraft-*-source.zip \
+            --git-tree "$(git -C .. rev-parse 'HEAD^{tree}')"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat target/dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"

@@ -96,6 +96,7 @@ def build(prepared=False):
         files = set()
         for doc in [
             "docs/guide.md",
+            "docs/preview.md",
             "docs/bridge.md",
             "docs/linux.md",
             "README.md",

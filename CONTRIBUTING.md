@@ -54,6 +54,22 @@ python3 scripts/package_source.py
 
 手动运行 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 后，源码任务先计算源码包 SHA-256。macOS 和 Linux 任务各自从同一提交还原源码，确认生成的源码包与第一步逐字节一致后再构建。工作流只上传构建产物。它不会创建标签或发布 Release。
 
+## 离线核对安装包
+
+从可信的 [Package 构建记录](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 确认提交、平台和架构。解开 Actions 下载的外层 ZIP，保留里面的 macOS ZIP 或 Linux `.tar.gz`。在可信的 Turnraft 源码目录，用 Python 3.11 或更高版本运行下面的命令。把 `PATH_TO_PACKAGE` 换成安装包路径，把 `PACKAGE_SHA256` 换成构建摘要里的 **安装包** SHA-256，共 64 位。源码包有独立的摘要。
+
+```sh
+python3 scripts/verify_package.py PATH_TO_PACKAGE --sha256 PACKAGE_SHA256
+```
+
+脚本先比较文件摘要，匹配后再读取包内信息，不联网、不解压到磁盘、不运行包内程序。默认检查当前平台、可执行文件架构和版本信息。macOS 还会比对应用内外的 CLI。校验失败请勿安装。
+
+- 同时下载了同一构建的源码 ZIP 时，加 `--source PATH_TO_SOURCE_ZIP` 比对源码文件名和完整摘要。
+- 当前仓库已切换到构建提交时，加 `--git-tree "$(git rev-parse 'HEAD^{tree}')"` 比对 Git 树。未提供这两项时，对应信息只标记为 `declared`，表示来自安装包的声明。
+- 从其他机器检查时，用 `--target` 显式指定构建目标。运行 `python3 scripts/verify_package.py --help` 查看支持的目标。
+
+同一下载中的校验文件无法单独证明发布者身份。校验通过也不代表二进制能在不同工具链下逐字节重现。没有 Python 时，可按下节手动核对。
+
 ## 核对安装包
 
 1. 选中可信的 Package 运行记录，核对提交、平台和架构。运行 `uname -m` 查看本机架构。macOS 产物包含应用和命令行，Linux 产物只有命令行。没有可用构建时请按下方步骤自行打包。
@@ -161,7 +177,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 ## 界面回归
 
-安装 Node.js 22 和 Chrome 后，在仓库根目录运行以下命令。未安装 Chrome 时，可在安装依赖后运行 `scripts/node_modules/.bin/playwright-core install chromium`。也可以把 `CHROME_BIN` 设为现有 Chrome 或 Chromium 的可执行文件路径。
+安装带有内置 `node:sqlite` 的 Node.js 22（已验证 22.22.2）和 Chrome 后，在仓库根目录运行以下命令。未安装 Chrome 时，可在安装依赖后运行 `scripts/node_modules/.bin/playwright-core install chromium`。也可以把 `CHROME_BIN` 设为现有 Chrome 或 Chromium 的可执行文件路径。
 
 ```sh
 cargo build --release --locked -p turnraft
@@ -175,7 +191,7 @@ node scripts/run_ui.cjs
 
 用 `node scripts/run_ui.cjs --cli target/release/turnraft pet_inbox` 检查应用消息、免打扰、活动到期后重载、集章和气泡跳转。浏览器使用内置角色和模拟通知桥，截图写入 `target/`。用 `cargo test --lib desk::replies` 检查临时数据库和 JSONL，用 `node --test tests/wishes.test.cjs` 检查按日进度与去重。
 
-本地和 CI 共用这个入口，按文件名顺序运行 `scripts/check_*.cjs`。每项启动独立进程，单项失败后会继续检查其余项目，最后列出失败项并返回非零退出码。GitHub 运行摘要列出名称、结果和耗时。诊断输出留在任务日志里，测试只能用虚构数据。
+本地和 CI 共用这个入口，按文件名顺序运行 `scripts/check_*.cjs`。每项启动独立进程，默认限时 120 秒。较慢的机器可用 `node scripts/run_ui.cjs --timeout-ms 240000` 调整。单项超时会显示 `TIMEOUT`。超时或失败后会继续运行其余项目，最后列出失败项并返回非零退出码。手动取消会停止后续检查。GitHub 运行摘要列出名称、结果和耗时。诊断输出留在任务日志里，测试只能用虚构数据。
 
 ```sh
 # 只查看可选名称，无需浏览器
