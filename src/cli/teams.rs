@@ -98,6 +98,8 @@ pub enum TeamCommand {
     },
     /// Review assignments, progress or the final answer
     Show { run: String },
+    /// Read token counts and estimated USD for linked native chat threads, including follow-ups
+    Usage { run: String },
     /// Draft a private follow-up to the original member who asked for help. Does not send
     ReturnReport {
         run: String,
@@ -331,6 +333,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         }
         Codex { run } => json!({"action":"codex","id":run}),
         Show { run } => json!({"action":"show","id":run}),
+        Usage { run } => json!({"action":"usage","id":run}),
         ReturnReport {
             run,
             call,

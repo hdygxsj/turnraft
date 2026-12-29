@@ -305,6 +305,8 @@ The example allows up to two new Codex instances and one Claude Code instance, i
 
 **Looking for a report?** Select a member in the roster or open [Assignments](docs/team-assignments-en.png) to filter by instance, status or keyword. Enter `#8` to find assignment 8. Select its task to jump to the chat, or **Member thread** to open its linked native conversation. Search stays local and excludes private follow-ups.
 
+**How much did each agent use?** Open [Usage](docs/team-usage-en.png) in the chat toolbar to compare token counts and estimated costs. Expand a teammate and select an assignment to jump back to the chat. Totals include private follow-ups and external turns in linked threads. Missing records and unpriced tokens are flagged separately. For JSON, run `turnraft teams usage RUN_ID`.
+
 **Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 
 **Want the first reviewer back?** Invite Codex and Claude Code, then select **Use again** on the first row. The same Codex gets the third assignment. Each assignment starts a separate task. Attach any reports it needs when you approve the step. The CLI equivalent is `--route '+codex,+claude,@1'`, where `@1` points to the invitation at step 1 of this message.

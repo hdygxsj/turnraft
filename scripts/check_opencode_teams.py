@@ -155,6 +155,18 @@ def check(home, cli):
             assert "Checked fixture-928" in str(requests[6][1])
             link = job["chat"]["opencode_threads"]["1"]
             assert link["write"] and link["id"].startswith("ses_")
+
+            def check_usage(count):
+                usage = run("usage", job["id"])
+                lead, member = usage["threads"]
+                assert lead["status"] == "unlinked" and lead["total"] == 0
+                assert member["status"] == "ok" and member["agent"] == "opencode:2" and member["call"] == 1
+                assert member["input"] == 35 * count and member["output"] == 11 * count
+                assert usage["total"] == member["total"] == usage["unpriced_tokens"] == 46 * count
+                assert usage["cost_usd"] is None
+                assert all(marker not in str(usage) for marker in (link["id"], "Private answer", str(home)))
+
+            check_usage(3)  # Two tool calls and the member report
             history = ["member-history", job["id"], "--call", "1"]
             page = run(*history)
             assert page["thread_id"] == link["id"] and not page["busy"] and not page["turns"]
@@ -191,6 +203,7 @@ def check(home, cli):
                 assert report["text"] in str(requests[index][1])
                 assert "write" in requests[index][0] and not requests[index][0] & {"shell", "bash", "execute"}
             assert "Private answer 7" in str(requests[8][1])
+            check_usage(5)
             stale = subprocess.run([cli, "teams", "member-say", job["id"], "--call", "1",
                                     "Do not send", "--version", first], env=env, cwd=project,
                                    text=True, timeout=10, capture_output=True)

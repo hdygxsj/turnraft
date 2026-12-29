@@ -61,6 +61,16 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         iid = "msg_" + uuid.uuid4().hex
+        completion = dict(id=iid, status="completed")
+        if isinstance(text, tuple):
+            # Send counters through the Responses stream. Codex itself
+            # records the per-turn and cumulative usage in its native log.
+            text, units = text
+            completion["usage"] = dict(
+                input_tokens=100 * units, input_tokens_details=dict(cached_tokens=20 * units),
+                output_tokens=10 * units, output_tokens_details=dict(reasoning_tokens=4 * units),
+                total_tokens=110 * units,
+            )
         item = dict(
             type="message",
             id=iid,
@@ -86,7 +96,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             dict(type="response.output_item.done", output_index=0, item=item),
             dict(
                 type="response.completed",
-                response=dict(id=iid, status="completed", output=[item]),
+                response=dict(completion, output=[item]),
             ),
         ]:
             self.wfile.write(
@@ -160,8 +170,10 @@ def rpc(method, **kw):
     raise Exception("eof")
 
 
-def send(text, thread=None):
+def send(text, thread=None, *, model=None):
     arg = dict(threadId=thread or tid, input=[dict(type="text", text=text)])
+    if model is not None:
+        arg["model"] = model
     rpc("turn/start", **arg)
     for line in p.stdout:
         m = json.loads(line)
@@ -851,6 +863,9 @@ def invite_replacement_after_failure():
     assert "local Codex failure" in failed["error"] and failed["codex"]["id"] == lead
     assert failed["chat"]["guests"] == {original: dict(role="Watch officer", write=True)}
     assert failed["chat"]["codex_permissions"] == {"1": True}
+    # A linked worker with no recorded counters is distinct from a lost log.
+    worker = run("usage", job_id)["threads"][1]
+    assert worker["agent"] == original and worker["status"] == "empty" and worker["cost_usd"] is None
     assert current_context("turnraft_assignment")[0]["to"] == original
     assert len(requests) == before + 2 and not replies
 
@@ -1017,17 +1032,22 @@ replies.append(
 old = run("chat", team["id"], "old question", legacy=True)
 assert "native" not in old["codex"]
 assert old["codex_origin"] == "copy"
-replies.append("resumed")
+assert run("usage", old["id"])["threads"][0]["status"] == "unlinked"
+resumed_reply = ("resumed", 256)
+replies.append(resumed_reply)
 legacy_args = ["say", old["id"], "continue here", "--version", old["version"]]
 review = command(*legacy_args)
 assert review.returncode and "--confirm-destination" in review.stderr
 destination = json.loads(review.stdout)["destination_review"]
-assert destination["unknown_previous"] and replies == ["resumed"]
+assert destination["unknown_previous"] and replies == [resumed_reply]
 resumed = run(*legacy_args, "--confirm-destination", destination["token"])
 assert resumed["codex"]["id"] == old["codex"]["id"]
 assert resumed["summary"] == "resumed"
 assert resumed["codex_origin"] == "resumed_copy"
 assert "old answer" in str(requests[-1]["input"])
+# Resuming a copied transcript cannot establish a native origin for its history.
+mirror_usage = run("usage", old["id"])
+assert mirror_usage["threads"][0]["status"] == "unlinked" and mirror_usage["total"] == 0
 print("Legacy Turnraft conversation resumed with the same native ID")
 
 # Only the failed member is a stub. The lead and replacement run the installed
@@ -1292,6 +1312,98 @@ def native_auto_invites():
 
 
 native_auto_invites()
+
+
+def native_team_usage():
+    # Different powers of two identify each model request independently.
+    before = len(requests)
+    group = run("create", "metering", "--workspace", str(work), "--lead", "codex")
+    replies.extend([
+        (invite("Surveyor", "Inspect the coast"), 1), ("Coastline report", 2),
+        (invite("Pilot", "Inspect the channel"), 4), ("Channel report", 8),
+        ("Survey complete", 16),
+    ])
+    done = run("chat", group["id"], "Survey the harbor", "--auto-invite", "codex,codex")
+    job_id, lead = done["id"], done["codex"]["id"]
+    threads = done["chat"]["codex_threads"]
+    assert done["state"] == "done" and done["chat"]["auto_invited"] == [1, 2]
+
+    # At the bundled GPT-5.4 rates each unit costs 355 microdollars:
+    # 80 uncached inputs, 20 cache reads, 10 outputs including 4 reasoning.
+    def row(agent, call, units, unpriced=0):
+        return dict(agent=agent, call=call, status="ok" if units else "missing",
+                    input=80 * units, read=20 * units, output=10 * units, write=0, other=0,
+                    total=110 * units, cost_usd=355 * (units - unpriced) / 1_000_000 if units > unpriced else None,
+                    unpriced_tokens=110 * unpriced)
+
+    def check(lead_units, first, second, unpriced=0, partial=False):
+        total = lead_units + first + second
+        surveyor = row("codex:sub1", 1, first)
+        if partial:
+            surveyor["status"] = "partial"
+        # Exact keys also keep transcripts, private prompts, paths, provider
+        # details and native thread IDs out of this accounting response.
+        assert run("usage", job_id) == dict(
+            total=110 * total, cost_usd=355 * (total - unpriced) / 1_000_000, unpriced_tokens=110 * unpriced,
+            threads=[row("codex", None, lead_units, unpriced), surveyor, row("codex:sub2", 2, second)],
+        )
+
+    check(21, 2, 8)
+    history = run("member-history", job_id, "--call", "2", "--review-settings")
+    replies.append(("Private chart notes", 32))
+    private = run("member-say", job_id, "--call", "2", "Check the chart privately",
+                  "--version", history["member_version"], "--confirm-settings")
+    assert private["thread_id"] == threads["2"] and run("show", job_id) == done
+    check(21, 2, 40)
+    run("dismiss", job_id, "--member", "codex:sub1", "--version", done["version"])
+    launch()
+    try:
+        first = rpc("thread/read", threadId=threads["1"], includeTurns=True)["thread"]
+        rollout = Path(first["path"])
+        assert rollout.resolve().is_relative_to(codex)
+        options = dict(cwd=str(work), sandbox="read-only", approvalPolicy="never")
+        rpc("thread/resume", threadId=lead, excludeTurns=True, **options)
+        replies.append(("External survey notes", 64))
+        # An unlisted model adds tokens without erasing earlier priced usage.
+        send("Continue directly in Codex", lead, model="private-meter-example")
+        # The same account, workspace and time range are not evidence that
+        # another Codex thread belongs to this group.
+        unrelated = rpc("thread/start", **options)["thread"]["id"]
+        replies.append(("Unrelated project notes", 128))
+        send("Unrelated inspection", unrelated)
+        other = Path(rpc("thread/read", threadId=unrelated, includeTurns=True)["thread"]["path"])
+        assert other.resolve().is_relative_to(codex)
+    finally:
+        p.terminate()
+        p.wait()
+
+    # Reading usage must work offline without waking any client. A missing
+    # log affects just its assignment, even after that member has left.
+    guard = bin_dir / "codex"
+    guard.write_text('#!/bin/sh\n: > "$HOME/usage-launched-codex"\nexit 1\n')
+    guard.chmod(0o700)
+    try:
+        check(85, 2, 40, unpriced=64)
+        parked = rollout.rename(home / "held-rollout")
+        try:
+            check(85, 0, 40, unpriced=64)
+            # Matching the filename is insufficient if the log belongs to
+            # another session. A torn tail preserves only verified counters.
+            rollout.write_bytes(other.read_bytes())
+            check(85, 0, 40, unpriced=64)
+            rollout.write_bytes(parked.read_bytes() + b'\n{"type":"event_msg","payload":')
+            check(85, 2, 40, unpriced=64, partial=True)
+        finally:
+            parked.replace(rollout)
+        check(85, 2, 40, unpriced=64)
+    finally:
+        guard.unlink()
+    assert not (home / "usage-launched-codex").exists()
+    assert not replies and ports[before:] == [srv.server_port] * 8 and credentials[before:] == [None] * 8
+    print("Native team usage counted external and private turns once, excluded unrelated work and isolated missing logs")
+
+
+native_team_usage()
 
 
 def native_report_handoff():

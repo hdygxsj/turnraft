@@ -15,7 +15,7 @@ pub(super) use edits::read_task_edit;
 use guests::{Invitation, INVITE};
 pub(super) use reassign::Reassignment;
 pub(super) use returns::return_report;
-pub(super) use route::check_route_syntax;
+pub(super) use route::{check_route_syntax, target_client};
 pub(super) use sharing::{read_report_selections, ReportSelection};
 
 const PROTOCOL: &str = "turnraft/v1";
@@ -31,6 +31,14 @@ pub(super) struct ClaudeLink {
 pub(super) struct OpenCodeLink {
     pub id: String,
     pub write: bool,
+}
+
+impl OpenCodeLink {
+    pub(super) fn valid_id(&self) -> bool {
+        self.id.strip_prefix("ses_").is_some_and(|tail| {
+            (12..=96).contains(&tail.len()) && tail.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

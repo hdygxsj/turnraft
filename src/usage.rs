@@ -1,7 +1,9 @@
 //! Aggregate local usage without returning session bodies to the renderer.
+mod linked;
 mod pricing;
 use super::*;
 use chrono::{DateTime, Local};
+pub(crate) use linked::LinkedThread;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Default, Serialize, Clone, Copy, PartialEq)]
@@ -146,6 +148,8 @@ impl MessageUsage {
         old.extended_write = old.extended_write.max(t.extended_write);
     }
 }
+type TokenEvent = (String, i64, u64, u64, u64);
+
 #[derive(Default)]
 struct Logs {
     by_session: bool,
@@ -153,7 +157,7 @@ struct Logs {
     // Some gateways reuse message IDs for different requests. The request
     // identity travels with replays, unlike the path of the session file.
     messages: HashMap<(&'static str, String), BTreeMap<String, MessageUsage>>,
-    events: HashSet<(String, i64, u64, u64, u64)>,
+    events: HashSet<TokenEvent>,
     anthropic: HashSet<String>,
 }
 
@@ -185,16 +189,24 @@ impl Logs {
             cost.add(pricing::estimate(model, tokens, date));
         }
     }
-    fn file(&mut self, source: &Source, mut kind: LogKind) -> Result<()> {
+    fn file(&mut self, source: &Source, kind: LogKind) -> Result<()> {
+        self.read_file(source, kind, None)
+    }
+    fn read_file(
+        &mut self,
+        source: &Source,
+        mut kind: LogKind,
+        mut scope: Option<&mut linked::Scope<'_>>,
+    ) -> Result<()> {
         let app = source.app.name();
-        let (file, _) = open_transcript(&source.path)?;
+        let (file, meta) = open_transcript(&source.path)?;
         let mut turn_id = String::new();
         let mut project = String::new();
         let mut model = String::new();
         let mut provider = String::new();
         let mut prev = Tokens::default();
         let mut partial = false;
-        let mut input = BufReader::new(file);
+        let mut input = BufReader::new(file.take(meta.len()));
         const MAX_LINE: usize = 32 * 1024 * 1024;
         let mut bytes = Vec::new();
         loop {
@@ -221,7 +233,8 @@ impl Logs {
             if line.trim().is_empty() {
                 continue;
             }
-            if app == "codex"
+            if scope.is_none()
+                && app == "codex"
                 && !["token_count", "turn_context", "session_meta"]
                     .iter()
                     .any(|s| line.contains(s))
@@ -232,6 +245,11 @@ impl Logs {
                 partial = true;
                 continue;
             };
+            if let Some(scope) = scope.as_mut() {
+                if !scope.accept(app, &v)? {
+                    continue;
+                }
+            }
             if app == "codex" {
                 let p = &v["payload"];
                 match v["type"].as_str() {
@@ -262,8 +280,8 @@ impl Logs {
                             .as_str()
                             .filter(|s| !s.is_empty())
                             .unwrap_or(&turn_id);
-                        if t.total() > 0
-                            && self.events.insert((
+                        if t.total() > 0 {
+                            let event = (
                                 if turn.is_empty() {
                                     source.key.clone()
                                 } else {
@@ -273,8 +291,12 @@ impl Logs {
                                 prev.input,
                                 prev.output,
                                 prev.read,
-                            ))
-                        {
+                            );
+                            if scope.as_ref().is_some_and(|s| s.prior.contains(&event))
+                                || !self.events.insert(event)
+                            {
+                                continue;
+                            }
                             self.record(
                                 ms,
                                 (app, &source.key, kind),
@@ -356,7 +378,7 @@ impl Logs {
                 self.record(ms, (app, &source.key, kind), &project, name, provider, t)
             }
         }
-        ensure!(!partial, "Incomplete log");
+        ensure!(!partial && input.get_ref().limit() == 0, "Incomplete log");
         Ok(())
     }
     fn db(&mut self, app: &'static str, path: &Path) -> Result<()> {
@@ -456,7 +478,7 @@ impl Logs {
         Ok(())
     }
 
-    fn finish(mut self, unreadable: usize) -> Usage {
+    fn fold_messages(&mut self) {
         for ((app, _), mut requests) in std::mem::take(&mut self.messages) {
             // A streaming fragment can precede request metadata. Only fold
             // it when this message has one unambiguous request in that chat.
@@ -486,6 +508,9 @@ impl Logs {
                 );
             }
         }
+    }
+    fn finish(mut self, unreadable: usize) -> Usage {
+        self.fold_messages();
         let mut combined = pricing::Cost::default();
         let total = self
             .groups
@@ -544,6 +569,18 @@ impl Library {
                 }
             }
         });
+        self.visit_archived_codex(&mut issues, |source| {
+            files.push((LogKind::Archived, source))
+        });
+        files.sort_by(|(ka, a), (kb, b)| {
+            ka.cmp(kb)
+                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        (files, issues.total())
+    }
+
+    fn visit_archived_codex(&self, issues: &mut ScanIssues, mut visit: impl FnMut(Source)) {
         if let (Some(home), Ok(app)) = (self.homes.get("codex"), adapter("codex")) {
             issues.visit_jsonl("codex", &home.join("archived_sessions"), 1, |_, path| {
                 if path
@@ -551,17 +588,11 @@ impl Library {
                     .is_some_and(|f| f.to_string_lossy().starts_with("rollout-"))
                 {
                     if let Some(source) = Source::from_file(app, path) {
-                        files.push((LogKind::Archived, source));
+                        visit(source);
                     }
                 }
             });
         }
-        files.sort_by(|(ka, a), (kb, b)| {
-            ka.cmp(kb)
-                .then_with(|| a.key.cmp(&b.key))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        (files, issues.total())
     }
 
     fn collect_usage(&self, by_session: bool) -> Usage {

@@ -36,6 +36,12 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
       {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
       {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
     ]};
+    if (args.req.action === "usage" && args.req.id === "review")
+      return {total:1200, cost_usd:null, unpriced_tokens:1200, threads:[
+        {agent:"codex",call:null,status:"unlinked",total:0,cost_usd:null,unpriced_tokens:0},
+        {agent:"claude",call:1,status:"ok",input:800,output:400,read:0,write:0,other:0,
+         total:1200,cost_usd:null,unpriced_tokens:1200},
+      ]};
     if (args.req.action !== "show") throw new Error("Unexpected team command");
     if (args.req.id==="partial") return {
       id:"partial", team, version:"2", current:"claude", state:"failed",
@@ -237,6 +243,21 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   require(!limitDialog.open && !auto.checked && draft.value === "Check again" && !draft.teamRoute.length,
     "Cancel retained permission");
   auto.checked = true;
+  const stats = document.querySelector(".team-usage-toggle");
+  const point = stats.getBoundingClientRect();
+  require(stats.contains(document.elementFromPoint(point.x+point.width/2, point.y+point.height/2)), "Usage shortcut");
+  stats.click();
+  const usage = document.querySelector(".team-usage[open]");
+  // This bridge returns an in-memory fixture. Drain the promise chain
+  // without relying on background WebKit timer scheduling.
+  for (let i=0; i<12 && !usage.querySelector("summary"); i++) await Promise.resolve();
+  usage.querySelector('[data-agent="claude"] summary').click();
+  const usageLink = usage.querySelector(".team-usage-jump");
+  require(usage.innerText.includes("1,200") && usageLink.getBoundingClientRect().height > 0 &&
+    usage.scrollWidth <= usage.clientWidth + 1 && usage.querySelector(".desk-body").scrollWidth <= usage.clientWidth,
+    "Usage panel clipped or miscounted");
+  usage.querySelector(".secondary").click();
+  require(draft.value==="Check again" && auto.checked, "Usage changed composer settings");
   const assignments = document.querySelector(".team-assignments-toggle");
   const trigger = assignments.getBoundingClientRect();
   require(trigger.top >= get("workspace").getBoundingClientRect().top - 1 &&
@@ -383,7 +404,8 @@ scripts.addUserScript(WKUserScript(source: check, injectionTime: .atDocumentEnd,
 let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 820, height: 540), configuration: config)
 let url = URL(fileURLWithPath: "ui/index.html").absoluteURL
 web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+// Offscreen WebKit may coalesce the asynchronous UI checks to one per second.
+DispatchQueue.main.asyncAfter(deadline: .now() + 40) {
     print("WKWebView timed out")
     exit(1)
 }

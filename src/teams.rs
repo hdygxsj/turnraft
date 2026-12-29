@@ -8,6 +8,7 @@ mod followups;
 mod runner;
 mod summary;
 mod thread_links;
+mod usage;
 mod visibility;
 use crate::config::{private_dir, write_file};
 use anyhow::{bail, ensure, Context, Result};
@@ -665,6 +666,7 @@ pub fn run(req: &Value) -> Result<Value> {
         .map_or((version, None), |(a, b)| (a, Some(b)));
     match action {
         "list" => list(),
+        "usage" => usage::read(req),
         "save" => {
             let mut data = req["team"].clone();
             let _roster = if data["id"].is_null() {

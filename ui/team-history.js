@@ -326,6 +326,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   if (previous?.dataset.paged) main.dataset.paged = "1";
   main.teamSearch = previous?.teamSearch;
   main.assignmentView = previous?.assignmentView;
+  main.usageView = previous?.usageView;
   main.historyOrigin = previous?.historyOrigin;
   const search = () => teamHistoryDialog(job, main, entries, navigate);
   const toggle = action("", "icon team-find-toggle", search);
@@ -335,11 +336,15 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     (/Mac/.test(navigator.platform) ? " (⌘ F)" : " (Ctrl F)");
   toggle.setAttribute("aria-label", toggle.title);
   controls.prepend(toggle);
-  const fromAssignments = index => {
-    main.historyOrigin = "assignments";
+  const fromPanel = origin => index => {
+    main.historyOrigin = origin;
     sync();
     jumpToAssignment(index, false);
   };
+  const fromAssignments = fromPanel("assignments");
+  const fromUsage = fromPanel("usage");
+  const usage = () => TeamUsage.open(job, main, entries, fromUsage);
+  controls.prepend(TeamUsage.toggle(usage));
   const assignments = member => TeamAssignments.open(job, main, entries, fromAssignments, member);
   const counts = new Map();
   let count = 0;
@@ -354,7 +359,11 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     button.append(icon("batch"), txt("指派记录", "Assignments"), el("span", "", count));
     controls.prepend(button);
   }
-  const back = action("", "team-path", () => main.historyOrigin === "assignments" ? assignments() : search());
+  const back = action("", "team-path", () => {
+    if (main.historyOrigin === "usage") return usage();
+    if (main.historyOrigin === "assignments") return assignments();
+    search();
+  });
   const latest = action(txt("跳到最新消息", "Jump to latest"), "team-path", () => {
     main.teamSearch = null;
     main.historyOrigin = null;
@@ -380,8 +389,9 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     earlier.hidden = !start;
     later.hidden = end === entries.length;
     nav.hidden = !main.historyOrigin;
-    if (!nav.hidden) back.replaceChildren(icon("back"), main.historyOrigin === "assignments"
-      ? txt("返回指派记录", "Back to assignments") : txt("返回查找结果", "Back to results"));
+    if (!nav.hidden) back.replaceChildren(icon("back"), main.historyOrigin === "usage"
+      ? txt("返回用量", "Back to usage") : main.historyOrigin === "assignments"
+        ? txt("返回指派记录", "Back to assignments") : txt("返回查找结果", "Back to results"));
     main.dataset.start = start;
     if (later.hidden) delete main.dataset.end;
     else main.dataset.end = end;
@@ -440,6 +450,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   // launchTeam can replace the whole workspace after its progress poll.
   // Open dialogs outlive that element, so bind jumps to the new transcript.
   document.querySelector(".team-assignments[open]")?.updateAssignments?.(job, main, entries, fromAssignments);
+  document.querySelector(".team-usage[open]")?.updateUsage?.(job, main, entries, fromUsage);
   document.querySelector(".team-find[open]")?.updateSearch?.(job, main, entries, navigate);
   earlier.onclick = () => {
     const height = host.scrollHeight;

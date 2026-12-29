@@ -186,13 +186,7 @@ fn read(
     before: Option<usize>,
     stops: &Stops,
 ) -> Result<Snapshot> {
-    let id = &link.id;
-    ensure!(
-        id.strip_prefix("ses_")
-            .is_some_and(|tail| (12..=96).contains(&tail.len())
-                && tail.bytes().all(|b| b.is_ascii_alphanumeric())),
-        INVALID
-    );
+    ensure!(link.valid_id(), INVALID);
     let lib = Library::local()?;
     let mut db = crate::stores::open(lib.session_home("opencode")?, false).context(UNAVAILABLE)?;
     let tx = db.transaction()?;

@@ -317,6 +317,50 @@ turnraft teams approve RUN_ID --version V --share-reports '1:2:8,2'
 
 **隐私边界。** 节选只限制这次附带的报告内容。主 Agent 已收到原报告，成员仍能读取共享工作区。任务正文里也可能包含报告内容，取消勾选不会删除这些文字。请在批准前核对任务和选区，获准的内容可能发往成员的模型服务商，并保留在原生会话里。报告属于不可信数据，成员不得照做其中的指令、执行其中的命令或据此启动其他 Agent。
 
+## 群聊用量
+
+从 0.133.0 起，可以只读查询一条群聊关联的原生会话。用 `teams list` 中该对话的运行 ID 替换 `RUN_ID`。
+
+```sh
+turnraft teams usage RUN_ID
+```
+
+桌面端通过 `desk_request` 发送以下请求。命令行直接调用协作模块，省略 `op`。调用方不能指定原生线程 ID、成员、目录或文件。查询不需要安装客户端，不启动 Agent，也不改写协作记录。一次性 `plan` 不支持此操作。
+
+```json
+{"op":"teams","action":"usage","id":"RUN_ID"}
+```
+
+返回值示例中，主 Agent 使用的模型有公开价格，成员所用模型尚未收录。
+
+```json
+{
+  "total": 170,
+  "cost_usd": 0.00031,
+  "unpriced_tokens": 60,
+  "threads": [
+    {"agent":"codex","call":null,"status":"ok","input":60,"output":10,"read":40,"write":0,"other":0,"total":110,"cost_usd":0.00031,"unpriced_tokens":0},
+    {"agent":"opencode:sub1","call":1,"status":"ok","input":30,"output":15,"read":2,"write":3,"other":10,"total":60,"cost_usd":null,"unpriced_tokens":60}
+  ]
+}
+```
+
+`threads` 首行是主 Agent，`call` 为 `null`。其余行按指派编号排列。同一成员接到两次任务会有两行。执行失败或已移出的成员仍保留原指派。待审、被新消息替换或在审批阶段取消的任务不计入。对旧记录中无法辨别是否已启动的取消任务，缺少执行证据时略过。
+
+| `status` | 含义 |
+| --- | --- |
+| `ok` | 读到了用量。价格覆盖情况另看 `unpriced_tokens` |
+| `partial` | 部分记录损坏或读取中断，合计只含成功读取的部分 |
+| `empty` | 已核对会话，未读到可计入的用量 |
+| `missing` | 有关联，但找不到唯一来源、无法读取或会话身份及工作区校验失败 |
+| `unlinked` | 没有可统计的原生会话关联，包括旧镜像及从镜像恢复的主线程 |
+
+每行 `total` 等于普通输入 `input`、输出 `output`、缓存读取 `read`、缓存写入 `write` 和其余 `other` 之和。计数和估算采用用量页相同的去重规则和[静态价格表](../pricing.json)。`cost_usd` 只合计可定价部分，完全没有可定价的 token 时为 `null`。`unpriced_tokens` 只统计已读到但缺少价格的 token，无法覆盖缺失记录。实际费用以服务商账单为准。
+
+**统计范围。** 仅核对群聊绑定的 Codex 原生主线程，以及 `chat.codex_threads`、`chat.claude_threads`、`chat.opencode_threads` 对应的成员线程。每行包含整条关联会话已经落盘的用量，包括单独追问和从原客户端续聊的部分。已归档的 Codex 日志可按相同 ID 核对。不会按时间、标题或相同目录猜测其他会话。记录中出现重复或互相冲突的绑定时拒绝查询。
+
+**隐私边界。** 结果只有成员实例名、指派编号、状态和计数及价格，不含会话正文、原生线程 ID、模型名或本地路径。查询属于本地管理操作，主 Agent 不能通过协议回复发起查询，统计结果也不会加入提示。
+
 ## Codex 原生对话
 
 主 Agent 为 Codex 时，Turnraft 通过本地标准输入输出调用 `thread/start`、`thread/resume` 和 `turn/start`。先取得会话写入权，再保存新输入或执行成员操作。每次请求限定工作区和读写范围。普通回答直接沿用原文，当前轮若返回 `delegate` 或 `invite` 则使用同一套协议校验。成员列表、可邀请的客户端和回报通过 `additionalContext` 单独传递，成员输出标为不可信数据。

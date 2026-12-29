@@ -32,7 +32,7 @@ pub(in crate::teams) fn check_route_syntax(route: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn target_client(id: &str) -> Option<&str> {
+pub(in crate::teams) fn target_client(id: &str) -> Option<&str> {
     id.strip_prefix('+')
         .or_else(|| guests::guest_id(id).map(|(base, _)| base))
         .or_else(|| runner::client(id).ok())

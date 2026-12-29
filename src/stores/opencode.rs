@@ -342,16 +342,40 @@ fn legacy(db: &Connection) -> Result<bool> {
     )?)
 }
 
+const LEGACY_USAGE: &str = "SELECT m.time_created,s.directory,CAST(m.session_id AS TEXT),m.data,NULL FROM message m JOIN session s ON s.id=m.session_id";
+
 pub(crate) fn usage_sql(db: &Connection) -> Result<String> {
-    let old="SELECT m.time_created,s.directory,CAST(m.session_id AS TEXT),m.data,NULL FROM message m JOIN session s ON s.id=m.session_id";
     if !v2::present(db)? {
-        return Ok(old.into());
+        return Ok(LEGACY_USAGE.into());
     }
     let mut sql = v2::USAGE.to_owned();
     if legacy(db)? {
         sql.push_str(" UNION ALL ");
-        sql.push_str(old);
+        sql.push_str(LEGACY_USAGE);
         sql.push_str(" WHERE NOT EXISTS (SELECT 1 FROM session_v2 n WHERE n.id=s.id)");
     }
     Ok(sql)
+}
+
+// Resolve the authoritative projection before filtering by directory. A
+// different v2 workspace must never fall back to the older v1 copy.
+pub(crate) fn linked_usage_sql(db: &Connection, id: &str, workspace: &str) -> Result<String> {
+    let modern = v2::present(db)?
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+    let (table, query, join) = if modern {
+        ("session_v2", v2::USAGE, "AND")
+    } else {
+        ("session", LEGACY_USAGE, "WHERE")
+    };
+    let directory: String = db.query_row(
+        &format!("SELECT min(directory) FROM {table} WHERE id=?1 HAVING count(*)=1"),
+        [id],
+        |row| row.get(0),
+    )?;
+    ensure!(directory == workspace, "OpenCode workspace changed");
+    Ok(format!("{query} {join} m.session_id=?1 AND s.directory=?2"))
 }

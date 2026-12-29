@@ -206,6 +206,17 @@ with (
     link = job["chat"]["claude_threads"]["1"]
     session = link["id"]
     assert not link["write"] and len(leads) == 2 and session not in str(leads)
+
+    def check_usage(requests):
+        usage = teams("usage", run)
+        lead, member = usage["threads"]
+        assert lead["status"] == "unlinked" and lead["total"] == 0
+        assert member["status"] == "ok" and member["agent"] == "claude:2" and member["call"] == 1
+        assert member["input"] == 12 * requests and member["output"] == 4 * requests
+        assert usage["total"] == member["total"] == 16 * requests
+        assert all(marker not in str(usage) for marker in (session, "tax result", "private refund", str(home)))
+
+    check_usage(2)  # Read tool and final response
     query = ("member-history", run, "--call", "1")
     assert teams(*query)["total"] == 0
     result = sp.run(
@@ -247,6 +258,7 @@ with (
         dict(type="user", text="private refund"),
         dict(type="reply", text="refund verified"),
     ], sent["turns"][-1]
+    check_usage(4)  # External resume and one private question
     teams(*send, "--confirm-settings", fail=True)
     assert sent == teams(*query)
     older = teams(*query, "--before", "2")
