@@ -1,5 +1,5 @@
-//! Local orchestration. The lead can choose assignment text and order, never
-//! executable names, additional agents, privileges or working directories.
+//! The lead proposes tasks and optional helpers. Only the user can admit a
+//! helper or grant it write access. The runner fixes the executable and flags.
 mod bridge;
 mod codex;
 mod destination;
@@ -154,7 +154,7 @@ struct Job {
 }
 enum Action {
     Start,
-    Approve,
+    Approve { invite: bool, allow_write: bool },
     Summarize,
     Reassign(String),
     FollowUp(String, Option<Value>),
@@ -405,6 +405,13 @@ Assignments and results: {}"#,
         }
         let summary_only = matches!(action, Action::Summarize);
         self.team.check(summary_only)?;
+        if let Action::Approve {
+            invite,
+            allow_write,
+        } = action
+        {
+            self.check_approval(invite, allow_write)?;
+        }
         if let Action::Reassign(to) = action {
             // This transition only queues a new review. It cannot contact a
             // client, claim a native thread or dispatch a member.
@@ -456,7 +463,8 @@ Assignments and results: {}"#,
             match &action {
                 Action::Start => self.send(self.task.clone(), auto)?,
                 Action::FollowUp(text, _) => self.send(text.clone(), auto)?,
-                Action::Approve | Action::Summarize => {}
+                Action::Approve { allow_write, .. } => self.admit_guest(*allow_write)?,
+                Action::Summarize => {}
                 Action::Reassign(_) => unreachable!(),
             }
         }
@@ -767,18 +775,30 @@ pub fn run(req: &Value) -> Result<Value> {
                 Plan::parse(&plan.to_string(), &job.team)?;
             }
             job.execute(
-                Action::Approve,
+                Action::Approve {
+                    invite: req["invite"] == true,
+                    allow_write: req["allow_write"] == true,
+                },
                 false,
                 req["confirm_destination"].as_str(),
                 revision,
             )
         }
+        "dismiss" => {
+            let job = read_job(param("id")?)?;
+            job.dismiss_guest(param("member")?, record)
+        }
         "cancel" => {
             let mut job = read_job(param("id")?)?;
+            // Declining a displayed invitation must not cancel a newer task.
+            ensure!(record.is_empty() || job.state == "review", "Plan changed");
             if job.state == "review" {
                 let _guard = acquire(file(&job.id, "active")?)?;
                 job = read_job(&job.id)?;
-                ensure!(job.state == "review", "Plan changed");
+                ensure!(
+                    job.state == "review" && (record.is_empty() || record == digest(&job)?),
+                    "Plan changed"
+                );
                 job.state = "cancelled".into();
                 job.mark_stopped();
                 job.save_result()?;

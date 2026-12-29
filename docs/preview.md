@@ -1,8 +1,8 @@
-# Turnraft 0.120.1 预览
+# Turnraft 0.121.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.120.1 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.121.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -24,7 +24,7 @@ cargo build --locked -p turnraft
 ## 升级后值得试的操作
 
 - **找回旧副本。** Claude Code 或 Qoder CLI 里看不到会话时，先查看[核对副本 → 目录不符](guide.md#客户端找不到旧副本)。旧文件不会自动移动。重新复制会生成独立会话，不会合并旧副本里的续聊。0.59.0 的副本缺少分隔原文与续聊的记录，无法单独导出新增内容。
-- **试一次[多 Agent 群聊](../README.md#多-agent-群聊)。** 一位主 Agent 可以协调 1–3 位成员。0.120.1 增加人数提示、报告预览和指派时的权限记录。找不到 CLI 时可移除对应成员。组内任务执行期间不可修改或删除组。
+- **试一次[多 Agent 群聊](../README.md#多-agent-群聊)。** 一位主 Agent 可以协调 1–3 位固定成员。0.121.0 支持在对话中[邀请最多四位子 Agent](guide.md#邀请子-agent)。邀请时核对客户端、任务和权限。子 Agent 默认只读，逐次确认，移出后保留报告。
 - **接着问成员。** 在协作记录展开已核实的 Codex、Claude Code 或 OpenCode 指派，点「与成员对话」。检查服务商和文件权限再发送。需要主 Agent 知道的内容可「引用到草稿」，共享目录里的改动对其他成员可见。
 - **查用量变化。** 在[用量 → Token → 日志来源](usage-source-zh.png)分开查看子 Agent 和 Codex 原生归档。已有日志纳入统计后，历史总量、当天预算和桌宠积分可能变化。
 - **让桌宠报信。** 在[消息 → 提醒设置](guide.md#消息与预算)勾选应用。新安装默认不监听，退出后停止。提醒依赖本地记录，可能延迟或遗漏。点单条回复气泡可回到会话。桌宠闲时会自己玩[收藏](oddities-zh.png)，也能右键打开「玩具箱」。
@@ -33,7 +33,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.120.1. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.121.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -55,7 +55,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 ### What to try next
 
 - **Find an older copy.** If Claude Code or Qoder CLI can't find a chat, check [Verify copies → Wrong folder](folder-en.png) before copying again. Old files stay in place. A new copy gets a separate ID and won't merge later turns from the old copy. Copies from 0.59.0 lack the information needed to export later turns separately.
-- **Try [multi-agent chat](../README.en.md#multi-agent-chat).** One lead coordinates 1–3 members. Version 0.120.1 shows the team size, a report preview and the permissions recorded for each assignment. You can remove missing clients. An active team stays locked against edits and deletion until its task stops.
+- **Try [multi-agent chat](../README.en.md#multi-agent-chat).** One lead coordinates 1–3 permanent members. In 0.121.0 the lead can [invite up to four subagents](guest-invite-en.png) to the current chat. Each assignment needs approval. Helpers start with read-only access by default. Removing a helper preserves its reports.
 - **Follow up with a member.** Expand a verified Codex, Claude Code or OpenCode assignment and select **Chat with member**. Check the provider and file permissions before sending. Use **Quote in draft** to share an excerpt with the lead. Other members can see changes to shared files.
 - **Explain a usage change.** Open [Usage → Token → Log source](usage-source-en.png) to separate subagent work and native Codex archives. Including existing logs can change historical totals, today's budget calculation and pet points.
 - **Get a reply on your desktop.** Pick apps in [Inbox → Alert settings](../README.en.md#app-alerts-and-daily-pet-wishes). A fresh install watches no apps. Quitting stops monitoring. Local records can arrive late or miss a reply. Click a single reply bubble to open its chat. Idle pets play with [collected toys](oddities-en.png). Right-click the pet and choose **Toys** to pick one yourself.

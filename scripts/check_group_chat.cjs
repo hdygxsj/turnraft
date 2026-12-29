@@ -33,6 +33,13 @@ async function check(browser, en) {
     : ["已修复结算重试时重复抵扣优惠券的问题。", "已核对抵扣顺序，先计算会员折扣，再抵扣优惠券。", "全额退款、部分退款和重复退款三项测试都通过了。"];
   const answer = text("优惠券现在只抵扣一次，折扣顺序正确。三项退款测试均通过。", "The coupon applies once, after the member discount. All three refund tests passed.");
   const log = join(home, "turns");
+  const invite = {
+    protocol: "turnraft/v1", type: "invite", agent: "claude",
+    role: text("退款审计", "Refund audit"),
+    task: text("核对退款重试时优惠券的返还次数，列出尚未覆盖的情况。", "Check how many times a coupon is restored on refund retries and identify missing cases."),
+  };
+  const result = text("重试只返还一次。建议补充并发退款测试。", "The coupon was restored once. Add a concurrent refund test.");
+  const summary = text("退款重试没有重复返券。需要我请 Codex 4 补上并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I ask Codex 4 to add a concurrency test?");
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n");
   fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$1"\n', {mode: 0o700});
   fs.writeFileSync(join(home, "client.cjs"), `
@@ -51,6 +58,19 @@ async function check(browser, en) {
     const {agents, tasks, reports, answer} = ${JSON.stringify({agents, tasks, reports, answer})};
     const input = JSON.parse(fs.readFileSync(0, "utf8").trim().split("\\n").at(-1));
     fs.appendFileSync(process.env.HOME + "/turns", (input.to || input.lead) + "\\n");
+    if (fs.existsSync(process.env.HOME + "/invite")) {
+      const invite = ${JSON.stringify(invite)};
+      const text = ${JSON.stringify(result)};
+      if (input.to === "claude:sub1") return console.log(text);
+      if (input.history.events.at(-1).type === "report") {
+        if (input.history.events.at(-1).text !== text) process.exit(6);
+        return console.log(JSON.stringify({protocol:invite.protocol, type:"reply", text:${JSON.stringify(summary)}}));
+      }
+      if (input.members.some(m => m.agent === "claude:sub1"))
+        return console.log(JSON.stringify({protocol:invite.protocol, type:"delegate", to:"claude:sub1", task:invite.task}));
+      if (!input.invite_clients.includes("claude")) process.exit(7);
+      return console.log(JSON.stringify(invite));
+    }
     if (input.type === "delegate") {
       if (input.call === 1) fs.writeFileSync("checkout.txt", "fixed");
       else if (fs.readFileSync("checkout.txt", "utf8") !== "fixed") process.exit(2);
@@ -100,7 +120,8 @@ async function check(browser, en) {
     if (action === "list" || action === "show") {
       const data = action === "list" ? cli("list") : cli("show", id);
       if (action === "list") {
-        for (const c of data.clients) c.path = c.agent === "codex" ? "/bin/codex" : null;
+        for (const c of data.clients) c.path =
+          c.agent === "codex" || (mode === "invite" && c.agent === "claude") ? "/bin/" + c.agent : null;
         if (mode === "missing") {
           data.teams[0].members[0] = "claude";
           data.teams[0].writers = ["claude"];
@@ -117,10 +138,14 @@ async function check(browser, en) {
     }
     if (action === "chat") {
       assert.equal(id, saved.id);
-      assert.equal(auto, false);
-      return cli("chat", id, task);
+      assert.equal(auto, mode === "invite");
+      return cli("chat", id, task, ...(auto ? ["--auto"] : []));
     }
-    if (action === "approve") return cli("approve", id, "--version", version);
+    if (action === "approve") return cli("approve", id, "--version", version,
+      ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : []));
+    if (action === "dismiss") return cli("dismiss", id, "--member", args.req.member, "--version", version);
+    if (action === "cancel") return cli("cancel", id, "--version", version);
+    if (action === "say") return cli("say", id, task, "--version", version, ...(auto ? ["--auto"] : []));
     throw Error("Unexpected request: " + action);
   });
   await page.addInitScript(() => { window.__TAURI__ = { core: {invoke: window.bridge} }; });
@@ -235,6 +260,72 @@ async function check(browser, en) {
   assert.deepEqual(replacement.members, ["codex:2", "codex:4"]);
   assert.deepEqual(replacement.writers, ["codex:2"]);
   assert.equal(calls().length, 7);
+
+  // Four permanent members plus a temporary helper, even on an auto-approved turn.
+  mode = "invite";
+  fs.copyFileSync(join(bin, "codex"), join(bin, "claude"));
+  fs.writeFileSync(join(home, "invite"), "");
+  const send = async (message) => {
+    await page.fill(".team-input", message);
+    await page.locator(".team-buttons input").check();
+    await page.click(".team-buttons .primary");
+  };
+  const pending = page.locator(".team-guest-pending");
+  const requestHelper = text("请邀请一个 Claude Code 子 Agent，单独核对退款流程。", "Invite a Claude Code subagent to audit refunds independently.");
+  await page.click(".team-side");
+  await send(text("请找人看看退券有没有问题。", "Ask a helper to check coupon refunds."));
+  await pending.waitFor();
+  await noOverflow(".team-chat");
+  await shot("guest-compact");
+  await pending.locator("button.secondary").click();
+  await pending.waitFor({state: "hidden"});
+  assert.equal(calls().length, 8);
+  assert.equal(await page.locator(".team-guests").count(), 0);
+  await page.setViewportSize({ width: 1200, height: 838 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".team-side");
+  await send(requestHelper);
+  await pending.waitFor();
+  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert((await pending.innerText()).includes(invite.role));
+  assert((await pending.innerText()).includes(invite.task));
+  assert.equal(calls().length, 9);
+  await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
+  await shot("guest-invite");
+  if (en) await pending.getByRole("checkbox").check();
+  await pending.locator(".primary").click();
+  const guests = page.locator(".team-guests");
+  await guests.waitFor();
+  assert((await guests.innerText()).includes(en ? "Write" : "只读"));
+  assert.equal(await page.locator(".team-answer").innerText(), summary);
+  assert.deepEqual(calls().slice(-2), ["claude:sub1","codex"]);
+  assert.deepEqual(cli("list").teams[0], saved);
+  await shot("guest-joined");
+  await send(text("再请它复核一遍。", "Ask it to check again."));
+  await pending.waitFor();
+  assert.equal(await pending.getByRole("checkbox").count(), 0);
+  assert.equal(calls().length, 12);
+  await pending.locator(".primary").click();
+  await page.locator(".team-answer").nth(1).waitFor();
+  assert.equal(calls().length, 14);
+  await guests.locator(".team-dismiss").click();
+  await page.locator("dialog[open] button.primary").click();
+  await guests.waitFor({state:"hidden"});
+  assert.equal(await page.locator(".team-call-preview").count(), 2);
+  assert.deepEqual(cli("show", cli("list").jobs[0].id).chat.dismissed, ["claude:sub1"]);
+  assert.equal(calls().length, 14);
+  // A failed, removed helper cannot silently redirect work to a writer.
+  const recovery = await page.evaluate(() => {
+    const member = "claude:sub1";
+    const job = { reassignable_call: 1, chat: { dismissed: [member],
+      events: [{type:"delegate", call:1, to:member}] } };
+    const bar = memberRecovery(job, {members:["codex:2"], writers:["codex:2"]});
+    const links = memberThreadLinks(job, 1, "test-thread", member, true);
+    return [bar.querySelector("[role=combobox]").value, bar.lastChild.disabled,
+      links.querySelector(".member-followups").textContent, !!links.querySelector(".team-open-member")];
+  });
+  assert.deepEqual(recovery, ["", true, text("查看历史", "View history"), false]);
+  console.log(lang, "subagent decline, invite, permission, reapproval and removal passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(lang, "four-instance roster, manual approvals, shared workspace, reports and missing CLI recovery passed");

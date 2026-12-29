@@ -454,6 +454,117 @@ def four_codex_threads():
 
 four_codex_threads()
 
+
+def invited_codex_member(write):
+    # Reuse the permanent team across runs. A guest and its write grant belong
+    # to one conversation, even when the same client is invited again.
+    roster = home / ".turnraft/teams" / (team["id"] + ".team")
+    saved = roster.read_bytes()
+    before = len(requests)
+    guest = "codex:sub1"
+    scope = {guest: dict(role="Audit", write=write)}
+    private = "Private manifest question"
+    answer = "Only for the auditor"
+    prompt = "Request a separate inventory check"
+    threads = {}
+    for call, label in enumerate(("west", "east"), 1):
+        task = f"Inspect the {label} manifest"
+        report = f"{label} manifest verified"
+        if call == 1:
+            replies.append(json.dumps(dict(protocol="turnraft/v1", type="invite",
+                                           agent="codex", role="Audit", task=task)))
+            review = run("chat", team["id"], prompt, "--auto")
+            job_id, lead = review["id"], review["codex"]["id"]
+            assert review["codex_origin"] == "native"
+            context = str(requests[-1]["input"])
+            assert all(key in context for key in ("invite_clients", "guest_slots", "subagent"))
+            assert review["chat"]["invites"] == {"1": dict(agent="codex", role="Audit")}
+            assert not review["chat"].get("guests")
+        else:
+            replies.append(json.dumps(dict(protocol="turnraft/v1", type="delegate",
+                                           to=guest, task=task)))
+            review = run("say", job_id, "Check the other manifest", "--auto",
+                         "--version", approved["version"])
+            assert review["chat"]["guests"] == scope
+            assert guest in str(requests[-1]["input"])
+        assert review["state"] == "review" and review["codex"]["id"] == lead
+        assert review["chat"]["events"][-1] == dict(type="delegate", call=call, to=guest, task=task)
+        assert review["chat"].get("codex_threads", {}) == threads
+        approve = ["approve", job_id, "--version", review["version"]]
+        assert command(*approve).returncode
+        if call == 2:
+            assert command(*approve, "--invite", "--allow-write").returncode
+        assert run("show", job_id)["version"] == review["version"]
+        assert len(requests) == before + (1 if call == 1 else 5)
+
+        grants = ["--allow-write"] if call == 1 and write else []
+        replies.extend([report, f"Finished {label}"])
+        approved = run(*approve, "--invite", *grants)
+        assert approved["state"] == "done" and approved["summary"] == f"Finished {label}"
+        assert approved["codex"]["id"] == lead and approved["chat"]["guests"] == scope
+        assert approved["chat"]["events"][-2] == {
+            "type": "report", "call": call, "from": guest, "text": report,
+        }
+        assignment, returned = (str(req["input"]) for req in requests[-2:])
+        assert all(text in assignment for text in ("turnraft_assignment", guest, "Audit", task))
+        assert prompt not in assignment and "west manifest verified" not in assignment
+        assert all(text in returned for text in ("turnraft_report", guest, report))
+        worker = approved["chat"]["codex_threads"][str(call)]
+        assert worker != lead and worker not in threads.values()
+        threads[str(call)] = worker
+        assert approved["chat"]["codex_threads"] == threads
+        history = run("member-history", job_id, "--call", str(call), "--review-settings")
+        assert history["thread_id"] == worker and history["member"] == guest
+        assert history["write"] is write and history["total"] == 0
+        if call == 1:
+            replies.append(answer)
+            sent = run("member-say", job_id, "--call", "1", private, "--confirm-settings",
+                       "--version", history["member_version"])
+            assert sent["thread_id"] == worker and sent["total"] == 1
+            assert all(text in str(requests[-1]["input"]) for text in (task, report, private))
+            assert sent["turns"][0]["messages"][-1] == dict(type="reply", text=answer)
+            assert run("show", job_id) == approved
+
+    links = run("codex-check", job_id)
+    assert set(links) == {"codex:" + thread for thread in (lead, *threads.values())}
+    assert all(link["status"] == "listed" for link in links.values())
+    for call, thread in threads.items():
+        link = links["codex:" + thread]
+        assert link["agent"] == guest and link["call"] == int(call)
+    # The second call's review is current just before dismissal. Revocation
+    # must invalidate even that ticket without erasing the first private turn.
+    dismissed = run("dismiss", job_id, "--member", guest, "--version", approved["version"])
+    assert not dismissed["chat"].get("guests") and dismissed["chat"]["dismissed"] == [guest]
+    assert dismissed["chat"]["codex_threads"] == threads
+    revoked = command("member-say", job_id, "--call", "2", "Do not send",
+                      "--version", history["member_version"], "--confirm-settings")
+    assert revoked.returncode
+    for call, thread in threads.items():
+        archived = run("member-history", job_id, "--call", call)
+        assert archived["thread_id"] == thread and "review_revision" not in archived
+        if call == "1":
+            assert archived["turns"] == sent["turns"]
+    assert not replies and ports[before:] == [srv.server_port] * 7
+    assert credentials[before:] == [None] * 7
+    assert all(text not in str(requests[before + 4:]) for text in (private, answer))
+    assert roster.read_bytes() == saved
+
+
+# A known roster ID is a valid delegate target, never an invite client.
+# The model cannot choose an instance ID or a launcher for the user.
+before = len(requests)
+replies.append(json.dumps(dict(protocol="turnraft/v1", type="invite", agent="codex:2",
+                               role="Audit", task="Inspect a manifest")))
+invalid_invite = command("chat", team["id"], "Ask for an extra auditor", "--auto")
+assert invalid_invite.returncode and len(requests) == before + 1 and not replies
+rejected = json.loads(invalid_invite.stdout)
+assert rejected["state"] == "failed" and not rejected["chat"].get("codex_threads")
+assert not rejected["chat"].get("guests") and not rejected["chat"].get("invites")
+
+invited_codex_member(True)
+invited_codex_member(False)
+print("Codex guests required approval twice. Dismissal revoked private replies but preserved history.")
+
 replies.append(
     json.dumps(dict(protocol="turnraft/v1", type="reply", text="old answer"))
 )

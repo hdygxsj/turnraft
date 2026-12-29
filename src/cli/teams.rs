@@ -144,12 +144,31 @@ pub enum TeamCommand {
         run: String,
         #[arg(long)]
         version: String,
+        /// Confirm a subagent invitation or a new assignment to a guest
+        #[arg(long)]
+        invite: bool,
+        /// Allow the invited subagent to edit files in this chat (first approval only)
+        #[arg(long, requires = "invite")]
+        allow_write: bool,
         /// Confirm the reviewed destination for this exact native Codex action
         #[arg(long)]
         confirm_destination: Option<String>,
     },
+    /// Remove a subagent from this chat, keeping its previous reports
+    Dismiss {
+        run: String,
+        #[arg(long)]
+        member: String,
+        #[arg(long)]
+        version: String,
+    },
     /// Stop a pending or running job. Workspace changes remain
-    Cancel { run: String },
+    Cancel {
+        run: String,
+        /// Decline only the displayed pending assignment, never a newer turn
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// Remove a group without removing its run history
     Remove { team: String },
 }
@@ -258,11 +277,18 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
         Approve {
             run,
             version,
+            invite,
+            allow_write,
             confirm_destination,
         } => {
-            json!({"action":"approve","id":run,"version":version,"confirm_destination":confirm_destination})
+            json!({"action":"approve","id":run,"version":version,"invite":invite,"allow_write":allow_write,"confirm_destination":confirm_destination})
         }
-        Cancel { run } => json!({"action":"cancel","id":run}),
+        Dismiss {
+            run,
+            member,
+            version,
+        } => json!({"action":"dismiss","id":run,"member":member,"version":version}),
+        Cancel { run, version } => json!({"action":"cancel","id":run,"version":version}),
         Remove { team } => json!({"action":"remove","id":team}),
     };
     #[cfg(unix)]

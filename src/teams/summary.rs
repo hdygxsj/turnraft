@@ -77,8 +77,18 @@ impl Job {
             retry_of,
         }, outcome, rest @ ..] = events
         {
+            // Declining an invitation leaves the proposed helper outside
+            // the roster. Only count its cancelled task as the missing call.
+            let declined = matches!(outcome, Event::Stopped { reason } if reason == "cancelled")
+                && retry_of.is_none()
+                && self.current == self.team.lead
+                && chat.invitation_matches(*call, to)
+                && !chat.codex_threads.contains_key(call)
+                && !chat.claude_threads.contains_key(call)
+                && !chat.opencode_threads.contains_key(call)
+                && rest.iter().all(|e| matches!(e, Event::Stopped { .. }));
             if *call <= previous_call
-                || !self.team.members.contains(to)
+                || !(self.recorded_member(to) || declined)
                 || task.trim().is_empty()
                 || task.len() > 8192
                 || *retry_of != unreported.as_ref().map(|m| m.call)

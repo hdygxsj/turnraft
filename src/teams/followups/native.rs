@@ -228,11 +228,7 @@ pub(super) fn history(job: &Job, call: usize, before: Option<usize>) -> Result<R
     let Ok(team) = read_team(&job.team.id) else {
         return Ok(record);
     };
-    if !valid
-        || team.workspace != *workspace
-        || !team.members.iter().any(|s| s == member)
-        || (write && !team.writers.iter().any(|s| s == member))
-    {
+    if !valid || team.workspace != *workspace || !job.member_allowed(&team, member, write) {
         return Ok(record);
     }
     let hash = format!("{:x}", snapshot.hash.finalize());

@@ -283,7 +283,7 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 ## Multi-agent chat
 
-Each team has **2–4 agents**. You chat with one lead, who assigns tasks to 1–3 members in sequence and summarizes their reports. Each member receives its own assignment and can see changes in the shared workspace. Expand any assignment in the chat to read its report.
+Each team has **2–4 permanent agents**, including the lead. The lead can invite **up to 4 additional subagents** to a chat, for a total of 8. You chat with the lead, who assigns tasks in sequence and summarizes the reports. Each member receives its own assignment and can see changes in the shared workspace.
 
 In **Teams → New team**, choose a workspace. Mix Codex, Claude Code, Qoder CLI and OpenCode or use **+** to [add another instance](docs/group-edit-en.png). For example, set up four Codex instances, grant write access only to Codex 2 and send the lead this message.
 
@@ -292,6 +292,14 @@ In **Teams → New team**, choose a workspace. Mix Codex, Claude Code, Qoder CLI
 Check the member, permissions and task before approving each assignment. The lead can make up to four assignments per message, including repeat assignments to the same member. This runs your installed, signed-in CLIs and can incur charges.
 
 ![Four Codex instances in a test workspace with simulated replies](docs/group-chat-en.png)
+
+**Need another perspective?** Ask the lead in the same chat.
+
+> Invite a Claude Code subagent to audit refunds independently.
+
+The lead can also suggest a helper on its own. Check the client, role and task, then select **Invite and run**. New subagents start with read-only access by default. Even with automatic delegation on, every subagent assignment needs your approval. After the task finishes, **Remove** takes the helper out of this chat while preserving reports and the saved team.
+
+![A lead inviting a Claude Code subagent in a test workspace with simulated replies](docs/guest-invite-en.png)
 
 For an OpenCode pair, use `opencode` as the lead and grant write access only to `opencode:2`. These IDs select separate instances of the same installed CLI. Turnraft starts a fresh role for each invocation and forwards the team history on follow-up. It checks the CLI version before sending the task. [Tested with 1.3.3 and 2.6.7](docs/guide.md#用两个-opencode-实例协作). OpenCode enforces permissions and may include a containing Git worktree in its project boundary. Use trusted workspaces only.
 

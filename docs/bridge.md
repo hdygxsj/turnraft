@@ -5,18 +5,20 @@
 ## 消息流
 
 1. 用户发送消息。Turnraft 将对话记录和当前组的成员列表交给主 Agent。
-2. 主 Agent 返回一个 JSON 对象。直接回答或追问用 `reply`，请求一个成员工作用 `delegate`。
+2. 主 Agent 直接回答或追问用 `reply`，指派现有成员用 `delegate`，提议邀请新的子 Agent 用 `invite`。
 3. Turnraft 校验成员 ID、权限和次数，按需等待用户确认，在原目录启动该成员。只有 Turnraft 为指派分配递增的 `call`。
 4. Turnraft 将成员输出包装为同一 `call` 的 `report`，把更新后的对话交还主 Agent。它可以再次指派，或返回 `reply`。每条用户消息最多四次指派。
 5. `say` 在同一个记录中追加下一轮。待确认时发送新消息会先记录 `stopped`，原指派不再执行。失败或取消后仍可继续。已写入的文件会保留。
 
-每组由一位主 Agent 和 1–3 位成员组成。对话模式下，Turnraft 只向成员转交该次指派，不广播主对话或其他成员的报告。成员能读取共享工作区，主 Agent 也可以把必要的上下文写入任务。一次性 `plan` 则为每个成员安排任务，按顺序传递原始请求和此前的任务及结果。
+每组由一位主 Agent 和 1–3 位固定成员组成。从 0.121.0 起，每个协作对话还可同时保留最多 4 位子 Agent。它们只加入当前对话，不改动固定组。用同一个组新建对话时，需要重新邀请。
+
+对话模式下，Turnraft 只向成员转交该次指派，不广播主对话或其他成员的报告。成员能读取共享工作区，主 Agent 也可以把必要的上下文写入任务。一次性 `plan` 只给固定成员安排任务，按顺序传递原始请求和此前的任务及结果。
 
 本地 `show` 结果里的 `chat.assignment_scopes` 按 `call` 保存指派时的 `role` 和 `write`。该字段仅用于展示历史，旧记录可以缺失。它不进入协议消息，也不授予执行权限。执行期间该组的配置会锁定，仍可查看或取消任务。
 
 ## 成员失败与恢复
 
-仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定组内成员，Turnraft 从已保存的指派读取原文，追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
+仅当最后一次指派因执行失败而停止且本轮仍有额度时，`show` 才返回 `reassignable_call`。部分汇总失败或取消追加的 `stopped` 不影响改派资格。取消成员任务本身不会产生改派资格。用户可通过 `reassign` 指定固定成员或仍在对话中的子 Agent。Turnraft 从已保存的指派读取原文，追加新编号的 `delegate`，字段 `retry_of` 指向刚失败的编号。原记录不变。该操作再次校验会话版本和协作组，进入 `review` 并关闭自动执行。必须用新版本确认才能启动成员。
 
 重新指派后，Codex 主 Agent 在收到回报时也会收到 `turnraft_reassignment`，标明失败编号、新编号、成员和任务。原始 CLI 错误不作为报告转交。其他主 Agent 可从历史事件中的 `retry_of` 识别改派。该字段由 Turnraft 生成，模型返回的指派仍只接受下方列出的字段。
 
@@ -28,7 +30,7 @@
 
 部分汇总的输入另含 `unreported` 对象，记录缺失任务的 `agent`、`call` 和 `task`。它不计入 `reports`，不包含原始错误。成功后 `reply.skipped_call` 标记该编号，本轮结束。原指派和停止事件保留。
 
-`summarize` 在工作区锁和运行锁内复核版本及协作组。请求携带 `request` 和 `reports`，每份报告包含 `agent`、`task`、`result`，对话另含 `call`。原生 Codex 使用原主线程，以不可信数据传递报告。其他模式通过 `TURNRAFT SUMMARY` 提示传入。只读主 Agent 可以返回纯文本或 `reply`，`delegate` 会被拒绝。失败后保留报告，重试时需读取最新版本。确认目标服务的令牌仅适用于对应操作。
+`summarize` 在工作区锁和运行锁内复核版本及协作组。请求携带 `request` 和 `reports`，每份报告包含 `agent`、`task`、`result`，对话另含 `call`。原生 Codex 使用原主线程，以不可信数据传递报告。其他模式通过 `TURNRAFT SUMMARY` 提示传入。只读主 Agent 可以返回纯文本或 `reply`，`delegate` 和 `invite` 都会被拒绝。失败后保留报告，重试时需读取最新版本。确认目标服务的令牌仅适用于对应操作。
 
 ## 主 Agent 接口
 
@@ -42,6 +44,8 @@
   "responsibility": "复核结果",
   "members": [{"agent":"codex:2","write":true,"responsibility":"开发"}],
   "remaining": 4,
+  "invite_clients": ["codex", "claude"],
+  "guest_slots": 4,
   "history": {
     "earlier_turns_omitted": false,
     "events": [{"type":"user","text":"请成员补回归测试"}]
@@ -49,15 +53,43 @@
 }
 ```
 
-主 Agent 每次只能返回下列两个对象之一。成员 ID 要完全匹配。未知版本、指向自己或组外实例、空任务、额外字段都会被拒绝。指派内容最多 8192 字节。
+主 Agent 每次只能返回下列三个对象之一。`delegate.to` 必须与 `members` 中的一个实例 ID 完全匹配。`delegate` 和 `invite` 都要求 `task` 非空，最多 8192 字节。未知版本和额外字段都会被拒绝。
 
 ```json
 {"protocol":"turnraft/v1","type":"delegate","to":"codex:2","task":"给购物车优惠券叠加逻辑补回归测试并运行"}
 ```
 
 ```json
+{"protocol":"turnraft/v1","type":"invite","agent":"claude","role":"测试审查","task":"只读检查购物车优惠券叠加测试是否覆盖过期券"}
+```
+
+```json
 {"protocol":"turnraft/v1","type":"reply","text":"你希望覆盖哪种优惠券？"}
 ```
+
+## 子 Agent 的审批与移出
+
+`invite_clients` 列出本次可邀请的客户端，取自 `codex`、`claude`、`qoder-cli` 和 `opencode`。可以再邀请同款客户端。`agent` 只能填列表里的基础名，不能填实例编号、路径或命令。`role` 去掉首尾空白后须有 1–120 个字符，不能含控制字符。主 Agent 不能指定 `write`。
+
+`remaining` 是本条用户消息剩余的指派次数，`guest_slots` 是本对话可新增的子 Agent 人数。任一为零时，`invite_clients` 为空。邀请包含首个任务，消耗一次指派。Turnraft 为它生成普通 `delegate` 事件，进入 `review`。
+
+例如，先指派一次固定成员，再邀请上例中的 Claude Code。第二次指派的 `call` 为 2，目标 `to` 为 `claude:sub1`。本地 `chat.invites["2"]` 保存 `{"agent":"claude","role":"测试审查"}`。此时该实例尚未加入对话。
+
+每次操作前，用 `turnraft teams show RUN_ID` 核对目标、任务原文和工作区。将下表中的 `V` 替换为本次核对得到的完整 `version`。
+
+| 操作 | 命令 |
+| --- | --- |
+| 首次邀请并只读执行 | `turnraft teams approve RUN_ID --version V --invite` |
+| 首次邀请并允许在本对话中写入工作区 | `turnraft teams approve RUN_ID --version V --invite --allow-write` |
+| 确认已加入的子 Agent 的新任务，沿用原权限 | `turnraft teams approve RUN_ID --version V --invite` |
+| 拒绝当前邀请或取消待确认的指派 | `turnraft teams cancel RUN_ID --version V` |
+| 任务结束后移出该实例 | `turnraft teams dismiss RUN_ID --member claude:sub1 --version V` |
+
+首次批准后，`chat.guests["claude:sub1"]` 保存 `role` 和 `write`。此后主 Agent 在 `members` 中看到带 `"guest": true` 的实例，通过 `delegate` 指向它。即使启用了 `--auto`，邀请、再次指派和改派给子 Agent 都要逐次确认，并关闭本轮自动执行。后续不能再传 `--allow-write`。固定成员的审批不接受 `--invite`。
+
+拒绝待确认的邀请会留下 `stopped` 记录，不会启动该子 Agent。如果本轮已有其他成员的报告，可按 `summary_missing_call` 汇总已完成的部分。拒绝邀请时请带上 `--version`，避免误停更新后的任务。
+
+要收回写权限，先结束或取消当前任务，然后在对话中点「移出」或运行 `dismiss`。需要继续只读协作时重新邀请。移出会释放名额，原 ID 记入 `chat.dismissed`，不能再指派或通过 Turnraft 单独追问。编号按本对话已批准的子 Agent 总数递增，移出后不会复用。已保存的报告仍能用于汇总。
 
 ## 成员接口
 
@@ -79,7 +111,7 @@ Turnraft 在发给成员的提示中注明权限，附上以下消息。成员�
 
 ## Codex 原生对话
 
-主 Agent 为 Codex 时，Turnraft 通过本地标准输入输出调用 `thread/start`、`thread/resume` 和 `turn/start`。先取得会话写入权，再保存新输入或执行成员操作。每次请求限定工作区和读写范围。普通回答直接沿用原文，当前轮若返回 `delegate` 则使用同一套协议校验。成员列表和回报通过 `additionalContext` 单独传递，成员输出标为不可信数据。
+主 Agent 为 Codex 时，Turnraft 通过本地标准输入输出调用 `thread/start`、`thread/resume` 和 `turn/start`。先取得会话写入权，再保存新输入或执行成员操作。每次请求限定工作区和读写范围。普通回答直接沿用原文，当前轮若返回 `delegate` 或 `invite` 则使用同一套协议校验。成员列表、可邀请的客户端和回报通过 `additionalContext` 单独传递，成员输出标为不可信数据。
 
 原生主线程的 `version` 同时标识协作记录和从其他客户端发起的轮次。`desktop.recent_turns` 是上次 Turnraft 主线程轮次之后完成或中止的外部轮数。`desktop.messages` 从 `desktop.recent_from` 下标开始是这部分的可见消息。工具输出等不可见内容也参与版本检查。命令行及集成应原样回传 `version`，不得按固定长度截取。
 
@@ -119,6 +151,6 @@ Turnraft 保存会话 ID 和已发送的轮次 ID。协作页只展示其他轮�
 
 - 调用仅使用预先支持的 CLI 与固定参数。实例可用 `codex`、`codex:2`、`codex:3`、`codex:4` 表示，其他客户端同理。后缀仅区分路由、职责与权限。实例不隔离登录账号或工作区文件。
 - 工作区内按顺序执行。同一时间只允许一个 Turnraft 任务持有该目录的锁。等待确认时释放锁，其他工具仍可能修改文件。审批时校验的是对话版本和组配置，文件状态可能已经变化。
-- 默认逐次确认指派。用户启用自动执行只对当前一条消息生效。主 Agent 自己的操作沿用所选权限。只读或可写由各客户端实施，Turnraft 不提供额外的操作系统级沙箱。
+- 默认逐次确认指派。自动执行只对当前一条消息中的固定成员生效。主 Agent 自己的操作沿用所选权限。只读或可写由各客户端实施，Turnraft 不提供额外的操作系统级沙箱。
 - 持久化记录保留用户消息、指派、报告和主 Agent 答复。Codex 原生会话由客户端管理上下文。其他适配器传给模型时优先保留当前轮，旧轮按约 128 KiB 的总预算整轮截取。记录达到 5 MiB 后需要新建对话。更换主 Agent 或工作区后需新建对话。
 - 接入新客户端时，在 `src/teams/runner.rs` 注册固定命令、读写选项与输出解析，复用 `src/teams/bridge.rs` 的路由和校验。运行 `cargo test --test teams` 可离线验证关键路径。

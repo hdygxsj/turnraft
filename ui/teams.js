@@ -16,6 +16,8 @@ const teamBusy = (s) => ["planning", "working", "summarizing"].includes(s);
 const teamClient = (id) => id.split(":")[0];
 const instanceName = (id) => {
   const [client, n] = id.split(":");
+  if (n && /^sub\d+$/.test(n))
+    return names[client] + txt(" 子 Agent ", " subagent ") + n.slice(3);
   return names[client] + (n ? " " + n : "");
 };
 function instanceBadge(id) {
@@ -81,7 +83,7 @@ function editTeam(clients, team = null, folder = "") {
   const count = el("span");
   count.setAttribute("role", "status");
   const roster = group(
-    el("strong", "", txt("1 位主 Agent 和 1–3 位成员", "1 lead and 1–3 members")),
+    el("strong", "", txt("1 位主 Agent 和 1–3 位固定成员", "1 lead and 1–3 permanent members")),
     count,
   );
   roster.classList.add("team-capacity");
@@ -122,8 +124,8 @@ function editTeam(clients, team = null, folder = "") {
           (v) => {
             if (v !== "off" && !selected.includes(a) && selected.length >= 4) {
               d.error.textContent = txt(
-                "最多四个实例，请先移除一位成员",
-                "Remove a member first. Maximum four instances.",
+                "最多四个固定成员。还可以在对话中邀请子 Agent。",
+                "Up to four permanent agents. Invite subagents in the chat.",
               );
               return controls();
             }
@@ -661,15 +663,16 @@ function resumeClaudeMember(job, call, member) {
 
 function memberThreadLinks(job, call, id, member, canOpen) {
   const meta = el("div", "team-meta team-member-links");
+  const removed = job.chat?.dismissed?.includes(member);
   const codex = teamClient(member) === "codex";
   const opencode = teamClient(member) === "opencode";
   appendThreadLinks(meta, id, txt("成员会话", "Member thread"));
   if (codex) appendTeamCheck(meta, job, [{ key: "codex:" + id, call }]);
   if (canOpen) meta.append(action(
-    txt("与成员对话", "Chat with member"), "team-path member-followups",
+    removed ? txt("查看历史", "View history") : txt("与成员对话", "Chat with member"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
-  if (canOpen && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
+  if (canOpen && !removed && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
     const open = codex
       ? openTeamThread(job, id, call)
       : button(txt("在终端继续", "Continue in Terminal"), () =>
@@ -678,6 +681,43 @@ function memberThreadLinks(job, call, id, member, canOpen) {
     meta.append(open);
   }
   return meta;
+}
+
+function dismissGuest(job, id) {
+  const d = sheet(txt("移出子 Agent", "Remove subagent"));
+  d.body.append(
+    instanceBadge(id),
+    el("p", "", txt(
+      "移出后不能再给它派任务或单独追问。已完成的报告、会话和文件改动都会保留。",
+      "This subagent will no longer receive tasks or private follow-ups. Reports, threads and file changes will stay.",
+    )),
+  );
+  d.actions(txt("移出", "Remove"), async () => {
+    await teamRequest("dismiss", { id: job.id, version: job.version, member: id });
+    d.close();
+    if (toolPage === "teams" && teamPage.run === job.id) await refreshPage();
+  });
+  d.bar.querySelector(".secondary").focus();
+}
+
+function guestRoster(job) {
+  const section = el("div", "team-guests");
+  section.setAttribute("aria-label", txt("本次对话的子 Agent", "Subagents in this chat"));
+  section.setAttribute("role", "group");
+  for (const [id, scope] of Object.entries(job.chat.guests)) {
+    const item = group(
+      instanceBadge(id),
+      el("small", "", scope.role + (scope.write ? txt(" · 可写", " · Write") : txt(" · 只读", " · Read only"))),
+    );
+    if (!teamBusy(job.state) && job.state !== "review") {
+      const remove = button(txt("移出", "Remove"), () => dismissGuest(job, id));
+      remove.setAttribute("aria-label", txt("移出 ", "Remove ") + instanceName(id));
+      remove.className = "team-path team-dismiss";
+      item.append(remove);
+    }
+    section.append(item);
+  }
+  return section;
 }
 
 function teamOverview(team, actions, job) {
@@ -721,6 +761,8 @@ function teamOverview(team, actions, job) {
   }
   if (job) appendTeamCheck(meta, job, teamCodexRows(job));
   root.append(heading(team.name, actions), meta, lineup);
+  if (job?.chat?.guests && Object.keys(job.chat.guests).length)
+    root.append(guestRoster(job));
   return root;
 }
 
@@ -1019,15 +1061,15 @@ function composer(team, job = null) {
         "New instructions replace the pending delegation…",
       )
     : txt(
-        "告诉 " + lead + " 你的需求，或让它指派成员…",
-        "Message " + lead + " or ask it to delegate…",
+        "给 " + lead + " 发消息，也可以让它邀请子 Agent…",
+        "Message " + lead + " or ask it to invite a subagent…",
       );
   box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
   const saveDraft = TeamDrafts.bind(box, team, draft);
   const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
   auto.title = txt(
-    "每条消息最多指派 4 次，逐个执行",
-    "Up to four sequential delegations per message",
+    "每条消息最多指派 4 次。子 Agent 每次都需要确认。",
+    "Up to four assignments per message. Subagents always need approval.",
   );
   const send = async (action) => {
     const task = box.value.trim();
@@ -1151,16 +1193,20 @@ function codexControls(job, controls, main) {
 }
 function memberRecovery(job, team) {
   const bar = el("div", "team-reassign");
-  const members = team.members.map((id) => [
+  const guests = job.chat.guests || {};
+  const members = [...team.members, ...Object.keys(guests)].map((id) => [
     id,
     instanceName(id) +
       " · " +
-      (team.writers.includes(id)
+      (team.writers.includes(id) || guests[id]?.write
         ? txt("可写", "Write")
         : txt("只读", "Read only")),
   ]);
   const failed = job.chat.events.find((e) => e.type === "delegate" && e.call === job.reassignable_call);
-  const member = picker(members, failed?.to || job.current, null, {
+  const previous = failed?.to || job.current;
+  if (!members.some(([id]) => id === previous))
+    members.unshift(["", txt("请选择替代成员", "Choose a replacement")]);
+  const member = picker(members, previous, null, {
     label: txt("重新指派给", "Reassign to"),
   });
   const prepare = button(txt("重新指派", "Reassign"), async () => {
@@ -1179,6 +1225,8 @@ function memberRecovery(job, team) {
       member.disabled = false;
     }
   });
+  prepare.disabled = !member.value;
+  member.addEventListener("change", () => { prepare.disabled = !member.value; });
   bar.append(member, prepare);
   return bar;
 }
@@ -1208,9 +1256,9 @@ function recentCodexActivity(job) {
   return section;
 }
 
-function approveTeamCall(job, event, permission) {
+function approveTeamCall(job, event, permission, options = {}) {
   const approve = () => launchTeam("approve", {
-    id: job.id, version: job.version,
+    id: job.id, version: job.version, ...options,
   }, job.team);
   if (!job.desktop?.recent_turns) return approve();
   const x = sheet(txt("核对指派", "Review delegation"));
@@ -1233,6 +1281,38 @@ function approveTeamCall(job, event, permission) {
     if (toolPage === "teams" && teamPage.run === job.id) await approve();
   });
   x.d.querySelector("button.secondary").focus();
+}
+
+function guestApproval(job, event, invitation) {
+  const box = el("div", "team-guest-review");
+  const guest = job.chat.guests?.[event.to];
+  const write = invitation ? tick(
+    txt("允许它在本次对话中修改工作区文件", "Allow this subagent to edit workspace files in this chat"),
+    false,
+  ) : null;
+  if (write) box.append(write);
+  const warning = el("p", "team-note", txt(
+    "仅加入当前对话。任务和文件内容可能发给模型服务商并产生费用。",
+    "Only in this chat. The client can send the task and files to its provider and incur charges.",
+  ));
+  if (invitation) box.append(warning);
+  const approve = button(
+    job.desktop?.recent_turns ? txt("核对指派", "Review delegation")
+      : invitation ? txt("邀请并执行", "Invite and run") : txt("确认指派", "Approve delegation"),
+    () => {
+      const allowWrite = write?.querySelector("input").checked ?? false;
+      const permission = allowWrite || guest?.write ? txt("可写", "Write") : txt("只读", "Read only");
+      return approveTeamCall(job, event, permission, { invite: true, allow_write: allowWrite });
+    }, true,
+  );
+  const decline = button(invitation ? txt("拒绝邀请", "Decline") : txt("取消指派", "Cancel assignment"), async () => {
+    await teamRequest("cancel", { id: job.id, version: job.version });
+    if (toolPage === "teams" && teamPage.run === job.id) await refreshPage();
+  });
+  const buttons = group(decline, approve);
+  buttons.classList.add("team-guest-buttons");
+  box.append(buttons);
+  return box;
 }
 
 function savedReports(job) {
@@ -1363,7 +1443,12 @@ function teamFailure(job) {
     );
   const note = el("div", "team-failure");
   note.setAttribute("role", "alert");
-  const guidance = modelIssue
+  const invitationErrors = {
+    "Choose an available subagent client": txt("请让主 Agent 选择本机已安装的客户端。", "Ask the lead to choose an installed client."),
+    "This chat already has four subagents": txt("本次对话已有四个子 Agent。请先移出一位。", "This chat has four subagents. Remove one to make room."),
+    "Enter a short subagent role, up to 120 characters": txt("请让主 Agent 用 120 字以内的一行文字说明分工。", "Ask the lead for a single-line role of up to 120 characters."),
+  };
+  const guidance = Object.hasOwn(invitationErrors, job.error) ? invitationErrors[job.error] : modelIssue
     ? txt(
         "当前模型不可用，请检查模型名称和访问权限。",
         "Model unavailable. Check the model name and access.",
@@ -1407,7 +1492,7 @@ function renderConversation(job, team) {
   if (live || job.state === "review")
     controls.append(
       button(txt("取消任务", "Cancel task"), async () => {
-        await teamRequest("cancel", { id: job.id });
+        await teamRequest("cancel", { id: job.id, version: job.state === "review" ? job.version : undefined });
         await refreshPage();
       }),
     );
@@ -1467,6 +1552,8 @@ function renderConversation(job, team) {
     if (e.type !== "delegate") return;
     const next = events[i + 1];
     const pending = !next && job.state === "review";
+    const invitation = job.chat.invites?.[e.call];
+    const isGuest = !!invitation || !!job.chat.guests?.[e.to];
     const detail = el("details", "team-call");
     const summary = el("summary");
     const failed = next?.type === "stopped" && next.reason === "failed";
@@ -1480,17 +1567,17 @@ function renderConversation(job, team) {
       : report
         ? txt("已返回", "Reported")
         : pending
-          ? teamStatus("review", true)
+          ? invitation ? txt("待确认邀请", "Review invitation") : teamStatus("review", true)
           : !next && live
             ? teamStatus("working")
             : txt("已停止", "Stopped");
     summary.append(
       el("small", "team-call-id", "#" + e.call),
       instanceBadge(job.team.lead),
-      el("span", "", "→"),
+      el("span", "", invitation ? txt("邀请", "invites") : "→"),
       instanceBadge(e.to),
     );
-    const scope = assignmentScope(job.chat, e);
+    const scope = pending && invitation ? invitation.role : assignmentScope(job.chat, e);
     if (scope) summary.append(el("small", "team-call-scope", scope));
     summary.append(el("small", "team-call-state", label));
     detail.dataset.call = e.call;
@@ -1511,7 +1598,7 @@ function renderConversation(job, team) {
       detail.append(text);
       if (quotable) detail.append(teamQuoteButton(job, e.to, e.call, text));
     }
-    if (stoppedWithSession) {
+    if (stoppedWithSession && !job.chat.dismissed?.includes(e.to)) {
       detail.append(el("p", "team-resume-note", txt(
         "原会话已保留。继续前请检查文件改动，避免重复执行。",
         "The original session is available. Check file changes before continuing to avoid repeating work.",
@@ -1533,6 +1620,12 @@ function renderConversation(job, team) {
       );
     }
     if (pending && sameTeam && !job.desktop?.busy && !job.desktop_error) {
+      if (isGuest) {
+        detail.classList.add("team-guest-pending");
+        detail.append(guestApproval(job, e, invitation));
+        batch.append(detail);
+        return;
+      }
       const permission = job.team.writers.includes(e.to)
         ? txt("可写", "Write")
         : txt("只读", "Read only");
@@ -1635,7 +1728,7 @@ function renderTeamJob(job, team) {
   if (live || job.state === "review") {
     controls.append(
       button(txt("取消任务", "Cancel task"), async () => {
-        await teamRequest("cancel", { id: job.id });
+        await teamRequest("cancel", { id: job.id, version: job.state === "review" ? job.version : undefined });
         await refreshPage();
       }),
     );
@@ -1789,7 +1882,7 @@ async function showTeams(token) {
       el(
         "h2",
         "",
-        txt("选择一位主 Agent 和 1–3 位成员", "Choose a lead and 1–3 teammates"),
+        txt("选择一位主 Agent 和 1–3 位固定成员", "Choose a lead and 1–3 permanent teammates"),
       ),
       button(t("newTeam"), create, true),
     );

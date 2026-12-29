@@ -192,6 +192,49 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+.team-guests {
+  display: grid;
+  border-bottom: 1px solid var(--rule);
+  padding: 10px 0;
+  gap: 4px;
+}
+.team-guests .desk-group {
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.team-guests small {
+  flex: 1;
+  min-width: 96px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.team-guests .desk-group .team-dismiss {
+  height: 30px;
+  padding: 0 6px;
+}
+.team-dismiss:hover, .team-dismiss:focus-visible {
+  color: var(--green);
+  text-decoration: underline;
+}
+.team-guest-review .desk-check {
+  margin: 0;
+  font-size: 13px;
+}
+.team-guest-review .team-note {
+  margin: 7px 0 12px;
+}
+.team-guest-pending[open] {
+  border-color: var(--green);
+}
+.team-guest-pending .team-call-state {
+  color: var(--green);
+  font-weight: 560;
+}
+.team-guest-buttons {
+  justify-content: flex-end;
+}
 .team-compose {
   margin-top: 22px;
   border: 1px solid var(--field);

@@ -129,8 +129,7 @@ pub(super) fn history(
     if !page.busy && !job.running() && before.is_none() {
         if let Ok(team) = read_team(&job.team.id) {
             if team.workspace == job.team.workspace
-                && team.members.iter().any(|m| m == member)
-                && (!link.write || team.writers.iter().any(|m| m == member))
+                && job.member_allowed(&team, member, link.write)
                 && Library::local()?.native_opencode_data()?.is_some()
             {
                 let Ok(settings) = Review::capture(&job.team.workspace, snapshot.v2) else {

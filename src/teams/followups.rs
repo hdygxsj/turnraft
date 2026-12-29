@@ -120,17 +120,19 @@ pub fn claude_resume(
     workspace: &Path,
     write: bool,
 ) -> Result<Vec<String>> {
-    let job = read_job(run)?;
     ensure!(
-        job.team.workspace == workspace
-            && workspace.is_absolute()
+        workspace.is_absolute()
             && workspace.is_dir()
             && workspace.parent().is_some()
             && workspace.canonicalize()? == workspace,
         "Workspace changed"
     );
-    let workspace = job.team.workspace.as_path();
     let _guard = lock(workspace)?;
+    // A guest may have been dismissed since the terminal dialog opened.
+    // Read the assignment and its approval while holding the same lock.
+    let job = read_job(run)?;
+    ensure!(job.team.workspace == workspace, "Workspace changed");
+    let _roster = lock_roster(&job.team.id)?;
     let current = read_team(&job.team.id)?;
     let link = job
         .chat
@@ -143,14 +145,9 @@ pub fn claude_resume(
     );
     let page = job.member_history(call, Some(1))?;
     ensure!(page["busy"] == false, "Claude Code session may be active");
-    let member = page["member"]
-        .as_str()
-        .context("Missing member")?
-        .to_owned();
+    let member = page["member"].as_str().context("Missing member")?;
     ensure!(
-        current.workspace == workspace
-            && current.members.contains(&member)
-            && (!write || current.writers.contains(&member)),
+        current.workspace == workspace && job.member_allowed(&current, member, write),
         "Team or permissions changed"
     );
     let library = Library::local()?;

@@ -54,7 +54,7 @@ impl Target {
         );
         if let Some(n) = call {
             let (member, _) = job.assignment(n)?;
-            ensure!(n > 0 && team.members.iter().any(|a| a == member), TARGET);
+            ensure!(n > 0 && job.member_allowed(team, member, false), TARGET);
             let thread = match member.split(':').next() {
                 Some("codex") => chat.codex_threads.get(&n).map(Uuid::to_string),
                 Some("claude") => chat.claude_threads.get(&n).map(|l| l.id.to_string()),

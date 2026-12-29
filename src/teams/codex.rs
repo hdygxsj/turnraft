@@ -537,7 +537,7 @@ impl Job {
         let workspace = &self.team.workspace;
         let library = Library::local()?;
         let home = library.session_home("codex")?;
-        let write = self.team.writers.contains(&self.current);
+        let write = self.member_write(&self.current);
         ensure!(
             workspace.canonicalize()? == *workspace,
             "Workspace changed during the run"

@@ -78,6 +78,12 @@ pub(super) fn clients() -> Value {
             .collect(),
     )
 }
+pub(super) fn invitation_clients() -> Vec<&'static str> {
+    CLIENTS
+        .iter()
+        .filter_map(|(agent, _)| locate(agent).ok().map(|_| *agent))
+        .collect()
+}
 pub(super) fn check(agent: &str) -> Result<()> {
     locate(client(agent)?).map(|_| ())
 }

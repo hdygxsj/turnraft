@@ -119,10 +119,7 @@ pub(super) fn history(
     let Ok(team) = read_team(&job.team.id) else {
         return Ok(result);
     };
-    if team.workspace != *workspace
-        || !team.members.iter().any(|m| m == member)
-        || (link.write && !team.writers.iter().any(|m| m == member))
-    {
+    if team.workspace != *workspace || !job.member_allowed(&team, member, link.write) {
         return Ok(result);
     }
     let library = Library::local()?;

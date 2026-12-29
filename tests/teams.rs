@@ -2788,3 +2788,383 @@ fn running_task_blocks_edits_and_removal_only_for_its_own_team() {
     );
     f.call(&["remove", &id]);
 }
+
+mod guest_invites {
+    use super::*;
+    use serde_json::json;
+
+    const INVITE: &str = r#"{"protocol":"turnraft/v1","type":"invite","agent":"codex","role":"Audit","task":"Inspect"}"#;
+
+    fn setup() -> (Fixture, String) {
+        let f = Fixture::new();
+        // Only the next lead turn consumes a decision. Member stdout deliberately
+        // looks like another invitation and must reach the lead as data.
+        for exe in ["codex", "claude", "qodercli", "opencode"] {
+            fs::write(
+                f.home.join("bin").join(exe),
+                r#"#!/bin/sh
+set -eu
+name=${0##*/}
+if [ "$name" = opencode ] && [ "$1" = --version ]; then echo 1.3.3; exit; fi
+cat > "$HOME/request"
+if grep -q '^TURNRAFT BRIDGE' "$HOME/request"; then
+    if [ -f "$HOME/decision" ]; then
+        cat "$HOME/decision"
+        rm "$HOME/decision"
+    else
+        cat "$HOME/answer"
+    fi
+else
+    grep -q '^TURNRAFT MEMBER' "$HOME/request"
+    cp "$HOME/request" "$HOME/member"
+    echo "$name $* $PWD" >> "$HOME/log"
+    if [ "$name" = opencode ]; then
+        echo '{"type":"step_start"}'
+        echo '{"type":"text","part":{"text":"checked"}}'
+        echo '{"type":"step_finish","part":{"reason":"stop"}}'
+    else
+        cat "$HOME/report"
+    fi
+fi
+"#,
+            )
+            .unwrap();
+        }
+        fs::write(f.home.join("answer"), REPLY).unwrap();
+        fs::write(f.home.join("report"), INVITE).unwrap();
+        let team = f.call(&[
+            "create",
+            "Full",
+            "--workspace",
+            f.project.to_str().unwrap(),
+            "--lead",
+            "codex",
+            "--members",
+            "codex:2,codex:3,codex:4",
+            "--write",
+            "codex,codex:2",
+        ]);
+        (f, team["id"].as_str().unwrap().to_owned())
+    }
+
+    fn approve<'a>(job: &'a Value, flags: &'a [&str]) -> Vec<&'a str> {
+        let id = job["id"].as_str().unwrap();
+        let version = job["version"].as_str().unwrap();
+        let mut args = vec!["approve", id, "--version", version];
+        args.extend_from_slice(flags);
+        args
+    }
+
+    fn follow_up(job: &Value) -> [&str; 6] {
+        let id = job["id"].as_str().unwrap();
+        let version = job["version"].as_str().unwrap();
+        ["say", id, "again", "--version", version, "--auto"]
+    }
+
+    fn last(history: &Value) -> &Value {
+        history["events"].as_array().unwrap().last().unwrap()
+    }
+
+    fn lead_input(f: &Fixture) -> Value {
+        let request = fs::read_to_string(f.home.join("request")).unwrap();
+        serde_json::from_str(request.lines().last().unwrap()).unwrap()
+    }
+
+    fn denied(f: &Fixture, args: &[&str]) {
+        assert!(
+            !f.cmd().args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn full_team_can_admit_four_clients_but_guests_never_auto_run_or_inherit_writes() {
+        let (f, team) = setup();
+        let original = f.call(&["list"])["teams"].clone();
+        let decision = f.home.join("decision");
+        let log = || fs::read_to_string(f.home.join("log")).unwrap_or_default();
+        let mut job = Value::Null;
+        // Repeated calls keep the original permission and consume no guest slot.
+        let calls = [
+            ("codex:sub1", false, "--sandbox read-only"),
+            ("codex:sub1", false, "--sandbox read-only"),
+            ("claude:sub2", true, "--permission-mode acceptEdits"),
+            ("claude:sub2", true, "--permission-mode acceptEdits"),
+            ("qoder-cli:sub3", false, "--permission-mode dont_ask"),
+            ("opencode:sub4", false, "opencode run"),
+        ];
+        for (i, (id, write, permission)) in calls.into_iter().enumerate() {
+            let agent = id.split_once(':').unwrap().0;
+            let repeat = calls[..i].iter().any(|(previous, _, _)| *previous == id);
+            let request = if repeat {
+                DELEGATE.replace("codex:2", id)
+            } else {
+                INVITE.replace("codex", agent)
+            };
+            fs::write(&decision, request).unwrap();
+            job = if i == 0 {
+                f.call(&["chat", &team, "private request", "--auto"])
+            } else {
+                f.call(&follow_up(&job))
+            };
+            let call = i + 1;
+            assert_eq!(job["state"], "review");
+            assert_eq!(job["chat"]["auto"], false);
+            let pending = last(&job["chat"]);
+            assert_eq!(pending["type"], "delegate");
+            assert_eq!(pending["to"], id);
+            assert_eq!(pending["call"], call);
+            if repeat {
+                assert!(job["chat"]["invites"][call.to_string()].is_null());
+                denied(&f, &approve(&job, &["--invite", "--allow-write"]));
+            } else {
+                assert_eq!(
+                    job["chat"]["invites"][call.to_string()],
+                    json!({"agent":agent,"role":"Audit"})
+                );
+                assert!(job["chat"]["guests"][id].is_null());
+            }
+            denied(&f, &approve(&job, &[]));
+            assert_eq!(log().lines().count(), i);
+            let flags: &[&str] = if write && !repeat {
+                &["--invite", "--allow-write"]
+            } else {
+                &["--invite"]
+            };
+            job = f.call(&approve(&job, flags));
+            assert_eq!(job["state"], "done");
+            assert_eq!(job["summary"], "verified");
+            let scope = json!({"role":"Audit","write":write});
+            assert_eq!(job["chat"]["guests"][id], scope);
+            assert_eq!(job["chat"]["assignment_scopes"][call.to_string()], scope);
+            let events = job["chat"]["events"].as_array().unwrap();
+            let report = &events[events.len() - 2];
+            assert_eq!(report["type"], "report");
+            assert_eq!(report["from"], id);
+            assert_eq!(report["call"], call);
+            if agent != "opencode" {
+                assert_eq!(report["text"], INVITE);
+            }
+            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+            assert!(!prompt.contains("private request") && !prompt.contains("invite_clients"));
+            let payload: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+            assert_eq!(payload["to"], id);
+            assert_eq!(payload["responsibility"], "Audit");
+            let turn = lead_input(&f);
+            assert_eq!(last(&turn["history"]), report);
+            assert!(log().lines().last().unwrap().contains(permission));
+        }
+        assert_eq!(job["chat"]["guests"].as_object().unwrap().len(), 4);
+        assert_eq!(f.call(&["list"])["teams"], original);
+        fs::write(&decision, INVITE).unwrap();
+        let full = f.failed_job(&follow_up(&job));
+        assert!(full["error"].as_str().unwrap().contains("four subagents"));
+        fs::write(&decision, DELEGATE.replace("codex:2", "codex:sub1")).unwrap();
+        f.failed_job(&["chat", &team, "fresh", "--auto"]);
+        assert_eq!(log().lines().count(), calls.len());
+    }
+
+    #[test]
+    fn replaced_or_dismissed_invitations_cannot_reuse_approval_or_identity() {
+        let (f, team) = setup();
+        let set = |s: &str| fs::write(f.home.join("decision"), s).unwrap();
+        set(INVITE);
+        let initial = f.call(&["chat", &team, "first", "--auto"]);
+        let run = initial["id"].as_str().unwrap();
+        set(INVITE);
+        let replacement = f.call(&follow_up(&initial));
+        assert_eq!(replacement["chat"]["events"][2]["type"], "stopped");
+        denied(
+            &f,
+            &[
+                "cancel",
+                run,
+                "--version",
+                initial["version"].as_str().unwrap(),
+            ],
+        );
+        denied(&f, &approve(&initial, &["--invite", "--allow-write"]));
+        denied(&f, &approve(&replacement, &["--allow-write"]));
+        assert!(!f.home.join("log").exists());
+        let done = f.call(&approve(&replacement, &["--invite", "--allow-write"]));
+        assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], true);
+        let version = done["version"].as_str().unwrap();
+        let dismiss = |id| ["dismiss", run, "--member", id, "--version", version];
+        denied(&f, &dismiss("codex:2"));
+        let removed = f.call(&dismiss("codex:sub1"));
+        assert_eq!(removed["chat"]["dismissed"], json!(["codex:sub1"]));
+        assert!(removed["chat"]["guests"]["codex:sub1"].is_null());
+        assert_eq!(removed["chat"]["events"], done["chat"]["events"]);
+        set(&DELEGATE.replace("codex:2", "codex:sub1"));
+        let blocked = f.failed_job(&follow_up(&removed));
+        set(INVITE);
+        let fresh = f.call(&follow_up(&blocked));
+        assert_eq!(last(&fresh["chat"])["to"], "codex:sub2");
+        f.call(&["cancel", run]);
+        denied(&f, &approve(&fresh, &["--invite"]));
+        let cancelled = f.call(&["show", run]);
+        assert_eq!(cancelled["state"], "cancelled");
+        assert!(cancelled["chat"]["guests"]["codex:sub2"].is_null());
+        let log = fs::read_to_string(f.home.join("log")).unwrap();
+        assert_eq!(log.lines().count(), 1);
+    }
+
+    #[test]
+    fn dismiss_requires_an_idle_worker_and_preserves_interruption() {
+        let (f, team) = setup();
+        fs::write(f.home.join("decision"), INVITE).unwrap();
+        let pending = f.call(&["chat", &team, "audit"]);
+        let done = f.call(&approve(&pending, &["--invite"]));
+        let id = done["id"].as_str().unwrap();
+        let dir = f.home.join(".turnraft/teams");
+        let path = dir.join(format!("{id}.run"));
+        let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        job["state"] = "working".into();
+        job["chat"]["events"].as_array_mut().unwrap().pop();
+        fs::write(path, serde_json::to_vec(&job).unwrap()).unwrap();
+        let lock = fs::File::open(dir.join(format!("{id}.active"))).unwrap();
+        lock.lock().unwrap();
+        let live = f.call(&["show", id]);
+        let dismiss = [
+            "dismiss",
+            id,
+            "--member",
+            "codex:sub1",
+            "--version",
+            live["version"].as_str().unwrap(),
+        ];
+        denied(&f, &dismiss);
+        drop(lock);
+        let removed = f.call(&dismiss);
+        assert_eq!(removed["state"], "interrupted");
+        assert_eq!(removed["chat"]["dismissed"], json!(["codex:sub1"]));
+        assert_eq!(removed["chat"]["events"], job["chat"]["events"]);
+    }
+
+    #[test]
+    fn malformed_invitations_and_guest_flags_on_fixed_members_are_rejected() {
+        let (f, team) = setup();
+        let decision = f.home.join("decision");
+        for invalid in [
+            INVITE.replace("codex", "codex:2"),
+            INVITE.replace("codex", "codex:sub1"),
+            INVITE.replace("codex", "sh"),
+            INVITE.replace('}', r#","write":true}"#),
+            INVITE.replace('}', r#","command":"echo unexpected"}"#),
+            INVITE.replace(r#""role":"Audit","#, ""),
+            INVITE.replace("Audit", "  "),
+            INVITE.replace("Audit", &"审".repeat(121)),
+            INVITE.replace("Inspect", " "),
+            INVITE.replace("Inspect", &"a".repeat(8193)),
+        ] {
+            fs::write(&decision, invalid).unwrap();
+            f.failed_job(&["chat", &team, "invalid", "--auto"]);
+        }
+        // The launcher exists, but this profile cannot be resolved safely.
+        // Discovery and admission must both exclude the unavailable client.
+        fs::write(&decision, INVITE.replace("codex", "claude")).unwrap();
+        let out = f
+            .cmd()
+            .env("CLAUDE_CONFIG_DIR", "relative")
+            .args(["chat", &team, "unavailable", "--auto"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let failed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(failed["state"], "failed");
+        let turn = lead_input(&f);
+        assert!(!turn["invite_clients"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("claude")));
+        fs::write(&decision, DELEGATE).unwrap();
+        let fixed = f.call(&["chat", &team, "ordinary"]);
+        denied(&f, &approve(&fixed, &["--invite"]));
+        denied(&f, &approve(&fixed, &["--invite", "--allow-write"]));
+        assert!(!f.home.join("log").exists());
+        let done = f.call(&approve(&fixed, &[]));
+        assert_eq!(done["state"], "done");
+        assert!(done["chat"].get("guests").is_none());
+        assert_eq!(done["chat"]["events"][2]["text"], INVITE);
+    }
+
+    #[test]
+    fn declined_invitation_allows_partial_summary_without_admitting_the_guest() {
+        let f = Fixture::new();
+        let team = f.chat_team();
+        let next = f.home.join("next");
+        fs::write(&next, INVITE).unwrap();
+        let pending = f.call(&["chat", &team, "Check both", "--auto"]);
+        let id = pending["id"].as_str().unwrap();
+        assert_eq!(pending["state"], "review");
+        assert_eq!(last(&pending["chat"])["to"], "codex:sub1");
+        assert!(pending.get("summary_reports").is_none());
+        f.call(&["cancel", id]);
+        let cancelled = f.call(&["show", id]);
+        let verify = |job: &Value| {
+            assert_eq!(job["summary_reports"], 1);
+            assert_eq!(job["summary_missing_call"], 2);
+            assert!(job.get("reassignable_call").is_none());
+            assert!(job["chat"].get("guests").is_none());
+            let version = job["version"].as_str().unwrap();
+            denied(
+                &f,
+                &["reassign", id, "--to", "codex:2", "--version", version],
+            );
+            denied(&f, &approve(job, &["--invite", "--allow-write"]));
+            denied(&f, &["member-history", id, "--call", "2"]);
+            denied(
+                &f,
+                &[
+                    "member-say",
+                    id,
+                    "--call",
+                    "2",
+                    "private",
+                    "--version",
+                    &"a".repeat(64),
+                ],
+            );
+            denied(&f, &summarize(job));
+        };
+        verify(&cancelled);
+        let calls = || {
+            fs::read_to_string(f.home.join("log"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(calls(), 3);
+
+        // Only the invitation for this call can account for the missing
+        // member. Other unknown recipients cannot be summarized.
+        let path = f.home.join(".turnraft/teams").join(format!("{id}.run"));
+        let original = fs::read(&path).unwrap();
+        let mut invalid: Value = serde_json::from_slice(&original).unwrap();
+        invalid["chat"]["invites"]["2"]["agent"] = json!("claude");
+        fs::write(&path, invalid.to_string()).unwrap();
+        assert!(f.call(&["show", id]).get("summary_reports").is_none());
+        fs::write(&path, original).unwrap();
+
+        // The lead cannot use summary recovery to renew the invitation.
+        let mut args = summarize(&cancelled).to_vec();
+        args.extend(["--skip-call", "2"]);
+        let refused = f.failed_job(&args);
+        verify(&refused);
+        assert_eq!(calls(), 4);
+        fs::write(&next, REPLY).unwrap();
+        let mut retry = summarize(&refused).to_vec();
+        retry.extend(["--skip-call", "2"]);
+        let done = f.call(&retry);
+        assert_eq!(last(&done["chat"])["skipped_call"], 2);
+        assert!(done["chat"].get("guests").is_none());
+        let material = lead_input(&f);
+        assert_eq!(material["reports"].as_array().unwrap().len(), 1);
+        assert_eq!(material["reports"][0]["call"], 1);
+        assert_eq!(
+            material["unreported"],
+            json!({"agent":"codex:sub1","task":"Inspect","call":2})
+        );
+        assert_eq!(calls(), 5);
+    }
+}

@@ -171,8 +171,7 @@ const TeamDrafts = (() => {
     if (
       !team ||
       team.workspace !== t.workspace ||
-      team.lead !== t.lead ||
-      (t.member && !team.members.includes(t.member))
+      team.lead !== t.lead
     )
       throw Error(unavailable());
     if (!drawer.d.open) return;
@@ -184,7 +183,9 @@ const TeamDrafts = (() => {
     if (t.member) {
       const job = conversations.get(area().querySelector(".team-chat"));
       const e = job?.chat.events.find((v) => v.type === "delegate" && v.call === t.call);
-      if (!e || e.to !== t.member || job.id !== t.run) throw Error(unavailable());
+      if (!e || e.to !== t.member || job.id !== t.run ||
+          (!team.members.includes(t.member) && !job.chat.guests?.[t.member]))
+        throw Error(unavailable());
       const thread =
         job.chat.codex_threads?.[t.call] ||
         job.chat.claude_threads?.[t.call]?.id ||

@@ -232,7 +232,13 @@ impl Destination {
     fn scope(job: &Job, action: &Action, auto: bool, stamp: &str) -> Result<String> {
         let task = match action {
             Action::FollowUp(text, _) => Some(text),
-            Action::Approve => None,
+            Action::Approve {
+                invite: true,
+                allow_write,
+            } => {
+                return digest(&("guest-v1", job, job.desktop_stamp(), allow_write, stamp));
+            }
+            Action::Approve { .. } => None,
             Action::Summarize => return digest(&("summary-v1", job, job.desktop_stamp(), stamp)),
             _ => bail!("Invalid Codex destination review"),
         };

@@ -27,7 +27,7 @@ turnraft demo --language zh --from claude --json
 
 ## 跨 Agent 协作
 
-在「协作」新建协作组，或右键项目选择「新建协作组」。每组 2–4 个 Agent，共用一个工作区。选择一位主 Agent 和一至三位成员，分别填写职责、设置写权限。点行尾的 ＋ 可以添加同款 Agent，也可以混用 Codex、Claude Code、Qoder CLI 和 OpenCode。需要先安装并登录相应的 CLI。
+在「协作」新建协作组，或右键项目选择「新建协作组」。每组 2–4 位固定成员，共用一个工作区。选择一位主 Agent 和一至三位成员，分别填写职责、设置写权限。点行尾的 ＋ 可以添加同款 Agent，也可以混用 Codex、Claude Code、Qoder CLI 和 OpenCode。需要先安装并登录相应的 CLI。主 Agent 还可以在对话里[邀请子 Agent](#邀请子-agent)。
 
 ![协作组配置，使用临时目录与模拟客户端](team-edit.png)
 
@@ -45,6 +45,31 @@ turnraft demo --language zh --from claude --json
 [四个实例的示例](group-chat-zh.png)中，主 Agent 先后收到了修复、复核和测试报告。每条指派有独立编号，展开可查看完整任务和报告。自 0.120.1 起，指派记录保留当时的职责和权限。修改组配置不会改写旧记录。旧版记录只显示能核实的信息。
 
 长对话先显示最近 80 条，向上滚动后点「加载更早消息」。每次加载 80 条，一次指派和对应报告放在一起。切换页面时未发送的草稿保留在当前应用进程中。
+
+### 邀请子 Agent
+
+从 0.121.0 起，在「协作」里直接给主 Agent 发消息。例如，在已有四位 Codex 的群聊里提出以下要求。
+
+> 请邀请一个 Claude Code 子 Agent，单独核对退款流程。
+
+主 Agent 遇到缺少的分工时也能主动邀请。成员可以在报告中建议增援，是否发起邀请由主 Agent 决定。新成员可以使用另一款客户端，也可以是同款客户端的新实例。每个对话同时最多有四位子 Agent。每条用户消息最多四次指派，包含邀请时的第一个任务。成员依次在同一个工作区执行。
+
+1. 在[邀请卡片](guest-invite-zh.png)核对客户端、职责和任务。默认只读。确认需要改文件时，勾选「允许它在本次对话中修改工作区文件」。
+2. 点「邀请并执行」。点「拒绝邀请」会停止本轮，不会启动这位成员。若已有其他成员交回报告，仍可选择「汇总已有报告」。
+3. 子 Agent 加入后，在顶部查看它的职责和权限，展开指派看原始报告。继续给主 Agent 发消息，例如「请让刚才的退款审计再看一遍并发退款」。新任务沿用首次授权，每次都需要确认，遇到邀请或子 Agent 指派后本轮自动执行会关闭。
+4. 任务结束后点「移出」。Turnraft 保留历史、报告和已有文件改动，停止向该成员派活或发送私聊。需要变更写权限时，移出后重新邀请。新成员会获得新的编号。新建对话只带上固定组。
+
+![Claude Code 子 Agent 返回报告，主 Agent 给出下一步建议。使用测试工作区和模拟回复](guest-joined-zh.png)
+
+命令行中用 `turnraft teams show RUN_ID` 查看邀请和最新的 `version`。以下命令分别用于批准、拒绝和移出。执行时替换对话 ID、当前版本和实际成员编号。
+
+```sh
+turnraft teams approve RUN_ID --version VERSION --invite
+turnraft teams cancel RUN_ID --version VERSION
+turnraft teams dismiss RUN_ID --member claude:sub1 --version VERSION
+```
+
+只有首次批准时可以加 `--allow-write`。后续每次批准子 Agent 的任务都要带 `--invite`。详见[协议与权限](bridge.md)。
 
 ### 保存和恢复协作草稿
 
