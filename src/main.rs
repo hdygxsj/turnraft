@@ -2,6 +2,8 @@
 mod api_cli;
 #[path = "cli/backups.rs"]
 mod backups_cli;
+#[path = "cli/demo.rs"]
+mod demo_cli;
 #[path = "cli/plugins.rs"]
 mod plugin_cli;
 #[path = "cli/project.rs"]
@@ -238,6 +240,8 @@ enum Pets {
 enum Command {
     /// Check session storage and collaboration CLI discovery without opening chats
     Doctor,
+    /// Copy and verify an offline example in a disposable library
+    Demo(demo_cli::DemoArgs),
     /// Locate local MCP commands without running them or connecting to servers
     McpCheck {
         #[arg(value_parser=["codex","claude","cursor","opencode"])]
@@ -589,6 +593,7 @@ fn main() -> Result<()> {
                 print_codex_checks(&checks, args.json)?;
             }
         }
+        Command::Demo(options) => options.run(args.json)?,
         Command::Doctor => {
             let report = lib.diagnostics();
             if args.json {

@@ -15,6 +15,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked --features turnraft-desktop/custom-protocol
 ```
 
+运行 `cargo run --locked -p turnraft -- demo --language zh` 可以离线走完一次会话复制。修改示例时运行 `cargo test --locked --test demo`，再运行下方的 `check_discovery.cjs`，检查中英文、交换方向、工具字段、失败重试和清理。打包脚本会用解压出来的 CLI 复测两个方向。
+
+GitHub Actions 的 Check 工作流分开运行源码、macOS 桌面端和 Linux CLI 检查。源码任务在 Ubuntu 上校验锁文件、链接、打包输入、格式及前端和 Python 单元测试。桌面任务仍需 macOS 运行器。必要时可在 Actions 页面手动运行 Check。
+
 桌面开发用 `cargo run --locked -p turnraft-desktop`。前端文件位于 `ui/`。UI 改动请检查浅色与深色、中英文、键盘操作及 820 × 540 最小窗口。下拉菜单沿用 `ui/picker.js`。
 
 验证热力图时，构建 CLI 后运行 `npm ci --prefix scripts --ignore-scripts` 和 `node scripts/check_activity.cjs target/debug/turnraft`。可用 `CHROME_BIN` 指定 Chromium。脚本在临时主目录中生成 Claude Code 会话，复制到 Codex 并追加调用。检查两种语言下的副本筛选、跨会话定位、键盘返回和过期版本提示。截图输出到 `target/activity-*.png`。macOS 可另用 `swift scripts/check_webkit.swift` 在最小窗口下检查 WebKit。

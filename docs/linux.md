@@ -4,10 +4,13 @@ This preview contains a native command-line executable for the architecture in t
 
 ```sh
 ./turnraft --version
+./turnraft demo
 ./turnraft doctor
 ./turnraft list
 ./turnraft --help
 ```
+
+Run `./turnraft demo --from claude --json` for a verified Claude Code to Codex example. Both directions use temporary storage and synthetic tool history. No client or account is required. The separate `list` command displays your actual session titles and paths.
 
 If sessions are missing, run `./turnraft list --issues-only --json`. This scans session data and prints only issue counts by agent and reason. Add `--agent codex` to scan only Codex. Project and workspace filters cannot be used with this option. A failed database counts once, while two files with the same session ID count as two skipped entries. Back up your data before investigating duplicate files. Use `./turnraft doctor` for a metadata-only check.
 

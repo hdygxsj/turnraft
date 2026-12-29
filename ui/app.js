@@ -75,8 +75,8 @@ const labels = {
   reading: ["正在读取会话…", "Reading sessions…"],
   empty: ["还没有会话", "No sessions yet"],
   setup: [
-    "在 Codex、Claude Code 等客户端对话后，点「重新扫描会话」。",
-    "Start a chat in Codex, Claude Code or another supported agent, then rescan.",
+    "先用示例体验复制，或在 Codex 等客户端创建会话后重新扫描。",
+    "Try a sample conversation, or start a chat in Codex or another agent and rescan.",
   ],
   noMatch: ["找不到匹配的会话", "No matches"],
   scanIssues: ["扫描异常", "Scan issues"],

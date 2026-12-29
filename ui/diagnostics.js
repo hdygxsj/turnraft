@@ -58,7 +58,7 @@ function showDiagnostics() {
     true,
   );
   const refresh = button(txt("重新检查", "Check again"), check);
-  bar.replaceChildren(button(t("close"), close), group(refresh, copy));
+  bar.replaceChildren(button(t("close"), close), group(demoButton(), refresh, copy));
   let report;
   async function check() {
     refresh.disabled = copy.disabled = true;
@@ -179,7 +179,7 @@ function emptyProjects() {
     actions.append(button(t("reload"), refreshPage), button(t("reviewIssues"), showScanIssues, true));
   } else {
     notice(t("empty"), t("setup"));
-    actions.append(button(t("diagnostics"), showDiagnostics), button(t("reload"), refreshPage, true));
+    actions.append(button(t("diagnostics"), showDiagnostics), button(t("reload"), refreshPage), demoButton(true));
   }
 }
 

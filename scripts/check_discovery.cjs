@@ -28,7 +28,7 @@ async function check(browser, zh) {
     viewport: { width: zh ? 1060 : 820, height: zh ? 670 : 540 },
   });
   const errors = [], calls = [];
-  let fail = false;
+  let fail = false, failDemo = false;
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(5000);
   await page.exposeFunction("bridge", (cmd, args) => {
@@ -36,6 +36,12 @@ async function check(browser, zh) {
     if (cmd === "sessions") {
       if (fail) throw new Error("fixture unavailable");
       return cli("list");
+    }
+    if (cmd === "copy_demo") {
+      if (failDemo) throw new Error("private temporary path");
+      assert.deepEqual(Object.keys(args).sort(), ["chinese", "dryRun", "from"]);
+      assert.equal(args.chinese, zh);
+      return cli("demo", "--from", args.from, "--language", lang, ...(args.dryRun ? ["--dry-run"] : []));
     }
     if (cmd === "diagnostics") return cli("doctor");
     if (cmd === "preview") return cli("preview", args.key);
@@ -57,7 +63,44 @@ async function check(browser, zh) {
   assert.match(await page.locator("#detail").innerText(), /Codex/);
   assert.equal(calls.includes("diagnostics"), false);
   await shot("first-launch");
-  await notice.locator(".secondary").click();
+  const demo = page.locator(".copy-demo[open]");
+  await notice.locator(".open-demo").click();
+  await demo.locator(".demo-chat").waitFor();
+  assert.equal(await demo.locator(".demo-line").count(), 4);
+  assert.deepEqual(await demo.locator(".demo-route .badge").allTextContents(),["Codex","Claude Code"]);
+  await shot("demo-preview");
+  for (const reverse of [false,true]) {
+    if (reverse) {
+      await demo.locator(".demo-swap").click();
+      await demo.locator(".demo-route .badge").first().filter({ hasText: "Claude Code" }).waitFor();
+    }
+    await demo.getByRole("button", { name: zh ? "复制并校验" : "Copy and verify" }).click();
+    await demo.locator(".demo-status.verified").waitFor();
+    assert.match(await demo.innerText(), /15/);
+    assert.equal(await demo.locator(".demo-line.assistant img." + (reverse ? "codex" : "claude")).count(), 2);
+    if (!reverse) await shot("demo-copy");
+    await demo.locator(".primary").click();
+    await demo.locator(".demo-fields").waitFor();
+    assert.deepEqual(await demo.locator(".demo-fields tbody tr:last-child td").allTextContents(), ["80 CNY", "80 CNY"]);
+    if (!reverse) await shot("demo-tools");
+    await demo.getByRole("button", {name: zh ? "返回对话" : "Back to chat"}).waitFor();
+    await demo.locator(".demo-raw summary").click();
+    const panes = demo.locator(".demo-panes pre");
+    await panes.first().waitFor();
+    const types = await panes.allTextContents();
+    assert.match(types[Number(reverse)], /function_call_output/);
+    assert.match(types[Number(!reverse)], /tool_result/);
+    assert(!types.join("").includes(home));
+    assert(await demo.evaluate(d => d.getBoundingClientRect().bottom <= innerHeight &&
+      [...d.querySelectorAll(".desk-body, pre")].every(n=>n.scrollWidth <= n.clientWidth+1)));
+    await demo.locator(".primary").click();
+    assert.equal(await demo.locator(".demo-tools[open]").count(), 0);
+  }
+  await page.keyboard.press("Escape");
+  await demo.waitFor({state:"detached"});
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(calls.filter(c=>c==="copy_demo").length,4);
+  await notice.getByRole("button", { name: zh ? "环境诊断" : "Diagnostics" }).click();
   await page.locator(".diagnostic-table").waitFor();
   const diagnostics = page.locator(".diagnostics[open]");
   const recheck = diagnostics.getByRole("button", { name: zh ? "重新检查" : "Check again" });
@@ -82,6 +125,17 @@ async function check(browser, zh) {
   delete env.CLAUDE_CONFIG_DIR;
   await recheck.click();
   await diagnostics.locator(".diagnostic-table").waitFor();
+  await shot("diagnostics");
+  failDemo = true;
+  await diagnostics.locator(".open-demo").click();
+  await demo.locator("[role=alert]:not(:empty)").waitFor();
+  assert(!(await demo.innerText()).includes("private"));
+  failDemo = false;
+  await demo.getByRole("button", { name: zh ? "重新预览" : "Retry preview" }).click();
+  await demo.locator(".demo-chat").waitFor();
+  await page.keyboard.press("Escape");
+  await demo.waitFor({state:"detached"});
+  assert(await diagnostics.isVisible());
   assert.equal(await diagnostics.locator(".diagnostic-warning").count(), 0);
   await page.keyboard.press("Escape");
   assert.deepEqual(fs.readdirSync(home), []);
@@ -98,7 +152,7 @@ async function check(browser, zh) {
   fs.utimesSync(original, stamp, stamp);
   fs.writeFileSync(duplicate, '{"type":"session_meta","payload":{"source":{"subagent":"review"}}}');
   fs.writeFileSync(db, "private broken database");
-  await notice.locator(".primary").click();
+  await notice.getByRole("button", {name: zh ? "重新扫描会话" : "Rescan sessions"}).click();
   await page.locator("#scan-issues").waitFor();
   assert.equal(calls.includes("preview"), false);
   assert.match(await page.locator("#scan-issues").innerText(), /3/);
@@ -169,7 +223,7 @@ async function check(browser, zh) {
   assert.equal(fs.readFileSync(original, "utf8"), data);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log(lang, "first launch, conflict, partial recovery, project warnings, filters and rescan passed");
+  console.log(lang, "first launch, bidirectional offline demo, retry, conflict, partial recovery, project warnings, filters and rescan passed");
 }
 
 async function main() {

@@ -78,7 +78,7 @@ def build():
         # Only distribute documented assets. Do not sweep logs, draft screenshots
         # or local pet imports into a release.
         files = set()
-        for doc in ["docs/guide.md", "docs/bridge.md", "README.md", "README.en.md"]:
+        for doc in ["docs/guide.md", "docs/bridge.md", "docs/linux.md", "README.md", "README.en.md"]:
             source = ROOT / doc
             files.add(source)
             for ref in re.findall(r"\]\(([^)\s]+\.png)\)", source.read_text()):

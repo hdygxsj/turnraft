@@ -8,23 +8,55 @@ Copy coding conversations between agents, or talk to one lead agent and let it d
 
 ![Project browser with synthetic conversations](docs/project-overview-en.png)
 
-If a local MCP command works in your shell but fails in the app, open **MCP** and choose [Check all binaries](docs/mcp-check-en.png). **Check binary** checks just one row. The report shows where Turnraft found the launcher or how to fix its path or permissions. Use the row menu for environment variables, activity and disabling a server. Only **Run test** requests approval to launch a local program.
-
-Copy MCP configurations between Codex, Claude Code, Cursor and OpenCode at the same user or project scope. Turnraft edits the displayed file, preserves unrelated JSONC comments and omits environment values on copy. [Choose the OpenCode format](docs/mcp-format-en.png) on first write to an empty MCP section. Use the direct map with `enabled` for OpenCode 1.3.3. OpenCode 2.6.7 and other clients following the [grouped format](https://opencode.ai/docs/mcp-servers/) use `mcp.servers` with `disabled`. Turnraft keeps existing layouts. With several files, [select one](docs/mcp-files-en.png) or list identifiers using `turnraft mcp-check opencode --files`. Use `--file opencode.jsonc --json` to check just that file.
+[Try it](#start-with-a-read-only-check) · [Supported agents](#supported-agents) · [Copy a session](#preview-a-copy) · [Teams](#use-a-team) · [Upgrading](#upgrading-from-060)
 
 ## Start with a read-only check
 
-Install stable Rust and the Xcode command line tools on macOS, or a C build toolchain on Linux. Run these commands at the repository root. No API key is required.
+**Try an offline copy.** Install stable Rust and a C build toolchain (Xcode command line tools on macOS). Run these commands in the repository root. The first build downloads dependencies. The demo runs without an agent installation or API key.
 
 ```sh
 cargo build --release --locked -p turnraft
+./target/release/turnraft demo
+```
+
+Turnraft copies a two-turn bookstore example from Codex to Claude Code, verifies four messages and a tool call with its result, then removes the temporary files. Add `--from claude` to reverse the direction. [Compare the tool records](docs/demo-tools-en.png).
+
+**Open the macOS app.** Run `cargo run --locked -p turnraft-desktop`. Select **Try a demo** on [first launch](docs/first-launch-en.png) or under **Diagnostics**. Select [Copy and verify](docs/demo-copy-en.png) to inspect the result. Linux supports the [CLI](docs/linux.md).
+
+**Find your own sessions.** After initializing the clients, check local storage and list conversations. The list can contain private titles and paths.
+
+```sh
 ./target/release/turnraft doctor
 ./target/release/turnraft list
 ```
 
 If the [first launch](docs/first-launch-en.png) shows no sessions, choose [Diagnostics](docs/diagnostics-en.png) to compare storage overrides with the terminal. The report shows variable names and omits their values. Set any relative session override to an absolute path and restart Turnraft. Click [Scan issues](docs/scan-issues-en.png) at the bottom of the sidebar to review skipped entries by agent. In the terminal, `turnraft list --issues-only --json` scans local data and prints counts by source and reason without session IDs, titles or paths. Use `--agent codex` to scan only Codex. Diagnostics (`turnraft doctor`) checks metadata only.
 
-On macOS, run `cargo run --locked -p turnraft-desktop` to open the desktop app. Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
+## Supported agents
+
+| Client | CLI name | Read | Write |
+| --- | --- | --- | --- |
+| Codex | `codex` | Yes | Yes |
+| Claude Code | `claude` | Yes | Yes |
+| Qoder CLI | `qoder-cli` | Yes | Yes |
+| New Qoder | `new-qoder` | Yes | Experimental |
+| OpenCode | `opencode` | SQLite 1.3.3 and 2.6.7 | Experimental |
+| TRAE | `trae` | Cached messages | No |
+| Cursor | `cursor` | Local transcripts | No |
+
+## Preview a copy
+
+Initialize the destination client first. Replace `codex:UUID` with a full session ID from the first column of the list.
+
+```sh
+./target/release/turnraft copy codex:UUID --to claude --dry-run
+```
+
+Choose an agent, expand a project and right-click a session or the entire project to copy it. Review tool calls, results, images and omissions before writing. Select [View images](docs/inspect-image-en.png) to inspect screenshots. [Exclude an image](docs/exclude-image-en.png) to leave it out of this copy or deselect its entire chat from a batch. All five writable clients preserve complete batches of parallel tool calls, including intact groups within an interrupted batch. When a call ID is reused across turns, Turnraft assigns fresh IDs in the copy if each turn has an unambiguous pair. Select [Review tool changes](docs/tool-changes-en.png) to inspect ID changes, see why other records become text and jump to an example in each affected chat. New Qoder groups each call with its result and retains failed status. Codex, Claude Code and OpenCode also support embedded screenshots in tool results. OpenCode can send images after the result text. Turnraft restores the original order when you copy back.
+
+When copying from Claude Code, [review the fields kept from structured results](docs/structured-fields-en.png). Search titles, links, tool names, plain text from web fetches, and execution output can travel as readable tool history. MCP calls keep the service and tool names, text and supported images. Turnraft skips encrypted payloads and external files. A type mismatch keeps the recognized records as historical text even if their IDs match.
+
+Remove `--dry-run` to create a separate session. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
 
 Right-click a session and choose [Resume in Terminal](docs/resume-en.png) to check the project, session storage and executable before opening Codex, Claude Code, Qoder CLI or OpenCode. In a shell, `turnraft resume codex:UUID` previews the same paths. Replace the key with one from `turnraft list`. Run the displayed command with `--review TOKEN` to launch the client. If the source, storage, project or executable changes, review it again. OpenCode requires the local CLI database. Check the provider in the native client before sending your next message.
 
@@ -41,44 +73,6 @@ New OpenCode 1.3.3 copies use a consistent, literal default model from local set
 After copying, select **Verify copy** or right-click the destination session later. The [local check](docs/check-extended-en.png) distinguishes new turns from edits to the copied history, even if the source is gone. Select several destination sessions in a project to [check them together](docs/check-batch-en.png). The CLI equivalent is `turnraft copy-check claude:UUID codex:UUID --json --require-intact`. It returns an array in input order. With `--require-intact`, only `match` and `extended` pass. Older receipts can confirm an exact match only. This check covers the content actually saved, including tool images. It cannot verify excluded content or protect against changes to both the transcript and the local receipt.
 
 For a verified copy with new turns, select [View additions](docs/copy-additions-en.png) to search only the new records and inspect their images. **Export additions** saves just this part as Markdown, HTML or JSON. The CLI supports `preview claude:UUID --added-only` (unmasked text) and `export claude:UUID --added-only` (masked by default). This requires an intact history and a receipt from 0.71 or later. Exports omit embedded image data.
-
-Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations. Search by a tool call ID to find its request and response. [Filter by record type](docs/search-page-en.png) to see just your messages, replies or tool results. Enter a page number to jump past the first 500 matches. The reader arrows also move between pages. Select [Back to results](docs/search-return-en.png) to return to the same row with your filters intact.
-
-From the CLI, `turnraft search "checkout" --agent codex --kind result --page-size 50` returns matching tool results and counts for all record types. Use `--page 2 --snapshot SNAPSHOT` with the same options and the returned `snapshot` to reject changed results. Each page scans the local library again. No search index is stored. Results include unmasked excerpts.
-
-To investigate a spike in **Usage**, select a bar in the chart or a row label in the breakdown. In [Chats](docs/usage-detail-en.png), sort by tokens, estimated cost or unpriced tokens. Expand the amount for input, output and cache details. Open the title to read the chat, then select **Back to usage** to restore your filters. The CLI equivalent is `turnraft usage --by-session --json`. It includes local session IDs, project paths and provider names. Unknown prices remain unpriced.
-
-Choose **Usage → Token → Log source** to isolate subagent work or usage from native Codex archives. Expand [a chat with subagents](docs/usage-source-en.png) to compare tokens and estimated costs. Claude Code child logs count toward the parent chat. An archived Codex chat stays out of Projects. In `usage --by-session --json`, each row also includes a `source` of `standard`, `subagent` or `archived`. Sum all rows with the same session key for the chat total. The default summary omits both fields.
-
-In **Usage**, open the [Skill or MCP heatmap](docs/activity-en.png). The default view excludes verified copied history and counts new calls made after the copy. Filter by day, open a hit and use the arrows to follow calls across chats. **Back to heatmap** restores the filters. Run `turnraft activity --history exclude-copied --json` for the same scope across all dates. The CLI defaults to all hits for compatibility.
-
-## Upgrading from 0.6.0
-
-Back up your Turnraft data and native agent settings before upgrading. Quit the old app and check the active profiles in API settings after starting the new version. OpenCode profiles written by 0.6.0 can be verified against the original file format. If you changed unrelated settings, preview **Restore API fields** before confirming.
-
-The old `migrate` and `migrate-project` commands still work as aliases for `copy` and `copy-project`. Old copies have no receipts, so exclude them manually when repeating a batch. Scripts that need the transcript in `copy --dry-run --json` must opt in with `--include-messages`.
-
-## Preview a copy
-
-Initialize the destination client first. Replace `codex:UUID` with a full session ID from the first column of the list.
-
-```sh
-./target/release/turnraft copy codex:UUID --to claude --dry-run
-```
-
-When copying from Claude Code, [review the fields kept from structured results](docs/structured-fields-en.png). Search titles, links, tool names, plain text from web fetches, and execution output can travel as readable tool history. MCP calls keep the service and tool names, text and supported images. Turnraft skips encrypted payloads and external files. A type mismatch keeps the recognized records as historical text even if their IDs match.
-
-Remove `--dry-run` to create a separate session. The source is preserved. Calls and results that cannot be paired for the target can be converted to historical text. Turnraft does not replay old commands. Encrypted reasoning and signatures are excluded.
-
-| Client | CLI name | Read | Write |
-| --- | --- | --- | --- |
-| Codex | `codex` | Yes | Yes |
-| Claude Code | `claude` | Yes | Yes |
-| Qoder CLI | `qoder-cli` | Yes | Yes |
-| New Qoder | `new-qoder` | Yes | Experimental |
-| OpenCode | `opencode` | SQLite 1.3.3 and 2.6.7 | Experimental |
-| TRAE | `trae` | Cached messages | No |
-| Cursor | `cursor` | Local transcripts | No |
 
 In [Batch copy](docs/batch-filters-en.png), press `Cmd F` or `Ctrl F` to filter the current project. Choose **Select only matches** to start a selection. Change the query or source agent and use **Select matches** to add another group. Shift-click to select a range. With a checkbox focused, use the arrow keys, Page Up, Page Down, Home or End to move. Press Space to toggle one session or Shift+Space to extend the selection across screens. Click the selected count to review all checked sessions, including those outside the current results. The sidebar search starts a new selection.
 
@@ -179,6 +173,24 @@ For copies created since 0.36, a batch skips unchanged copies going back to thei
 When sending an original and its copies to a third agent, Turnraft chooses the original first, then the copy with the fewest conversions. Use `--only` to choose another source. The CLI reports skipped returns in `originals` and redundant selections in `duplicates`. Each batch creates at most one copy per recorded source version, even with `--copy-again`. Older copies lack this association.
 
 Close the destination client and back up its database before experimental writes. Linux testing covers synthetic stores. Check [storage paths and overrides](docs/guide.md#存储位置) if an agent is missing.
+
+## Search and usage
+
+Press ⌘ F to [find text in the open conversation](docs/reader-find-en.png), including messages outside the current page, collapsed tool calls and results. Enter and Shift Enter cycle through matches. Use the arrows beside the title to jump to either end of a long conversation. Press ⌘ ⇧ F to search across conversations. Search by a tool call ID to find its request and response. [Filter by record type](docs/search-page-en.png) to see just your messages, replies or tool results. Enter a page number to jump past the first 500 matches. The reader arrows also move between pages. Select [Back to results](docs/search-return-en.png) to return to the same row with your filters intact.
+
+From the CLI, `turnraft search "checkout" --agent codex --kind result --page-size 50` returns matching tool results and counts for all record types. Use `--page 2 --snapshot SNAPSHOT` with the same options and the returned `snapshot` to reject changed results. Each page scans the local library again. No search index is stored. Results include unmasked excerpts.
+
+To investigate a spike in **Usage**, select a bar in the chart or a row label in the breakdown. In [Chats](docs/usage-detail-en.png), sort by tokens, estimated cost or unpriced tokens. Expand the amount for input, output and cache details. Open the title to read the chat, then select **Back to usage** to restore your filters. The CLI equivalent is `turnraft usage --by-session --json`. It includes local session IDs, project paths and provider names. Unknown prices remain unpriced.
+
+Choose **Usage → Token → Log source** to isolate subagent work or usage from native Codex archives. Expand [a chat with subagents](docs/usage-source-en.png) to compare tokens and estimated costs. Claude Code child logs count toward the parent chat. An archived Codex chat stays out of Projects. In `usage --by-session --json`, each row also includes a `source` of `standard`, `subagent` or `archived`. Sum all rows with the same session key for the chat total. The default summary omits both fields.
+
+In **Usage**, open the [Skill or MCP heatmap](docs/activity-en.png). The default view excludes verified copied history and counts new calls made after the copy. Filter by day, open a hit and use the arrows to follow calls across chats. **Back to heatmap** restores the filters. Run `turnraft activity --history exclude-copied --json` for the same scope across all dates. The CLI defaults to all hits for compatibility.
+
+## MCP configuration
+
+If a local MCP command works in your shell but fails in the app, open **MCP** and choose [Check all binaries](docs/mcp-check-en.png). **Check binary** checks just one row. The report shows where Turnraft found the launcher or how to fix its path or permissions. Use the row menu for environment variables, activity and disabling a server. Only **Run test** requests approval to launch a local program.
+
+Copy MCP configurations between Codex, Claude Code, Cursor and OpenCode at the same user or project scope. Turnraft edits the displayed file, preserves unrelated JSONC comments and omits environment values on copy. [Choose the OpenCode format](docs/mcp-format-en.png) on first write to an empty MCP section. Use the direct map with `enabled` for OpenCode 1.3.3. OpenCode 2.6.7 and other clients following the [grouped format](https://opencode.ai/docs/mcp-servers/) use `mcp.servers` with `disabled`. Turnraft keeps existing layouts. With several files, [select one](docs/mcp-files-en.png) or list identifiers using `turnraft mcp-check opencode --files`. Use `--file opencode.jsonc --json` to check just that file.
 
 ## Export a conversation
 
@@ -292,6 +304,12 @@ When you resume or approve a delegation in a native Codex chat, Turnraft checks 
 After restoring your global settings, a native team thread may refer to the missing `turnraft` provider. When a saved Codex profile matches the last verified URL, you can select it for this lead action. This leaves the default provider and other Codex members alone. The next message or approval needs a new confirmation. If no profile matches, restore the original provider or start a new chat.
 
 ![Temporary Codex profile selection in a test workspace](docs/team-once-en.png)
+
+## Upgrading from 0.6.0
+
+Back up your Turnraft data and native agent settings before upgrading. Quit the old app and check the active profiles in API settings after starting the new version. OpenCode profiles written by 0.6.0 can be verified against the original file format. If you changed unrelated settings, preview **Restore API fields** before confirming.
+
+The old `migrate` and `migrate-project` commands still work as aliases for `copy` and `copy-project`. Old copies have no receipts, so exclude them manually when repeating a batch. Scripts that need the transcript in `copy --dry-run --json` must opt in with `--include-messages`.
 
 ## License
 

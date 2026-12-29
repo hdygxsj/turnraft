@@ -11,6 +11,20 @@ async fn work<T: Send + 'static>(
 }
 
 #[tauri::command]
+async fn copy_demo(
+    window: tauri::WebviewWindow,
+    from: String,
+    chinese: bool,
+    dry_run: bool,
+) -> Result<turnraft::Demo, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    work(move || turnraft::demo(&from, chinese, dry_run).map_err(|_| "demo unavailable".to_owned()))
+        .await
+}
+
+#[tauri::command]
 async fn diagnostics() -> Result<turnraft::Diagnostics, String> {
     work(|| {
         Library::local()
@@ -336,6 +350,7 @@ fn main() {
             skill_preview,
             skill_apply,
             diagnostics,
+            copy_demo,
             sessions,
             preview,
             inspect_image,

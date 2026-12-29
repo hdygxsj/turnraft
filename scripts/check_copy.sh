@@ -22,6 +22,11 @@ cp "$file" "$work/original"
 run_cli() {
   env -i HOME="$work" PATH=/usr/bin:/bin "$cli" "$@"
 }
+# Verify the first-run experience on the actual distribution binary.
+run_cli demo --from codex --json > "$work/demo"
+grep -Fq '"status": "match"' "$work/demo"
+run_cli demo --from claude --language zh | grep -Fq '副本校验通过'
+[[ ! -e "$work/.turnraft" && ! -e "$work/.claude/projects" ]]
 # Duplicate IDs must be rejected before trying to start any installed Codex.
 duplicate="$dir/rollout-duplicate-$id.jsonl"
 cp "$file" "$duplicate"

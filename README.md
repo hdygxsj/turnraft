@@ -8,12 +8,24 @@
 
 ![Turnraft 项目视图，使用隔离目录中的示例会话](docs/project-overview.png)
 
+[快速开始](#快速开始) · [支持的 Agent](#会话支持范围) · [复制第一条会话](#复制第一条会话) · [多 Agent 协作](#让两个-agent-一起工作) · [从旧版升级](#从-060-升级)
+
 ## 快速开始
 
-安装 Rust stable。macOS 还需要 Xcode 命令行工具，Linux 需要 C 编译工具链。在仓库根目录执行以下命令，无需 API 密钥。
+**先试一次离线复制。** 不需要安装任何 Agent，也不用 API 密钥。安装 Rust stable 和本机编译工具链（macOS 需要 Xcode 命令行工具），在仓库根目录运行以下命令。首次构建需要下载依赖。
 
 ```sh
-cargo build --release --locked
+cargo build --release --locked -p turnraft
+./target/release/turnraft demo --language zh
+```
+
+你会看到书店运费的两轮问答、一次读取记录和返回值。Turnraft 在临时目录中把示例从 Codex 复制到 Claude Code，重新读取副本、核对原文，再清理临时文件。用 `--from claude` 交换方向。[查看工具记录对照](docs/demo-tools-zh.png)
+
+**使用桌面版。** 在 macOS 运行 `cargo run --locked -p turnraft-desktop`。从[首次启动界面](docs/first-launch-zh.png)或「环境诊断」打开「试用示例」，点[复制并校验](docs/demo-copy-zh.png)。[打包 macOS 应用](CONTRIBUTING.md#macos-打包)
+
+**查看本机会话。** 确认要使用的客户端已完成初始化，再检查环境和会话列表。列表会显示真实会话标题和路径，分享前请移除个人信息。
+
+```sh
 ./target/release/turnraft doctor
 ./target/release/turnraft list
 ```
@@ -22,29 +34,21 @@ cargo build --release --locked
 
 Linux 目前仅提供命令行预览版，已用合成数据验证存储读写。[查看 Linux 打包与检查步骤](CONTRIBUTING.md#linux-命令行)
 
-在 macOS 启动桌面版只需运行 `cargo run --locked -p turnraft-desktop`。首次编译需要下载依赖，前端使用本地静态资源。构建可分发的本机应用包请看[打包步骤](CONTRIBUTING.md#macos-打包)。
+## 会话支持范围
 
-打开会话后按 ⌘ F，可在[当前会话中查找](docs/guide.md#搜索继续和导出)，包括还没滚动到的消息、折叠的工具调用和结果。长会话可用标题旁的箭头直接跳到开头或末尾。按 ⌘ ⇧ F 可跨会话搜索。用调用 ID 找到一组请求和结果，或[按类型筛选并翻页](docs/search-page-zh.png)，只看自己的消息、Agent 回复或工具结果。打开原文后，点[返回搜索结果](docs/search-return.png)回到刚才那一行。
+| 工具 | 命令行标识 | 读取 | 写入 | 使用说明 |
+| --- | --- | --- | --- | --- |
+| Claude Code | `claude` | ✓ | ✓ | `claude --resume UUID` |
+| Codex | `codex` | ✓ | ✓ | `codex resume UUID` |
+| Qoder CLI | `qoder-cli` | ✓ | ✓ | 读取新旧 JSONL，按当前格式写入。使用 `qodercli --resume UUID` |
+| New Qoder | `new-qoder` | ✓ | 实验性 | 直接写入本地桌面数据库。重新打开对应项目查看 |
+| OpenCode | `opencode` | ✓ | 实验性 | 已实测 1.3.3 和 2.6.7 的 SQLite 会话。使用 `opencode --session ID`，必要时重新选择模型 |
+| TRAE | `trae` | 工作区缓存 | — | 读取工作区缓存中的已完成消息及可识别的内容块，可能缺少部分历史 |
+| Cursor | `cursor` | 本地记录 | — | 读取主对话 JSONL。无法唯一匹配项目路径时仅可预览 |
 
-想找出哪次对话消耗最多？打开「用量」，点击趋势图中的某一天，或在表格里选择模型、供应商、Agent 或项目。切到[会话明细](docs/usage-detail-zh.png)后可以按 Token、预估费用或未计价数量排序，点标题查看原文。[命令行与统计口径](docs/guide.md#查看单条会话用量)
+OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对项目](docs/guide.md#复制到-opencode-2)，核对目录后退出 OpenCode，在 Turnraft 刷新再试。
 
-在「用量 → Token → 日志来源」分开看常规日志、子 Agent 和 Codex 原生归档。展开[含子 Agent 的会话](docs/usage-source-zh.png)，可以核对各自的 Token 和费用。Claude Code 子 Agent 归入主会话，Codex 原生归档保留用量，归档内容不会重新出现在项目列表。
-
-在「用量」查看 [Skill 与 MCP 热力图](docs/activity-zh.png)。默认排除经核实的副本历史，续聊新增的调用照常统计。点某天的命中记录可打开原文，逐条查看后点「返回热力图」回到同一筛选。终端用 `turnraft activity --history exclude-copied --json` 查看同一统计范围的全部日期。
-
-终端能用的 MCP 命令，在桌面版里却找不到？到「MCP」点[检查全部命令](docs/mcp-check-zh.png)，逐项查看程序来源、文件权限或路径问题。也可以运行 `turnraft mcp-check codex --json`。[检查范围和处理办法](docs/guide.md#检查-mcp-命令)
-
-「MCP」支持在 Codex、Claude Code、Cursor 和 OpenCode 之间复制服务。OpenCode 支持[切换用户和项目配置文件](docs/mcp-files-zh.png)，检查、复制与备份均按文件操作。[第一次写入怎样选择格式](docs/guide.md#opencode-的-mcp-格式)
-
-展开协作组中的 OpenCode 指派，点[「与成员对话」](docs/guide.md#单独追问-opencode-成员)可在原会话单独追问。选中回复后可以引用到主对话草稿。配置变化时，会[提醒核对模型和 API 地址](docs/guide.md#续聊时核对服务商)，旧确认失效，草稿保留。
-
-在「API 配置」里[切换 OpenCode 供应商](docs/guide.md#切换-opencode-供应商)。Turnraft 会识别已有配置的格式。首次设置时，先选版本，再核对文件和将写入的字段。
-
-## 从 0.6.0 升级
-
-建议先备份 `~/.turnraft/` 和客户端配置，退出旧版再启动新版。原会话仍在各客户端目录中。打开「API 配置」核对已启用的方案，无需重新输入密钥。旧版 OpenCode 的配置可按原格式校验。若后来改过主题或权限，先查看[如何保留外部改动](docs/guide.md#保留外部改动)。
-
-旧命令 `migrate`、`migrate-project` 仍可用，对应 `copy` 和 `copy-project`。0.6.0 没有记录副本关系，批量复制前请手动排除已有副本。依赖预演输出的脚本需注意下方的兼容性说明。
+已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。
 
 ## 复制第一条会话
 
@@ -82,22 +86,6 @@ Linux 目前仅提供命令行预览版，已用合成数据验证存储读写�
 
 在会话上右键选[「在终端继续」](docs/guide.md#在终端继续)，核对项目、会话存储和启动程序。命令行运行 `turnraft resume codex:UUID` 也能先看这三项。适用于 Codex、Claude Code、Qoder CLI 和 OpenCode。Codex 旧会话找不到原服务商时，可在[本次配置](docs/resume-zh.png)选择已有的命名配置，或用 `turnraft resume codex:UUID --profile office` 核对。默认配置保持不变。
 
-## 会话支持范围
-
-| 工具 | 命令行标识 | 读取 | 写入 | 使用说明 |
-| --- | --- | --- | --- | --- |
-| Claude Code | `claude` | ✓ | ✓ | `claude --resume UUID` |
-| Codex | `codex` | ✓ | ✓ | `codex resume UUID` |
-| Qoder CLI | `qoder-cli` | ✓ | ✓ | 读取新旧 JSONL，按当前格式写入。使用 `qodercli --resume UUID` |
-| New Qoder | `new-qoder` | ✓ | 实验性 | 直接写入本地桌面数据库。重新打开对应项目查看 |
-| OpenCode | `opencode` | ✓ | 实验性 | 已实测 1.3.3 和 2.6.7 的 SQLite 会话。使用 `opencode --session ID`，必要时重新选择模型 |
-| TRAE | `trae` | 工作区缓存 | — | 读取工作区缓存中的已完成消息及可识别的内容块，可能缺少部分历史 |
-| Cursor | `cursor` | 本地记录 | — | 读取主对话 JSONL。无法唯一匹配项目路径时仅可预览 |
-
-OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对项目](docs/guide.md#复制到-opencode-2)，核对目录后退出 OpenCode，在 Turnraft 刷新再试。
-
-已识别的工具不一定能作为目标。目标应用需先完成本地初始化。TRAE 和 Cursor 暂无可靠的写入方式。New Qoder 与 Qoder CLI 分别使用独立的存储，复制不经过中转应用或页面导入。
-
 ## 让两个 Agent 一起工作
 
 在「协作」创建组，选一个工作区，用 Codex 做主 Agent，再添加一个只读的 Codex 2 或 Claude Code。给主 Agent 发消息，检查它准备指派的任务，再点「确认指派」。协作会调用已安装并登录的 CLI，可能产生费用。
@@ -114,6 +102,8 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 主 Agent 为 Codex 时，可在 Turnraft 和 Codex 中轮流继续同一条原生会话。点击工作区路径旁的会话标识可复制完整线程 ID。仅从 Turnraft 发出的当轮请求能触发成员执行。若在 Codex 里改了要求，先[核对原指派与最新消息](docs/guide.md#在-codex-里改了任务)。恢复全局配置后，可为原线程[临时使用匹配的方案](docs/guide.md#仅本次使用已保存的方案)。更换供应商后，Turnraft 会在续聊和确认指派前[核对接收地址](docs/guide.md#续聊前确认-codex-服务)。[查看协作示例与限制](docs/guide.md#跨-agent-协作)
 
+展开协作组中的 OpenCode 指派，点[「与成员对话」](docs/guide.md#单独追问-opencode-成员)可在原会话单独追问。选中回复后可以引用到主对话草稿。配置变化时，会[提醒核对模型和 API 地址](docs/guide.md#续聊时核对服务商)，旧确认失效，草稿保留。
+
 ## 更多功能
 
 - [导出会话](docs/guide.md#导出会话)。保存为 Markdown、JSON 或[离线 HTML](docs/export-file.png)。默认隐藏敏感记录和关联工具。保存前可[搜索并批量隐藏](docs/export-matches.png)客户名、内部地址等所在的整条记录，或[查看隐藏原因](docs/export-withheld.png)。
@@ -122,6 +112,28 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 - [查看 Skill 与 MCP 命中记录](docs/guide.md#skill-与-mcp-热力图)、[统计 Token 与估算费用](docs/guide.md#token-用量)。
 - [切换和恢复 API 配置](docs/guide.md#api-配置)，可按项目[预览 Codex 列表变化](docs/guide.md#切换前查看-codex-会话)，支持在[保留 MCP 和权限改动](docs/guide.md#保留外部改动)的同时恢复 API 字段。
 - [对比备份、清理重复与过期快照](docs/guide.md#查看与清理快照)、[定制桌宠](docs/guide.md#桌宠工作室)。
+
+### 搜索、用量与工具配置
+
+打开会话后按 ⌘ F，可在[当前会话中查找](docs/guide.md#搜索继续和导出)，包括还没滚动到的消息、折叠的工具调用和结果。长会话可用标题旁的箭头直接跳到开头或末尾。按 ⌘ ⇧ F 可跨会话搜索。用调用 ID 找到一组请求和结果，或[按类型筛选并翻页](docs/search-page-zh.png)，只看自己的消息、Agent 回复或工具结果。打开原文后，点[返回搜索结果](docs/search-return.png)回到刚才那一行。
+
+想找出哪次对话消耗最多？打开「用量」，点击趋势图中的某一天，或在表格里选择模型、供应商、Agent 或项目。切到[会话明细](docs/usage-detail-zh.png)后可以按 Token、预估费用或未计价数量排序，点标题查看原文。[命令行与统计口径](docs/guide.md#查看单条会话用量)
+
+在「用量 → Token → 日志来源」分开看常规日志、子 Agent 和 Codex 原生归档。展开[含子 Agent 的会话](docs/usage-source-zh.png)，可以核对各自的 Token 和费用。Claude Code 子 Agent 归入主会话，Codex 原生归档保留用量，归档内容不会重新出现在项目列表。
+
+在「用量」查看 [Skill 与 MCP 热力图](docs/activity-zh.png)。默认排除经核实的副本历史，续聊新增的调用照常统计。点某天的命中记录可打开原文，逐条查看后点「返回热力图」回到同一筛选。终端用 `turnraft activity --history exclude-copied --json` 查看同一统计范围的全部日期。
+
+终端能用的 MCP 命令，在桌面版里却找不到？到「MCP」点[检查全部命令](docs/mcp-check-zh.png)，逐项查看程序来源、文件权限或路径问题。也可以运行 `turnraft mcp-check codex --json`。[检查范围和处理办法](docs/guide.md#检查-mcp-命令)
+
+「MCP」支持在 Codex、Claude Code、Cursor 和 OpenCode 之间复制服务。OpenCode 支持[切换用户和项目配置文件](docs/mcp-files-zh.png)，检查、复制与备份均按文件操作。[第一次写入怎样选择格式](docs/guide.md#opencode-的-mcp-格式)
+
+在「API 配置」里[切换 OpenCode 供应商](docs/guide.md#切换-opencode-供应商)。Turnraft 会识别已有配置的格式。首次设置时，先选版本，再核对文件和将写入的字段。
+
+## 从 0.6.0 升级
+
+建议先备份 `~/.turnraft/` 和客户端配置，退出旧版再启动新版。原会话仍在各客户端目录中。打开「API 配置」核对已启用的方案，无需重新输入密钥。旧版 OpenCode 的配置可按原格式校验。若后来改过主题或权限，先查看[如何保留外部改动](docs/guide.md#保留外部改动)。
+
+旧命令 `migrate`、`migrate-project` 仍可用，对应 `copy` 和 `copy-project`。0.6.0 没有记录副本关系，批量复制前请手动排除已有副本。依赖预演输出的脚本需注意下方的兼容性说明。
 
 ## 许可
 

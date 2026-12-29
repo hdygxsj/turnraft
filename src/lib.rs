@@ -2,6 +2,8 @@
 mod activity;
 pub use activity::ActivityHistory;
 mod adapters;
+mod demo;
+pub use demo::{demo, Demo};
 mod doctor;
 mod executables;
 mod locations;
