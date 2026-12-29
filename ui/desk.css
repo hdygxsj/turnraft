@@ -569,6 +569,45 @@ body:has(#workspace:not([hidden])) {
 .diagnostic-status:is(.symlink, .wrong_type, .inaccessible, .relative) {
   color: var(--claude);
 }
+.diagnostic-cli {
+  scroll-margin-block: 12px;
+}
+.diagnostic-cli summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.diagnostic-cli summary {
+  width: fit-content;
+  padding-block: 4px;
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 550;
+}
+.diagnostic-cli summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.diagnostic-cli > div:first-of-type {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 5px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.diagnostic-cli code {
+  flex: 1;
+  color: var(--ink);
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.diagnostic-cli button {
+  flex: none;
+}
 .diagnostic-mode code {
   font-size: 12px;
   background: var(--wash);

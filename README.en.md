@@ -14,7 +14,9 @@ Copy coding conversations between agents, or talk to one lead agent and let it d
 
 **Have a build artifact?** Check the commit and platform in the [Package workflow](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml). If no matching build is available, use the source instructions below. For builds from 0.109 onward, compare the inner archive's SHA-256 with the trusted run summary before extracting it. Run `shasum -a 256 -c Turnraft-*-macos-*.zip.sha256` on macOS or `sha256sum -c Turnraft-*-linux-*.tar.gz.sha256` on Linux from the artifact directory. Inside the package, `BUILD.json` identifies the source archive, its SHA-256 and the Git tree. The macOS build is ad-hoc signed. If macOS blocks it, build locally. Run `./turnraft demo` from the extracted folder to try an offline copy.
 
-**Try an offline copy.** Install stable Rust and a C build toolchain (Xcode command line tools on macOS). Run these commands in the repository root. The first build downloads dependencies. The demo runs without an agent installation or API key.
+**Install on macOS.** After checking the archive, drag `Turnraft.app` into Applications. Starting with 0.111, the app includes the matching CLI. Open **Diagnostics** at the top right, expand [Try Turnraft CLI in Terminal](docs/bundled-cli-en.png), then copy the command into Terminal. It works without editing your shell profile. If you move the app, reopen it and copy the new command.
+
+**Try an offline copy from source.** Install stable Rust and a C build toolchain (Xcode command line tools on macOS). Run these commands in the repository root. The first build downloads dependencies. The demo runs without an agent installation or API key.
 
 ```sh
 cargo build --release --locked -p turnraft
@@ -23,7 +25,7 @@ cargo build --release --locked -p turnraft
 
 Turnraft copies a two-turn bookstore example from Codex to Claude Code, verifies four messages and a tool call with its result, then removes the temporary files. Add `--from claude` to reverse the direction. [Compare the tool records](docs/demo-tools-en.png).
 
-**Open the macOS app.** Run `cargo run --locked -p turnraft-desktop`. Select **Try a demo** on [first launch](docs/first-launch-en.png) or under **Diagnostics**. Select [Copy and verify](docs/demo-copy-en.png) to inspect the result. Linux supports the [CLI](docs/linux.md).
+**Run the macOS app from source.** Run `cargo run --locked -p turnraft-desktop`. Select **Try a demo** on [first launch](docs/first-launch-en.png) or under **Diagnostics**. Select [Copy and verify](docs/demo-copy-en.png) to inspect the result. Linux supports the [CLI](docs/linux.md).
 
 **Find your own sessions.** After initializing the clients, check local storage and list conversations. The list can contain private titles and paths.
 

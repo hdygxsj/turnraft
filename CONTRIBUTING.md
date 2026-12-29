@@ -68,6 +68,8 @@ sha256sum -c Turnraft-*-linux-*.tar.gz.sha256
 3. 解压已核对的安装包。在解压目录中查看 `BUILD.json`，其中 `sha256` 对应 **源码 ZIP**。在同一提交的 Git 仓库中，`git rev-parse 'HEAD^{tree}'` 应与 `git_tree` 一致。运行 `python3 scripts/package_source.py --expect-sha256 SHA256` 可重新生成并核对源码 ZIP，把 `SHA256` 换成源码校验值。源码一致并不保证不同工具链生成的二进制逐字节相同。
 4. 进入解压目录，运行 `./turnraft demo --language zh` 做离线验证。macOS 的 `Turnraft.app` 使用临时签名。如果系统阻止启动，请从可信源码本地构建。
 
+5. 从 0.111 起，macOS 打包脚本在签名应用前，先将同版本 CLI 签名并放入 `Turnraft.app/Contents/Helpers/turnraft`。解压后会把应用单独移到含空格与单引号的目录，验证签名、比对内外两份 CLI 的字节，再用空主目录运行离线示例。只有按上述脚本打包的应用才会提供[终端试用入口](docs/guide.md#在终端试用-turnraft-cli)。直接运行 `cargo run` 不会打包此文件。
+
 ## 升级检查
 
 ```sh

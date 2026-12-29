@@ -341,6 +341,7 @@ fn main() {
             desktop::review_export,
             desktop::inspect_export,
             desktop::export_session,
+            terminal::bundled_cli_demo,
             terminal::review_resume,
             terminal::resume_session,
             desktop::resume_claude_member,

@@ -28,7 +28,8 @@ async function check(browser, zh) {
     viewport: { width: zh ? 1060 : 820, height: zh ? 670 : 540 },
   });
   const errors = [], calls = [];
-  let fail = false, failDemo = false;
+  let fail = false, failDemo = false, bundled = false;
+  const command = "'/Applications/Turnraft.app/Contents/Helpers/turnraft' demo --language " + lang;
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(5000);
   await page.exposeFunction("bridge", (cmd, args) => {
@@ -44,6 +45,10 @@ async function check(browser, zh) {
       return cli("demo", "--from", args.from, "--language", lang, ...(args.dryRun ? ["--dry-run"] : []));
     }
     if (cmd === "diagnostics") return cli("doctor");
+    if (cmd === "bundled_cli_demo") {
+      assert.deepEqual(args, { chinese: zh });
+      return bundled ? command : null;
+    }
     if (cmd === "preview") return cli("preview", args.key);
     if (cmd === "preview_project")
       return cli("copy-project", project, "--to", "claude", "--dry-run",
@@ -104,6 +109,8 @@ async function check(browser, zh) {
   await page.locator(".diagnostic-table").waitFor();
   const diagnostics = page.locator(".diagnostics[open]");
   const recheck = diagnostics.getByRole("button", { name: zh ? "重新检查" : "Check again" });
+  assert.equal(await diagnostics.locator(".diagnostic-cli").count(), 0);
+  bundled = true;
   env.CODEX_HOME = "private-relative";
   env.CLAUDE_CONFIG_DIR = join(home, "private-absolute");
   await recheck.click();
@@ -126,6 +133,28 @@ async function check(browser, zh) {
   await recheck.click();
   await diagnostics.locator(".diagnostic-table").waitFor();
   await shot("diagnostics");
+  const details = diagnostics.locator(".diagnostic-cli");
+  assert(!(await details.locator("code").isVisible()));
+  await details.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await details.locator("code").waitFor();
+  assert.equal(await details.locator("code").textContent(), command);
+  assert(await diagnostics.locator(".desk-body").evaluate(b => b.scrollWidth <= b.clientWidth));
+  await page.waitForFunction(() => {
+    const section = document.querySelector(".diagnostic-cli");
+    const panel = section.closest(".desk-body").getBoundingClientRect();
+    const box = section.getBoundingClientRect();
+    return box.top >= panel.top && box.bottom <= panel.bottom + 1;
+  });
+  await shot("bundled-cli");
+  await details.getByRole("button").click();
+  assert.equal(await page.evaluate(() => window.reportCopy), command);
+  await diagnostics.getByRole("button", { name: zh ? "复制诊断报告" : "Copy report" }).click();
+  assert.deepEqual(JSON.parse(await page.evaluate(() => window.reportCopy)), cli("doctor"));
+  bundled = false;
+  await recheck.click();
+  await diagnostics.locator(".diagnostic-table").waitFor();
+  assert.equal(await details.count(), 0);
   failDemo = true;
   await diagnostics.locator(".open-demo").click();
   await demo.locator("[role=alert]:not(:empty)").waitFor();

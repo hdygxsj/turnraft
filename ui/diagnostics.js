@@ -43,6 +43,24 @@ function diagnosticTable(agents) {
   return table;
 }
 
+// The local path belongs only in this disclosure. Never merge it into the
+// shareable report or run anything automatically when the dialog opens.
+function bundledCliDemo(command) {
+  const details = el("details", "diagnostic-cli");
+  const summary = el("summary", "", txt("在终端试用 Turnraft CLI", "Try Turnraft CLI in Terminal"));
+  const copy = messageCopy(command, txt("复制命令", "Copy command"));
+  const line = el("div");
+  line.append(el("code", "", command), copy);
+  details.append(summary, line, el("div", "diagnostic-note", txt(
+    "粘贴到终端，离线复制并校验示例对话。命令含应用路径，仅供本机使用。",
+    "Paste into Terminal to copy and verify an offline example. The command includes your local app path.",
+  )));
+  details.addEventListener("toggle", () => {
+    if (details.open) details.scrollIntoView({ block: "nearest" });
+  });
+  return details;
+}
+
 function showDiagnostics() {
   const { d, body, error, close } = sheet(t("diagnostics"));
   d.setAttribute("aria-label", t("diagnostics"));
@@ -67,7 +85,11 @@ function showDiagnostics() {
     body.setAttribute("aria-busy", "true");
     body.replaceChildren(el("span", "", txt("正在检查…", "Checking…")));
     try {
-      report = await invoke("diagnostics");
+      const [result, command] = await Promise.all([
+        invoke("diagnostics"),
+        invoke("bundled_cli_demo", { chinese: zh }).catch(() => null),
+      ]);
+      report = result;
       if (!d.open) return;
       const version = el(
         "div",
@@ -82,12 +104,15 @@ function showDiagnostics() {
       );
       mode.append(el("code", "", report.codex_chat));
       body.replaceChildren(version);
+      body.scrollTop = 0;
       if (report.agents.some((a) => a.storage === "relative"))
         body.append(el("div", "diagnostic-warning", txt(
           "请将标出的环境变量改为绝对路径，再重启 Turnraft。已跳过的来源不会改用默认目录。",
           "Set the highlighted variables to absolute paths and restart Turnraft. Skipped sources do not fall back to default locations.",
         )));
       body.append(diagnosticTable(report.agents), mode);
+      if (typeof command === "string" && command)
+        body.append(bundledCliDemo(command));
       const note = (cn, en) =>
         body.append(el("div", "diagnostic-note", txt(cn, en)));
       if (report.custom_codex_home && !report.agents.some((a) => a.agent === "codex" && a.storage === "relative"))

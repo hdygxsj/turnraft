@@ -14,7 +14,9 @@
 
 **已有安装包？** 在 [Package 工作流](https://github.com/hdygxsj/turnraft/actions/workflows/package.yml) 找到对应提交的成功构建，核对系统、架构和校验值。没有可用产物时，请用下方的源码构建步骤。[如何核对安装包](CONTRIBUTING.md#核对安装包)
 
-**先试一次离线复制。** 不需要安装任何 Agent，也不用 API 密钥。安装 Rust stable 和本机编译工具链（macOS 需要 Xcode 命令行工具），在仓库根目录运行以下命令。首次构建需要下载依赖。
+**安装 macOS 版。** 核对安装包后，将 `Turnraft.app` 拖到「应用程序」。从 0.111 开始，应用内置同版本的命令行工具。点击右上角「环境诊断」，展开[在终端试用 Turnraft CLI](docs/bundled-cli-zh.png)，复制命令到终端运行。只用命令行也可以在解压目录运行 `./turnraft demo --language zh`。
+
+**从源码试一次离线复制。** 不需要安装任何 Agent，也不用 API 密钥。安装 Rust stable 和本机编译工具链（macOS 需要 Xcode 命令行工具），在仓库根目录运行以下命令。首次构建需要下载依赖。
 
 ```sh
 cargo build --release --locked -p turnraft
@@ -23,7 +25,7 @@ cargo build --release --locked -p turnraft
 
 你会看到书店运费的两轮问答、一次读取记录和返回值。Turnraft 在临时目录中把示例从 Codex 复制到 Claude Code，重新读取副本、核对原文，再清理临时文件。用 `--from claude` 交换方向。[查看工具记录对照](docs/demo-tools-zh.png)
 
-**使用桌面版。** 在 macOS 运行 `cargo run --locked -p turnraft-desktop`。从[首次启动界面](docs/first-launch-zh.png)或「环境诊断」打开「试用示例」，点[复制并校验](docs/demo-copy-zh.png)。[打包 macOS 应用](CONTRIBUTING.md#macos-打包)
+**从源码启动桌面版。** 在 macOS 运行 `cargo run --locked -p turnraft-desktop`。从[首次启动界面](docs/first-launch-zh.png)或「环境诊断」打开「试用示例」，点[复制并校验](docs/demo-copy-zh.png)。[打包 macOS 应用](CONTRIBUTING.md#macos-打包)
 
 **查看本机会话。** 确认要使用的客户端已完成初始化，再检查环境和会话列表。列表会显示真实会话标题和路径，分享前请移除个人信息。
 

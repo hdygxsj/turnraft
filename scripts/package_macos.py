@@ -64,8 +64,15 @@ def build(prepared=False):
         folder.mkdir()
         app = folder / "Turnraft.app"
         run("ditto", release / "bundle/macos/Turnraft.app", app)
+        # Keep the app self-contained when installed by dragging just the .app.
+        # Sign the helper first, then seal the enclosing bundle. The portable
+        # CLI beside it must be the exact same executable, including its signature.
+        helper = app / "Contents/Helpers/turnraft"
+        helper.parent.mkdir(exist_ok=True)
+        shutil.copy2(release / "turnraft", helper)
+        run("codesign", "--force", "--sign", "-", "--identifier", "dev.turnraft.cli", helper)
         run("codesign", "--force", "--sign", "-", app)
-        shutil.copy2(release / "turnraft", folder)
+        shutil.copy2(helper, folder)
         if prepared:
             stamp = ROOT / "BUILD.json"
             if (
@@ -158,6 +165,25 @@ def build(prepared=False):
             or any(home.iterdir())
         ):
             raise ValueError("Unexpected package version or writes during doctor")
+        # Test the actual dragged installation without the adjacent CLI or docs.
+        moved = stage / "User's Applications" / "Turnraft.app"
+        moved.parent.mkdir()
+        packaged.rename(moved)
+        embedded = moved / "Contents/Helpers/turnraft"
+        run("codesign", "--verify", "--deep", "--strict", moved)
+        run("codesign", "--verify", "--strict", embedded)
+        if embedded.is_symlink() or embedded.read_bytes() != (unpacked / "turnraft").read_bytes():
+            raise ValueError("Embedded and standalone CLI differ")
+        subprocess.run(
+            [embedded, "demo", "--language", "zh"],
+            cwd=home,
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=20,
+        )
+        if any(home.iterdir()):
+            raise ValueError("Bundled CLI demo left files in the test home")
         run("bash", ROOT / "scripts/check_copy.sh", unpacked / "turnraft")
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()

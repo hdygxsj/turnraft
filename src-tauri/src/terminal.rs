@@ -5,6 +5,55 @@ use std::{ffi::OsStr, path::Path, process::Command};
 use tauri::WebviewWindow;
 use turnraft::{Library, ResumeReview};
 
+// This is deliberately separate from the path-free diagnostics report.
+// Never execute a command, search PATH or take a location from the webview.
+#[tauri::command]
+pub fn bundled_cli_demo(window: WebviewWindow, chinese: bool) -> Option<String> {
+    if window.label() != "main" {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    return demo_command(&std::env::current_exe().ok()?, chinese);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = chinese;
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn demo_command(exe: &Path, chinese: bool) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !exe.is_absolute() || !exe.ends_with("Contents/MacOS/turnraft-desktop") {
+        return None;
+    }
+    let contents = exe.parent()?.parent()?;
+    if contents.parent()?.extension()? != "app" {
+        return None;
+    }
+    let cli = contents.join("Helpers/turnraft");
+    let metadata = cli.symlink_metadata().ok()?;
+    if !metadata.is_file()
+        || metadata.permissions().mode() & 0o111 == 0
+        || cli.canonicalize().ok()? != cli
+    {
+        return None;
+    }
+    let path = cli.to_str()?;
+    if path.contains("/AppTranslocation/")
+        || path.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    let language = if chinese { "zh" } else { "en" };
+    Some(format!(
+        "'{}' demo --language {language}",
+        path.replace('\'', "'\\''")
+    ))
+}
+
 #[tauri::command]
 pub async fn review_resume(
     window: WebviewWindow,
@@ -101,6 +150,43 @@ fn terminal_args(command: &Command) -> Result<Vec<String>, String> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_demo_uses_only_the_relocated_app_and_preserves_literal_paths() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let app = root.join("书 库's $(echo wrong) $HOME; *.app");
+        let exe = app.join("Contents/MacOS/turnraft-desktop");
+        let helper = app.join("Contents/Helpers/turnraft");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        assert!(demo_command(&exe, false).is_none());
+        fs::write(&helper, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"").unwrap();
+        assert!(demo_command(&exe, false).is_none());
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        for (chinese, lang) in [(true, "zh"), (false, "en")] {
+            let line = demo_command(&exe, chinese).unwrap();
+            let output = Command::new("/bin/zsh")
+                .env_clear()
+                .args(["-fc", &line])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{}\ndemo\n--language\n{lang}\n", helper.display())
+            );
+        }
+        assert!(demo_command(&root.join("turnraft-desktop"), false).is_none());
+        let moved = root.join("two\nlines.app");
+        fs::rename(&app, &moved).unwrap();
+        assert!(demo_command(&moved.join("Contents/MacOS/turnraft-desktop"), true).is_none());
+        fs::rename(&moved, &app).unwrap();
+        fs::remove_file(&helper).unwrap();
+        symlink("/bin/echo", &helper).unwrap();
+        assert!(demo_command(&exe, false).is_none());
+    }
 
     #[test]
     fn terminal_preserves_literal_paths_and_removes_opencode_overrides() {
