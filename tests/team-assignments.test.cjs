@@ -19,6 +19,22 @@ function index(job) {
   return result;
 }
 
+test("one-off file access belongs to a single assignment, even if it stopped", () => {
+  const guest = "codex:sub1";
+  const {items} = index({state:"review", team:{members:[]}, chat:{
+    events:[
+      {type:"user",text:"Check refunds"},
+      delegate(1, guest, "Read"), report(1, guest, "OK"),
+      delegate(2, guest, "Edit"), stop("failed"),
+      delegate(3, guest, "Retry", 2), report(3, guest, "Done"),
+      delegate(4, guest, "Recheck"),
+    ], write_once:[2, 4], guests:{[guest]:{role:"test",write:false}},
+  }});
+  assert.deepEqual(numbers(filter(items, guest, "write_once", "")), [2]);
+  assert.deepEqual(numbers(filter(items, "", "write_once", "#2")), [2]);
+  assert.deepEqual(filter(items, guest, "write_once", "Retry"), []);
+});
+
 test("retain past instances and per-call threads across roster changes and native inserts", () => {
   const job = {
     state: "done",

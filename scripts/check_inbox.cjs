@@ -103,7 +103,8 @@ async function check(browser, zh) {
   await page.waitForSelector(".team-guest-review");
   assert.deepEqual(actions.map((a) => a.action), ["chat"]);
   assert.equal(opened.at(-1), runId);
-  assert.equal(await page.locator(".team-guest-review input").isChecked(), false);
+  assert(await page.locator('.team-guest-review input[value="read"]').isChecked());
+  assert.equal(await page.locator(".team-guest-review input:checked").count(), 1);
 
   // Only explicit approval authorizes the member. A second call in the same
   // chat replaces the first reminder and is not considered a failure.
@@ -112,6 +113,7 @@ async function check(browser, zh) {
   await page.waitForSelector('.team-chat[data-version="private-version-2"]');
   assert.equal(actions.at(-1).version, "private-version-1");
   assert.equal(actions.at(-1).allow_write, false);
+  assert.equal(actions.at(-1).write_once, undefined);
   await inbox();
   assert.equal(await reviews.count(), 1);
   assert.match(await reviews.innerText(), zh ? /待确认指派/ : /Review delegation/);

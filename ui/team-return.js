@@ -4,7 +4,7 @@
 // composer on an explicit click, and follows the normal review before sending.
 const TeamReturn = (() => {
   function recipient(chat, requester) {
-    if (!requester || chat.dismissed?.includes(requester.member)) return null;
+    if (!requester || chat.dismissed?.includes(requester.member) || chat.write_once?.includes(requester.call)) return null;
     const {call, member} = requester;
     const client = member.split(":")[0];
     const link = client === "codex" ? {id: chat.codex_threads?.[call], write: chat.codex_permissions?.[call]}

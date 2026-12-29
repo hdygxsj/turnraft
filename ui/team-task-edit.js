@@ -119,6 +119,7 @@ const TeamTaskEdit = (() => {
     if (canApprove) {
       const edit = action(txt("编辑任务", "Edit task"), "team-path team-edit-task", () =>
         open(detail, event, original, task => {
+          if (task !== event.task) TeamAccess.reset(detail);
           save(job, task);
           event.task = task;
           text.textContent = task;

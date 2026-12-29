@@ -18,6 +18,8 @@ test("a help response targets the requester's original thread and permissions", 
   assert.equal(recipient(chat, {member:"claude", call:1}), null);
   assert.equal(recipient(chat, {member:"claude:sub4", call:2}), null);
   assert.equal(recipient(chat, null), null);
+  assert.equal(recipient({...chat, write_once:[2]}, {member:"claude", call:2}), null);
+  assert.deepEqual(recipient({...chat, write_once:[2]}, request), {id:"one", write:false});
 });
 
 test("returning the same draft twice never duplicates the report or overwrites existing notes", () => {

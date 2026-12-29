@@ -374,7 +374,8 @@ fi`,
   await next.click();
   const pending = page.locator(".team-guest-pending");
   await pending.waitFor();
-  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert(await pending.locator('input[value="read"]').isChecked());
+  assert.equal(await pending.getByRole("radio").count(), 3);
   assert((await pending.innerText()).includes(role));
   assert.equal(await input.inputValue(), draft);
   const queued = cli("show", failed.id);

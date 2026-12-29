@@ -299,6 +299,18 @@ turnraft teams chat TEAM_ID "Ask for separate reviews of refund retries and coup
 
 The example allows up to two new Codex instances and one Claude Code instance, in any order. The same option works with `teams say`. Existing members, follow-up assignments and suggested report attachments still require review. Use `--auto-invite` on its own, without `--route` or `--auto`. The lead keeps its existing permissions. Providers may receive tasks and files and charge for usage.
 
+### Let a subagent edit files for one task
+
+Ask the lead to send a fix back to the reviewer. Check the task, select **Write for this task**, then approve. You can do this on a new invitation or on a later assignment to a read-only subagent, including an automatic invitee. In the CLI, review `turnraft teams show RUN_ID` and run `turnraft teams approve RUN_ID --version VERSION --invite --write-once`.
+
+![Giving a read-only Codex reviewer one editing task in a simulated team](docs/write-once-en.png)
+
+The grant covers the whole assignment and may include multiple edits. Failure or cancellation can leave files changed. Check your working tree before retrying. The next assignment starts read-only. In **Assignments**, filter by **Write for this task** to see which tasks received a grant. Turnraft keeps the original member thread available for viewing only. Ask the lead to assign another task to continue.
+
+**Write for this chat** (`--allow-write`) is available on first admission only. It also permits file edits on later assignments and private follow-ups. Client settings and tools enforce these permissions. The lead and other members keep their own permissions.
+
+### Help and follow-up assignments
+
 **Members can [ask for help](docs/team-help-en.png).** A reviewer who spots a gap in refund coverage can ask the lead for a tester. The lead can assign an existing teammate, propose a new subagent or answer you directly. Select **View request** on the proposed assignment to read the original report. You approve the next assignment and choose any reports to share.
 
 **Hand the results back.** The lead can assign a new review to the requester. Select **Attach reports** to include the test results. To continue in the requester's original Codex, Claude Code or OpenCode thread, choose **Return to** on the helper's report. Review the full report or a selected excerpt in the [private draft](docs/team-return-draft-en.png) before sending.

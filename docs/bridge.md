@@ -207,6 +207,7 @@ turnraft teams approve RUN_ID --version V --invite --share-reports 1 --task-stdi
 | --- | --- |
 | 确认固定成员的指派 | `turnraft teams approve RUN_ID --version V` |
 | 首次邀请并只读执行 | `turnraft teams approve RUN_ID --version V --invite` |
+| 仅本次指派允许新邀请或已有的只读子 Agent 写入 | `turnraft teams approve RUN_ID --version V --invite --write-once` |
 | 首次邀请并允许在本对话中写入工作区 | `turnraft teams approve RUN_ID --version V --invite --allow-write` |
 | 确认已加入的子 Agent 的新任务，沿用原权限 | `turnraft teams approve RUN_ID --version V --invite` |
 | 拒绝当前邀请或取消待确认的指派 | `turnraft teams cancel RUN_ID --version V` |
@@ -216,9 +217,21 @@ turnraft teams approve RUN_ID --version V --invite --share-reports 1 --task-stdi
 
 拒绝待确认的邀请会留下 `stopped` 记录，不会启动该子 Agent。如果本轮已有其他成员的报告，可按 `summary_missing_call` 汇总已完成的部分。拒绝邀请时请带上 `--version`，避免误停更新后的任务。
 
-要收回写权限，先结束或取消当前任务，然后在对话中点「移出」或运行 `dismiss`。需要继续只读协作时重新邀请。移出会释放名额，原 ID 记入 `chat.dismissed`，不能再指派或通过 Turnraft 单独追问。已保存的报告仍能用于汇总。
+要收回「本对话可写」，先结束或取消当前任务，然后在对话中点「移出」或运行 `dismiss`。需要继续只读协作时重新邀请。移出会释放名额，原 ID 记入 `chat.dismissed`，不能再指派或通过 Turnraft 单独追问。已保存的报告仍能用于汇总。
 
 从 0.122.0 起，子 Agent 编号按对话中的邀请顺序递增，跨客户端计数。被拒绝、被新消息替换和已移出的编号都不会再用于新邀请。升级保留旧记录和待审邀请的原始编号。
+
+### 仅本次可写
+
+从 0.138.0 起，用户可在审批只读子 Agent 时选择[「仅本次可写」](guide.md#只让子-agent-改一次文件)。主 Agent 提议的 `invite` 或 `delegate` 不接受权限字段。以下是桌面发给本地执行器的审批请求。
+
+```json
+{"action":"approve","id":"RUN_ID","version":"V","invite":true,"write_once":true}
+```
+
+- 请求必须对应最新的待审指派，适用于初次入群和已有只读子 Agent。与 `allow_write: true` 互斥。任务编辑和报告选择仍需通过原有校验。Codex 目标地址确认绑定这次权限选择。
+- 派发时消耗授权。对话的 `guests[member].write` 与 `assignment_scopes[call].write` 仍为 `false`，`chat.write_once` 另记指派编号。记录只用于历史展示和限制后续访问，不能据此批准下一项任务。客户端线程记录中的写权限反映实际启动模式。
+- 失败、停止、改派和同轮的 `@1` 不会传递授权。该次原生会话的 `member-history` 只供查看，返回 `write_once: true`，不发放续聊令牌。要继续，可让主 Agent 再次指派，按新任务重新审批。
 
 ## 成员接口
 

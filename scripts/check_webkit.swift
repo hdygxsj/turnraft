@@ -38,7 +38,8 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
     const clients = ["codex","claude","qoder-cli","opencode"].map(agent => ({agent,path:"/fixture/"+agent}));
     if (args.req.action === "list") return {teams:[team], clients, jobs:[
       {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
-      {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
+      {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"},
+      {id:"guest", name:team.name, team:team.id, state:"review", chat:true, task:"Invite reviewer"}
     ]};
     if (args.req.action === "search") {
       const {query, team:group} = args.req;
@@ -66,6 +67,13 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
          total:1200,cost_usd:null,unpriced_tokens:1200},
       ]};
     if (args.req.action !== "show") throw new Error("Unexpected team command");
+    if (args.req.id==="guest") return {
+      id:"guest", team, version:"3", current:"codex", state:"review", chat:{
+        events:[{type:"user",text:"Invite reviewer"},
+          {type:"delegate",call:1,to:"codex:sub1",task:"Check totals"}],
+        invites:{1:{agent:"codex",role:"Reviewer"}}
+      }
+    };
     if (args.req.id==="partial") return {
       id:"partial", team, version:"2", current:"claude", state:"failed",
       reassign_clients:["codex","claude","qoder-cli","opencode"],
@@ -558,6 +566,21 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
       sheet().querySelector(".desk-picker").value === "group" && reachable(results()[10]),
       "Team search lost filters or scroll position");
     sheet().close();
+    document.querySelectorAll(".team-task")[2].click();
+    await wait();
+    const access = document.querySelector(".team-access");
+    access.scrollIntoView({block:"center"});
+    await wait();
+    const modes = [...access.querySelectorAll("input")];
+    require(modes.length === 3 && modes[0].checked && modes.every(reachable) &&
+      access.scrollWidth <= access.clientWidth + 1, "Guest permission control not reachable");
+    modes[1].click();
+    require(modes[1].checked && !modes[0].checked && !modes[2].checked &&
+      document.querySelector(".team-guest-pending .team-call-scope").textContent.includes(modes[1].nextSibling.textContent)
+      && reachable(document.querySelector(".team-guest-review .primary")), "Write once scope or approval");
+    get("reload").click();
+    await wait();
+    require(document.querySelector('.team-access input[value="read"]').checked, "Refresh retained guest write permission");
   }
   report("OK");
 })().catch(e => report(String(e)));

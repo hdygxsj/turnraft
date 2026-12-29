@@ -179,6 +179,7 @@ enum Action {
     Approve {
         invite: bool,
         allow_write: bool,
+        write_once: bool,
         share_reports: Vec<bridge::ReportSelection>,
         task_override: Option<String>,
     },
@@ -467,18 +468,20 @@ Assignments and results: {}"#,
         // The lead and every other fixed instance still need to be available.
         self.team
             .check_clients(summary_only, self.replaced_member(&action))?;
-        let delivery = if let Action::Approve {
+        let (delivery, grant) = if let Action::Approve {
             invite,
             allow_write,
+            write_once,
             share_reports,
             task_override,
         } = &mut action
         {
+            let grant = write_once.then(|| self.approve_write_once()).transpose()?;
             self.check_approval(*invite, *allow_write)?;
             self.check_task_edit(task_override)?;
-            self.approve_reports(share_reports)?
+            (self.approve_reports(share_reports)?, grant)
         } else {
-            None
+            (None, None)
         };
         if let Action::Reassign(target) = action {
             // This transition only queues a new review. It cannot contact a
@@ -574,7 +577,14 @@ Assignments and results: {}"#,
                 return self.summarize_only(&stop, native);
             }
             if self.chat.is_some() {
-                return self.converse(&stop, native, reviewed_default, delivery, permissions);
+                return self.converse(
+                    &stop,
+                    native,
+                    reviewed_default,
+                    delivery,
+                    permissions,
+                    grant,
+                );
             }
             if starting {
                 self.plan(&stop)?;
@@ -655,6 +665,7 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    let write_once = bridge::read_write_once(req)?;
     if action == "search" {
         return search::run(req);
     }
@@ -919,6 +930,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 "Plan changed, refresh first"
             );
             if job.chat.is_none() {
+                ensure!(!write_once, "Invalid write once: chat approval only");
                 ensure!(
                     task_override.is_none(),
                     "Invalid task edit: chat approval only"
@@ -934,6 +946,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 Action::Approve {
                     invite: req["invite"] == true,
                     allow_write: req["allow_write"] == true,
+                    write_once,
                     share_reports,
                     task_override,
                 },

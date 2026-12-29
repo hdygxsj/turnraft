@@ -259,6 +259,9 @@ pub enum TeamCommand {
         /// Allow the invited subagent to edit files in this chat (first approval only)
         #[arg(long, requires = "invite")]
         allow_write: bool,
+        /// Allow a read-only subagent to edit files for this assignment only
+        #[arg(long, requires = "invite", conflicts_with = "allow_write")]
+        write_once: bool,
         /// Attach reports by CALL or CALL:START:END (e.g. 1:2:8,2).
         /// Excerpts use zero-based Unicode scalar indices, end exclusive. Default: none
         #[arg(long, value_delimiter = ',', value_parser = report_selection)]
@@ -509,12 +512,16 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             version,
             invite,
             allow_write,
+            write_once,
             share_reports,
             task_stdin,
             confirm_destination,
         } => {
             let mut request = json!({"action":"approve","id":run,"version":version,"invite":invite,
                 "allow_write":allow_write,"share_reports":share_reports,"confirm_destination":confirm_destination});
+            if write_once {
+                request["write_once"] = json!(true);
+            }
             if task_stdin {
                 request["task_override"] = json!(stdin_text(8192, "Invalid task edit")?);
             }

@@ -122,7 +122,7 @@ function checkCodexList(key, project, scope, initial) {
       () => inspect(retry),
     );
     panel.bar.firstChild.textContent = t("close");
-    if (canOpenCodex(report, project)) {
+    if (!scope?.viewOnly && canOpenCodex(report, project)) {
       panel.bar.lastChild.className = "secondary";
       panel.bar.append(codexOpenButton(panel, key, project, render, scope));
     }
@@ -373,7 +373,7 @@ function checkCodexBatch(rows, project, runId) {
         copy.title = t("copyId") + " · " + id;
         copy.setAttribute("aria-label", copy.title);
         line.append(copy);
-        if (canOpenCodex(reports.get(row.key), project)) {
+        if (!row.viewOnly && canOpenCodex(reports.get(row.key), project)) {
           const update = (report) => {
             reports.set(row.key, report);
             render();

@@ -3,6 +3,7 @@
 Run after cargo build. No user config, credentials, or real chats are used.
 """
 
+import fcntl
 import http.server
 import threading
 import json
@@ -1295,6 +1296,119 @@ def native_saved_order():
 native_saved_order()
 
 
+def native_write_once():
+    # Exercise the same guest on four independent Codex threads. Check the
+    # sandbox Codex actually used, not just the permission recorded by Turnraft.
+    before = len(requests)
+    group = run("create", "charts", "--workspace", str(work), "--lead", "codex")
+    guest = "codex:sub1"
+    tasks = ["Draft the chart", "Read the draft", "Revise the chart", "Read the revision"]
+    replies.append(invite("Cartographer", tasks[0]))
+    job = run("chat", group["id"], "Review the chart", "--route", "+codex,@1,@1,@1")
+    job_id, lead = job["id"], job["codex"]["id"]
+
+    def sandbox(thread_id, expected, turns):
+        path, = (codex / "sessions").rglob(f"rollout-*-{thread_id}.jsonl")
+        contexts = [row["payload"] for row in map(json.loads, path.read_text().splitlines())
+                    if row["type"] == "turn_context"]
+        assert len(contexts) == turns
+        for ctx in contexts:
+            assert ctx["cwd"] == str(work) and ctx["approval_policy"] == "never"
+            assert ctx["sandbox_policy"]["type"] == expected
+
+    for n, task in enumerate(tasks, 1):
+        assert job["state"] == "review" and job["codex"]["id"] == lead
+        assert job["chat"]["events"][-1] == dict(type="delegate", call=n, to=guest, task=task)
+        approval = ["approve", job_id, "--version", job["version"]]
+        grant = n in (1, 3)
+        if grant:
+            assert command(*approval, "--write-once").returncode
+            assert command(*approval, "--invite", "--allow-write", "--write-once").returncode
+        decision = "Chart checked" if n == len(tasks) else json.dumps(
+            dict(protocol="turnraft/v1", type="delegate", to=guest, task=tasks[n]))
+        replies.extend([task + " complete", decision])
+        job = run(*approval, "--invite", *(["--write-once"] if grant else []))
+        chat = job["chat"]
+        assert chat["write_once"] == ([1] if n < 3 else [1, 3])
+        assert not chat["guests"][guest]["write"] and not chat["assignment_scopes"][str(n)]["write"]
+        assert chat["codex_permissions"][str(n)] is grant
+        roster, = current_context("turnraft_team")
+        assert [(m["agent"], m["write"]) for m in roster["members"]] == [(guest, False)]
+        assert len(requests) == before + 2 * n + 1 and not replies
+    threads = chat["codex_threads"]
+    assert job["state"] == "done" and len({lead, *threads.values()}) == 5
+    sandbox(lead, "read-only", 5)
+    for n in (1, 2, 3, 4):
+        sandbox(threads[str(n)], "workspace-write" if n in (1, 3) else "read-only", 1)
+
+    # A fresh read-only assignment can be resumed. Its approval must not
+    # reopen either one-time writer, even though all calls share a guest ID.
+    review = run("member-history", job_id, "--call", "2", "--review-settings")
+    assert not review["write"] and not review.get("write_once")
+    follow = ["Inspect privately", "--version", review["member_version"], "--confirm-settings"]
+    for call in ("1", "3"):
+        query = ["member-history", job_id, "--call", call]
+        history = run(*query)
+        assert history["write"] and history["write_once"] and "review_revision" not in history
+        assert "member_version" not in history and command(*query, "--review-settings").returncode
+        assert command("member-say", job_id, "--call", call, *follow).returncode
+    assert len(requests) == before + 9
+    replies.append("Private check complete")
+    result = run("member-say", job_id, "--call", "2", *follow)
+    assert result["thread_id"] == threads["2"] and not result["write"] and result["total"] == 1
+    sandbox(threads["2"], "read-only", 2)
+    assert run("show", job_id) == job and len(requests) == before + 10 and not replies
+
+    # Simulate a crash between turn/start and saving a report. Use the
+    # original native rollout and alter only the temporary group record.
+    record = home / ".turnraft/teams" / (job_id + ".run")
+    saved = record.read_bytes()
+    interrupted = json.loads(saved)
+    interrupted.update(state="working", current=guest)
+    events = interrupted["chat"]["events"]
+    del events[2:]
+    assert events[-1]["type"] == "delegate" and events[-1]["call"] == 1
+    query = ["member-history", job_id, "--call", "1"]
+    try:
+        record.write_text(json.dumps(interrupted))
+        with record.with_suffix(".active").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert command(*query).returncode
+        assert run("show", job_id)["state"] == "interrupted"
+        history = run(*query)
+        assert history["write_once"] and history["thread_id"] == threads["1"]
+        assert not history["total"] and "review_revision" not in history
+        assert command(*query, "--review-settings").returncode
+        assert command("member-say", job_id, "--call", "1", *follow).returncode
+        events.append(dict(type="stopped", reason="interrupted"))
+        interrupted.update(state="interrupted")
+        record.write_text(json.dumps(interrupted))
+        assert run(*query) == history
+        events[1]["task"] += " altered"
+        record.write_text(json.dumps(interrupted))
+        assert command(*query).returncode
+    finally:
+        record.write_bytes(saved)
+    assert run("show", job_id) == job and len(requests) == before + 10
+
+    # A non-retryable 400 can end with task_complete and no report, not
+    # turn_aborted. The failed writer must remain inspectable but not resumable.
+    replies.extend([invite("Editor", "Save the draft"), MODEL_ERROR])
+    pending = run("chat", group["id"], "Save a chart")
+    failure = command("approve", pending["id"], "--version", pending["version"], "--invite", "--write-once")
+    failed = json.loads(failure.stdout)
+    assert failure.returncode and failed["state"] == "failed" and failed["chat"]["write_once"] == [1]
+    query = ["member-history", pending["id"], "--call", "1"]
+    history = run(*query)
+    assert history["write_once"] and history["thread_id"] == failed["chat"]["codex_threads"]["1"]
+    assert "review_revision" not in history and command(*query, "--review-settings").returncode
+    assert len(requests) == before + 12 and not replies
+    print("One-time Codex writes did not transfer to the lead, repeated @1 assignments or private replies")
+
+
+native_write_once()
+
+
 def native_auto_invites():
     before = len(requests)
     group = run("create", "lookout", "--workspace", str(work), "--lead", "codex")
@@ -1666,6 +1780,9 @@ def native_report_handoff():
     assert blocked(*revised, *confirm, stdin=edited.rstrip())["expired"]
     assert blocked(*approval, *confirm)["expired"]
     assert blocked(*revised, "--allow-write", *confirm, stdin=edited)["expired"]
+    once = blocked(*revised, "--write-once", *confirm, stdin=edited)
+    assert once["expired"]
+    assert blocked(*revised, "--allow-write", "--confirm-destination", once["token"], stdin=edited)["expired"]
     blank = command(*revised, *confirm, stdin="  \n")
     assert blank.returncode and "Invalid task edit" in blank.stderr
     assert blocked("approve", job_id, "--version", review["version"], "--invite",

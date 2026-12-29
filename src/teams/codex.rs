@@ -532,12 +532,12 @@ impl Job {
         call: usize,
         task: String,
         context: Value,
+        write: bool,
     ) -> Result<String> {
         use destination::Destination;
         let workspace = &self.team.workspace;
         let library = Library::local()?;
         let home = library.session_home("codex")?;
-        let write = self.member_write(&self.current);
         ensure!(
             workspace.canonicalize()? == *workspace,
             "Workspace changed during the run"

@@ -278,10 +278,29 @@ impl Destination {
             }
             Action::FollowUp { text, .. } => Some(text),
             Action::Approve {
+                write_once: true,
+                invite,
+                allow_write,
+                share_reports,
+                task_override,
+            } => {
+                return digest(&(
+                    "guest-write-once-v1",
+                    job,
+                    job.desktop_stamp(),
+                    invite,
+                    allow_write,
+                    share_reports,
+                    task_override,
+                    stamp,
+                ));
+            }
+            Action::Approve {
                 invite,
                 allow_write,
                 share_reports,
                 task_override: Some(task),
+                ..
             } => {
                 return digest(&(
                     "edited-task-v1",
@@ -441,6 +460,35 @@ mod tests {
     }
 
     #[test]
+    fn write_once_review_cannot_be_exchanged_for_read_only_or_roster_write() {
+        let job = pending_job();
+        let token = |once, full, edit: Option<&str>, items: Value| {
+            let request = json!({"action":"approve","share_reports":items});
+            let action = Action::Approve {
+                invite: true,
+                write_once: once,
+                allow_write: full,
+                share_reports: bridge::read_report_selections(&request).unwrap(),
+                task_override: edit.map(str::to_owned),
+            };
+            Destination::scope(&job, &action, false, "endpoint").unwrap()
+        };
+        for task in [None, Some("edited")] {
+            for reports in [
+                json!([]),
+                json!([1, 2]),
+                json!([{"call":1,"start":0,"end":3}]),
+            ] {
+                let reviewed = token(true, false, task, reports.clone());
+                assert_ne!(reviewed, token(false, false, task, reports.clone()));
+                assert_ne!(reviewed, token(false, true, task, reports.clone()));
+                assert_ne!(reviewed, token(true, false, Some("another task"), reports));
+                assert_ne!(reviewed, token(true, false, task, json!([2, 1])));
+            }
+        }
+    }
+
+    #[test]
     fn report_approval_binds_the_order_and_exact_ranges_even_for_identical_text() {
         let job = pending_job();
         let scope = |items: Value, edit: Option<&str>| {
@@ -450,6 +498,7 @@ mod tests {
             let action = Action::Approve {
                 invite: false,
                 allow_write: false,
+                write_once: false,
                 share_reports: selections,
                 task_override: edit.map(str::to_owned),
             };

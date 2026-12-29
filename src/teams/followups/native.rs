@@ -197,18 +197,7 @@ pub(super) fn history(job: &Job, call: usize, before: Option<usize>) -> Result<R
             "busy":page.busy,"after_stop":after_stop,
         }),
     };
-    if before.is_some()
-        || page.busy
-        || job.running()
-        || assigned.is_none()
-        || snapshot.last_turn.is_none()
-        || !snapshot.task_matches
-        || snapshot.write.is_none()
-        || expected.is_some_and(|w| w != write)
-        || record.provider.as_deref().is_none_or(str::is_empty)
-    {
-        return Ok(record);
-    }
+    let once = chat.was_write_once(call);
     // Older jobs can use the sandbox recorded in the original native turn.
     let valid = chat.events.windows(2).any(|pair| match pair {
         [Event::Delegate { call: n, .. }, Event::Report {
@@ -222,9 +211,46 @@ pub(super) fn history(job: &Job, call: usize, before: Option<usize>) -> Result<R
                 && !snapshot.aborted
                 && chat.matches_report(call, text, snapshot.report.as_deref())
         }
-        [Event::Delegate { call: n, .. }, Event::Stopped { .. }] => *n == call && snapshot.aborted,
+        // Codex also ends rejected requests with task_complete and no
+        // report. This is sufficient only for a view-only assignment.
+        [Event::Delegate { call: n, .. }, Event::Stopped { reason }] => {
+            *n == call
+                && (snapshot.aborted
+                    || (once && (snapshot.report.is_none() || reason == "interrupted")))
+        }
         _ => false,
     });
+    if once {
+        // A crash after turn/start can leave the last assignment without an
+        // outcome. Verify the original turn and released worker lock. Never
+        // treat a local reply as a group report or grant a follow-up token.
+        let interrupted = job.state == "working"
+            && job.current == member
+            && matches!(chat.events.last(), Some(Event::Delegate { call: n, .. }) if *n == call)
+            && job.interrupted();
+        ensure!(
+            assigned.is_some()
+                && expected == Some(true)
+                && write
+                && snapshot.task_matches
+                && (valid || interrupted),
+            CHANGED
+        );
+        record.page["write_once"] = json!(true);
+        return Ok(record);
+    }
+    if before.is_some()
+        || page.busy
+        || job.running()
+        || assigned.is_none()
+        || snapshot.last_turn.is_none()
+        || !snapshot.task_matches
+        || snapshot.write.is_none()
+        || expected.is_some_and(|w| w != write)
+        || record.provider.as_deref().is_none_or(str::is_empty)
+    {
+        return Ok(record);
+    }
     let Ok(team) = read_team(&job.team.id) else {
         return Ok(record);
     };

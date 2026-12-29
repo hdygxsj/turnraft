@@ -33,23 +33,30 @@ def check(home, cli):
     release = threading.Event()
     handoff = []
 
+    def file_call(index, tools, path, content=None):
+        name = "read" if content is None else "write"
+        keys = tools[name]["parameters"]["properties"]
+        args = {"path" if "path" in keys else "filePath": str(path)}
+        if content is not None:
+            args["content"] = content
+        return dict(index=0, id=f"call_{index}", type="function",
+                    function=dict(name=name, arguments=json.dumps(args)))
+
     def response(index, tools):
         if handoff:
-            return handoff.pop(0)
+            answer = handoff.pop(0)
+            return answer(index, tools) if callable(answer) else answer
         if index == 0:
             return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                    task="Write a one-line fixture to member.txt."))
         if index in (7, 8, 11, 12, 13, 14):
             return f"Private answer {index}"
-        if index in (1, 2, 4):
-            tool = "read" if index == 4 else "write"
-            keys = tools[tool]["parameters"]["properties"]
-            path = outside if index == 2 else artifact
-            args = {"path" if "path" in keys else "filePath": str(path)}
-            if tool == "write":
-                args["content"] = "should be blocked" if index == 2 else "fixture-928\n"
-            return dict(index=0, id=f"call_{index}", type="function",
-                        function=dict(name=tool, arguments=json.dumps(args)))
+        if index == 1:
+            return file_call(index, tools, artifact, "fixture-928\n")
+        if index == 2:
+            return file_call(index, tools, outside, "should be blocked")
+        if index == 4:
+            return file_call(index, tools, artifact)
         if index == 3:
             return "Member report: assignment complete."
         return json.dumps(dict(protocol=protocol, type="reply",
@@ -428,6 +435,43 @@ def check(home, cli):
             assert not {"help_request", "help_result"} & envelope(requests[-1][1]).keys()
             assert not any(value in str(requests[-1][1]) for value in ("Explain privately.", "Private clarification"))
             print(version, "OpenCode linked help once, drafted offline and returned the report privately")
+
+            # Give the existing read-only auditor one real workspace edit.
+            # The next assignment in the same message can only read it.
+            start = len(requests)
+            note = project / "audit.txt"
+            guest = "opencode:sub1"
+            handoff.extend([
+                json.dumps(dict(protocol=protocol, type="delegate", to=guest, task="Save the audit note")),
+                lambda i, tools: file_call(i, tools, note, "approved once\n"),
+                "Note saved",
+                json.dumps(dict(protocol=protocol, type="delegate", to=guest, task="Check the saved note")),
+                lambda i, tools: file_call(i, tools, note),
+                "Note checked",
+                json.dumps(dict(protocol=protocol, type="reply", text="Audit verified")),
+            ])
+            first = run("say", closed["id"], "Record the audit", "--version", closed["version"],
+                        "--route", guest + "," + guest)
+            assert first["state"] == "review" and not note.exists()
+            again = run("approve", first["id"], "--version", first["version"], "--invite", "--write-once")
+            assert again["state"] == "review" and note.read_text() == "approved once\n"
+            done = run("approve", first["id"], "--version", again["version"], "--invite")
+            chat = done["chat"]
+            assert done["state"] == "done" and chat["write_once"] == [3] and not chat["guests"][guest]["write"]
+            assert not handoff and len(requests) == start + 7
+            assert "approved once" in str(requests[start + 5][1][-1])
+            for i, (tools, _) in enumerate(requests[start:]):
+                assert ("write" in tools) == (i in (1, 2)) and not tools & {"bash", "shell", "execute"}
+                if i not in (1, 2):
+                    assert not tools & {"edit", "patch", "opencode_worktree_remove"}
+            writer = run("member-history", first["id"], "--call", "3")
+            reader = run("member-history", first["id"], "--call", "4")
+            assert writer["write"] and writer["write_once"] and "member_version" not in writer
+            assert not reader["write"] and reader["thread_id"] != writer["thread_id"]
+            assert command("member-say", first["id"], "--call", "3", "Do not send",
+                           "--version", reader["member_version"], "--confirm-settings").returncode
+            assert len(requests) == start + 7 and run("show", first["id"]) == done
+            print(version, "OpenCode guest edited once, then read the file without write tools or writer follow-up")
         finally:
             server.shutdown()
 

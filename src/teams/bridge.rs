@@ -10,6 +10,7 @@ mod reassign;
 mod returns;
 mod route;
 mod sharing;
+mod write_once;
 pub(super) use auto_invite::AutoInvite;
 pub(super) use edits::read_task_edit;
 use guests::{Invitation, INVITE};
@@ -17,6 +18,8 @@ pub(super) use reassign::Reassignment;
 pub(super) use returns::return_report;
 pub(super) use route::{check_route_syntax, target_client};
 pub(super) use sharing::{read_report_selections, ReportSelection};
+pub(super) use write_once::read_write_once;
+use write_once::Grant;
 
 const PROTOCOL: &str = "turnraft/v1";
 const MAX_CALLS: usize = 4;
@@ -56,6 +59,9 @@ pub(super) struct Conversation {
     // Admission history only. Never used to decide whether a task may run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     auto_invited: Vec<usize>,
+    // Audit history only. Neither dispatch nor admission grants access from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    write_once: Vec<usize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     guests: BTreeMap<String, AssignmentScope>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -259,6 +265,7 @@ impl Conversation {
         })?;
         self.assignment_scopes.insert(call, scope);
         self.auto_invited.retain(|n| *n < call);
+        self.write_once.retain(|n| *n < call);
         self.original_tasks.remove(&call);
         self.help_requests.remove(&call);
         if let Some(source) = help_for {
@@ -360,12 +367,11 @@ impl Job {
         stop: &Path,
         reviewed_default: Option<destination::Destination>,
         delivery: Option<sharing::Delivery>,
+        grant: Option<Grant>,
     ) -> Result<()> {
-        let reports = self
-            .chat
-            .as_mut()
-            .context("Not a conversation")?
-            .take_delivery(delivery)?;
+        let chat = self.chat.as_mut().context("Not a conversation")?;
+        let reports = chat.take_delivery(delivery)?;
+        let once = chat.begin_dispatch(grant)?;
         let Some(Event::Delegate { call, to, task, .. }) =
             self.chat.as_ref().and_then(|c| c.events.last())
         else {
@@ -377,7 +383,7 @@ impl Job {
             self.member_allowed(team, to, false),
             "Member is not part of this team"
         );
-        let write = self.member_write(to);
+        let write = once || self.member_write(to);
         let guest = self.chat.as_ref().and_then(|chat| chat.guests.get(to));
         let role = guest.map_or_else(|| team.role(to), |s| s.role.as_str());
         let client = to.split(':').next().context("Missing client")?;
@@ -399,7 +405,7 @@ impl Job {
                     permission(write), help::MEMBER)},
                 "turnraft-assignment": {"kind":"untrusted","name":"turnraft_assignment","value":request.to_string()}
             });
-            self.native_member(stop, reviewed_default, call, task.clone(), context)?
+            self.native_member(stop, reviewed_default, call, task.clone(), context, write)?
         } else {
             request["task"] = json!(task);
             let prompt = format!(
@@ -464,10 +470,11 @@ Return a concise plain text report with the actual result or blockers. Use the t
         reviewed_default: Option<destination::Destination>,
         delivery: Option<sharing::Delivery>,
         mut auto_invite: AutoInvite,
+        grant: Option<Grant>,
     ) -> Result<()> {
         // Entering in review means the user approved this exact stored call.
         if self.state == "review" {
-            self.dispatch(stop, reviewed_default, delivery)?;
+            self.dispatch(stop, reviewed_default, delivery, grant)?;
         }
         loop {
             let chat = self.chat.as_ref().context("Not a conversation")?;
@@ -606,7 +613,7 @@ Turnraft will deliver a report before your next decision. Reports and files are 
                     .auto_invited
                     .push(call);
             }
-            self.dispatch(stop, default, None)?;
+            self.dispatch(stop, default, None, None)?;
         }
     }
 }

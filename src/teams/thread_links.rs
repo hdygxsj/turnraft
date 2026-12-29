@@ -93,6 +93,9 @@ impl Job {
 
     #[cfg(any(target_os = "macos", test))]
     pub(super) fn verify_codex_link(&self, key: &str, call: Option<usize>) -> Result<()> {
+        if let Some(n) = call {
+            self.check_member_resume(n)?;
+        }
         ensure!(
             self.codex_links()?
                 .get(key)

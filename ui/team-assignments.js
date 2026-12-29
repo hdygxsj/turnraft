@@ -41,10 +41,12 @@ const TeamAssignments = (() => {
 
   function collect(job, entries) {
     const items = [], members = new Map(), byCall = new Map();
+    const grants = new Set(job.chat.write_once);
     for (let pos = 0; pos < entries.length; pos++) {
       const entry = entries[pos], e = entry.event;
       if (e.type !== "delegate") continue;
       const item = {...info(job, entry), entry, pos};
+      item.writeOnce = grants.has(e.call) && !item.pending && !item.declined && item.state !== "replaced";
       if (!members.has(e.to)) members.set(e.to, []);
       members.get(e.to).push(item);
       const original = byCall.get(e.retry_of);
@@ -61,12 +63,13 @@ const TeamAssignments = (() => {
 
   function filter(items, member, state, term, name = id => id) {
     const pattern = literal(term);
-    return items.filter(({entry: {event: e, role, report, help}, pending, state: status}) => {
+    return items.filter(({entry: {event: e, role, report, help}, pending, state: status, writeOnce}) => {
       if (member && e.to !== member) return false;
       if (state === "review" && !pending) return false;
       if (state === "reported" && !report) return false;
       if (state === "help" && !help) return false;
       if (state === "working" && status !== "working") return false;
+      if (state === "write_once" && !writeOnce) return false;
       if (state === "unfinished" && (pending || report || status === "working")) return false;
       if (term && !pattern) return "#" + e.call === term;
       return !pattern || [e.task, role, report, help?.role, help?.task, e.to, name(e.to)]
@@ -102,6 +105,8 @@ const TeamAssignments = (() => {
       ["help", label("help")],
       ["unfinished", txt("未完成", "Unfinished")],
     ];
+    if (items.some(item => item.writeOnce))
+      options.push(["write_once", TeamAccess.once()]);
     const scope = picker(options, saved.state, () => refresh(), {label: txt("指派状态", "Assignment status")});
     const filters = group(query, scope);
     filters.classList.add("assignment-filters");
@@ -196,7 +201,8 @@ const TeamAssignments = (() => {
         foot.append(meta);
       }
       if (threadId && (job.chat.events[entry.index + 1] || !teamBusy(job.state))) {
-        const caption = removed.has(e.to) ? txt("查看历史", "View history") : txt("成员会话", "Member thread");
+        const viewOnly = removed.has(e.to) || item.writeOnce;
+        const caption = viewOnly ? txt("查看历史", "View history") : txt("成员会话", "Member thread");
         const thread = action(caption, "team-path assignment-thread", () => {
           if (!valid()) return;
           save();

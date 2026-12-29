@@ -141,6 +141,8 @@ python3 scripts/package_macos.py
 
 修改[群聊复制或导出](docs/guide.md#复制或导出群聊)后，运行 `cargo test --locked -p turnraft --test team_copy` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_transfer`。检查 `target/team-transfer-*.png` 中的指派编号和记录序号、隐藏的凭据以及中英文布局。原生 Codex 回环还会核对两位受邀成员的报告、索引刷新和副本中的独立续聊。
 
+修改[子 Agent 的单次写权限](docs/guide.md#只让子-agent-改一次文件)后，运行 `cargo test --locked -p turnraft --test team_write_once` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft write_once group_chat inbox teams`。核对 `target/write-once-*.png` 和 `target/guest-invite-*.png`。浏览器使用模拟客户端检查任务编辑、取消确认、历史筛选和同轮再次指派。原生回环使用本机 CLI，核对 Codex 沙箱、Claude Code 工具权限、OpenCode 工作区写入和后续只读行为。
+
 修改[指派记录](docs/guide.md#按成员查看指派记录)时，运行 `node --test tests/team-assignments.test.cjs` 和 `node scripts/run_ui.cjs --cli target/debug/turnraft team_assignments team_history`。核对任务状态、原线程归属、已移出成员、跨页定位，以及面板开着时的任务更新。设置 `TEAM_ASSIGNMENT_SCREENSHOTS=1` 可在临时目录保存中英文测试截图。列表在点开具体会话前不能读取私聊。
 
 修改[群聊用量](docs/bridge.md#群聊用量)后，运行 `cargo test --locked -p turnraft --test team_usage` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_usage`。检查桌面与 CLI 的参数校验、同工作区无关会话隔离、重复与缺失关联、部分日志、未计价模型和跨页跳转。中英文模拟截图写入 `target/team-usage*.png`。原生客户端回环脚本还核对续聊带来的用量变化。

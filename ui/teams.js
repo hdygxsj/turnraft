@@ -298,6 +298,7 @@ function teamCodexRows(job) {
     rows.push({
       key: "codex:" + id,
       call: event.call,
+      viewOnly: job.chat.write_once?.includes(event.call),
       title: instanceName(event.to) + " · " + txt("指派 #", "Assignment #") + event.call +
         (event.task ? " · " + event.task.trim().replace(/\s+/g, " ").slice(0, 100) : ""),
     });
@@ -334,7 +335,10 @@ function appendTeamCheck(meta, job, rows) {
     "team-path check-codex",
     () => rows.length > 1
       ? checkCodexBatch(rows, project, job.id)
-      : checkCodexList(rows[0].key, project, { id: job.id, call: rows[0].call }),
+      : checkCodexList(rows[0].key, project, {
+          id: job.id, call: rows[0].call,
+          ...(job.chat?.write_once?.includes(rows[0].call) ? {viewOnly:true} : {}),
+        }),
   );
   check.prepend(icon("refresh"));
   meta.append(check);
@@ -505,7 +509,8 @@ async function viewMemberHistory(job, call, id, member) {
   const link = client === "codex"
     ? { id, write: job.chat.codex_permissions?.[call] }
     : client === "claude" ? job.chat.claude_threads[call] : job.chat.opencode_threads[call];
-  const x = sheet(txt("与成员对话", "Chat with member"));
+  const viewOnly = job.chat.write_once?.includes(call);
+  const x = sheet(viewOnly ? txt("指派历史", "Assignment history") : txt("与成员对话", "Chat with member"));
   x.d.classList.add("member-history");
   const meta = group(instanceBadge(member),
     el("span", "desk-meta", txt("指派 #", "Assignment #") + call),
@@ -525,7 +530,7 @@ async function viewMemberHistory(job, call, id, member) {
   x.d.classList.add("direct-member");
   nav.prepend(meta);
   x.body.append(nav, list, note);
-  const update = memberComposer(x, job, call, member, link, status, () => load());
+  const update = viewOnly ? null : memberComposer(x, job, call, member, link, status, () => load());
   let cursor, task;
   function render(turn) {
     const item = el("article", "member-turn");
@@ -562,9 +567,11 @@ async function viewMemberHistory(job, call, id, member) {
       if (link.write != null && data.write !== link.write && (client !== "codex" || data.review_revision))
         throw new Error("Permissions changed");
       if (!before) {
-        update?.(data);
+        update?.(data.write_once ? null : data);
         if (data.busy)
           note.textContent = txt("上轮尚未结束或无法确认已停止。请在 " + app + " 核对后刷新。", "The last turn is unfinished or its stop could not be verified. Check " + app + ", then refresh.");
+        else if (viewOnly || data.write_once)
+          note.textContent = TeamAccess.history();
         else if (data.project_folder === "misplaced")
           note.textContent = projectFolderNotice(data.project_folder);
         else if (data.member_destination?.state === "unreadable")
@@ -581,10 +588,13 @@ async function viewMemberHistory(job, call, id, member) {
         const index = job.chat.events.findIndex(e => e.type === "delegate" && e.call === call);
         const assignment = job.chat.events[index];
         const report = job.chat.events[index + 1];
-        if (assignment && report?.type === "stopped") {
+        const interrupted = !report && job.state === "interrupted";
+        if (assignment && (interrupted || report?.type === "stopped")) {
           const original = el("article", "member-turn original-report");
           original.append(
-            el("small", "desk-meta", txt("原指派已停止", "Assignment stopped")),
+            el("small", "desk-meta", interrupted || report.reason === "interrupted"
+              ? txt("原指派中断，请检查工作区改动", "Assignment interrupted. Check workspace changes.")
+              : txt("原指派已停止", "Assignment stopped")),
             el("p", "team-text", assignment.task),
           );
           rows.push(original);
@@ -657,16 +667,16 @@ function resumeClaudeMember(job, call, member) {
 
 function memberThreadLinks(job, call, id, member, canOpen) {
   const meta = el("div", "team-meta team-member-links");
-  const removed = job.chat?.dismissed?.includes(member);
+  const viewOnly = job.chat?.dismissed?.includes(member) || job.chat?.write_once?.includes(call);
   const codex = teamClient(member) === "codex";
   const opencode = teamClient(member) === "opencode";
   appendThreadLinks(meta, id, txt("成员会话", "Member thread"));
   if (codex) appendTeamCheck(meta, job, [{ key: "codex:" + id, call }]);
   if (canOpen) meta.append(action(
-    removed ? txt("查看历史", "View history") : txt("与成员对话", "Chat with member"), "team-path member-followups",
+    viewOnly ? txt("查看历史", "View history") : txt("与成员对话", "Chat with member"), "team-path member-followups",
     () => viewMemberHistory(job, call, id, member),
   ));
-  if (canOpen && !removed && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
+  if (canOpen && !viewOnly && !opencode && (!codex || !teamBusy(job.state)) && /Mac/.test(navigator.platform)) {
     const open = codex
       ? openTeamThread(job, id, call)
       : button(txt("在终端继续", "Continue in Terminal"), () =>
@@ -760,7 +770,7 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   return root;
 }
 
-function reviewDestination(review, action, {route, auto_invite, share_reports, task_override} = {}) {
+function reviewDestination(review, action, {route, auto_invite, share_reports, task_override, write_once, allow_write} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -848,6 +858,8 @@ function reviewDestination(review, action, {route, auto_invite, share_reports, t
     x.body.append(choose);
   }
   x.body.append(routes);
+  if (approving && (write_once || allow_write))
+    x.body.append(el("p", "team-attachment-notice", TeamAccess.review(write_once ? "once" : "chat")));
   if (route?.length) x.body.append(TeamRoute.summary(route));
   if (auto_invite?.length) x.body.append(TeamAutoInvite.summary(auto_invite));
   if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
@@ -987,6 +999,8 @@ async function launchTeam(action, options, team) {
       feedback(txt("无法应用改稿。请核对最新指派，任务正文须为 1 至 8192 字节且不能全为空白。", "Check the latest assignment and enter a nonblank task of up to 8192 UTF-8 bytes."));
     } else if (String(err).includes("Invalid report sharing:")) {
       feedback(txt("无法附带这些报告，请刷新后重新选择。", "Refresh and select available reports again."));
+    } else if (String(err).includes("Invalid write once:")) {
+      feedback(txt("这次写入授权已不可用。请刷新后核对子 Agent 和任务。", "This write grant is unavailable. Refresh and check the subagent and task."));
     } else if (String(err).includes("Invalid auto invite:")) {
       feedback(txt(
         "可用客户端或名额已变化，请刷新后重新选择。草稿已保留。",
@@ -1290,26 +1304,25 @@ function approveTeamCall(job, event, permission, selection, options = {}) {
   x.d.querySelector("button.secondary").focus();
 }
 
-function guestApproval(job, event, invitation, selection) {
+function guestApproval(job, event, invitation, selection, scope) {
   const box = el("div", "team-guest-review");
-  const guest = job.chat.guests?.[event.to];
-  const write = invitation ? tick(
-    txt("允许它在本次对话中修改工作区文件", "Allow this subagent to edit workspace files in this chat"),
-    false,
-  ) : null;
-  if (write) box.append(write);
-  const warning = el("p", "team-note", txt(
-    "仅加入当前对话。任务和文件内容可能发给模型服务商并产生费用。",
-    "Only in this chat. The client can send the task and files to its provider and incur charges.",
-  ));
-  if (invitation) box.append(warning);
+  const access = TeamAccess.chooser(box, job, event, invitation, scope);
   const approve = button(
     job.desktop?.recent_turns ? txt("核对指派", "Review delegation")
       : invitation ? txt("邀请并执行", "Invite and run") : txt("确认指派", "Approve delegation"),
-    () => {
-      const allowWrite = write?.querySelector("input").checked ?? false;
-      const permission = allowWrite || guest?.write ? txt("可写", "Write") : txt("只读", "Read only");
-      return approveTeamCall(job, event, permission, selection, { invite: true, allow_write: allowWrite });
+    async () => {
+      const mode = access();
+      const permission = mode === "once" ? TeamAccess.once() :
+        mode === "read" ? TeamAccess.readonly() : TeamAccess.ongoing();
+      const options = { invite: true, allow_write: mode === "chat" };
+      if (mode === "once") options.write_once = true;
+      box.inert = true;
+      try {
+        await approveTeamCall(job, event, permission, selection, options);
+      } finally {
+        box.inert = false;
+        TeamAccess.reset(box);
+      }
     }, true,
   );
   const decline = button(invitation ? txt("拒绝邀请", "Decline") : txt("取消指派", "Cancel assignment"), async () => {
@@ -1497,7 +1510,7 @@ function assignmentScope(chat, event) {
     claude: chat.claude_threads?.[id]?.write,
     opencode: chat.opencode_threads?.[id]?.write,
   })[teamClient(event.to)];
-  const access = typeof write === "boolean"
+  const access = chat.write_once?.includes(id) ? TeamAccess.once() : typeof write === "boolean"
     ? write ? txt("可写", "Write") : txt("只读", "Read only")
     : "";
   return [scope?.role || chat.invites?.[id]?.role, access].filter(Boolean).join(" · ");
@@ -1619,7 +1632,8 @@ function renderConversation(job, team, clients) {
       instanceBadge(e.to),
     );
     const scope = (pending || declined) && invitation ? invitation.role : assignmentScope(job.chat, e);
-    if (scope) summary.append(el("small", "team-call-scope", scope));
+    const scopeLabel = el("small", "team-call-scope", scope);
+    if (scope || (pending && isGuest)) summary.append(scopeLabel);
     detail.dataset.call = e.call;
     detail.open =
       expanded.get(String(e.call)) ??
@@ -1649,7 +1663,7 @@ function renderConversation(job, team, clients) {
         detail.append(helpRequest(job, e, help, quotable, jump));
       }
     }
-    if (stoppedWithSession && !job.chat.dismissed?.includes(e.to)) {
+    if (stoppedWithSession && !job.chat.dismissed?.includes(e.to) && !job.chat.write_once?.includes(e.call)) {
       detail.append(el("p", "team-resume-note", txt(
         "原会话已保留。继续前请检查文件改动，避免重复执行。",
         "The original session is available. Check file changes before continuing to avoid repeating work.",
@@ -1673,7 +1687,7 @@ function renderConversation(job, team, clients) {
     if (canApprove) {
       if (isGuest) {
         detail.classList.add("team-guest-pending");
-        detail.append(guestApproval(job, e, invitation, selectedReports));
+        detail.append(guestApproval(job, e, invitation, selectedReports, scopeLabel));
         batch.append(detail);
         return;
       }

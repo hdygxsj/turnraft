@@ -53,7 +53,7 @@ async function check(browser, en) {
     task: text("请补测部分退款，确认会员折扣与优惠券的抵扣顺序。", "Check the discount order on a partial refund."),
   };
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n");
-  fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$1"\n', {mode: 0o700});
+  fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$@"\n', {mode: 0o700});
   fs.writeFileSync(join(home, "client.cjs"), `
     const fs = require("node:fs");
     if (process.argv[2] === "app-server") {
@@ -78,6 +78,8 @@ async function check(browser, en) {
       if (fs.existsSync(process.env.HOME + "/reuse")) {
         if (input.to) {
           if ("reports" in input) process.exit(15);
+          if (input.call === 1 && !process.argv.includes("workspace-write")) process.exit(16);
+          if (input.call === 3 && !process.argv.includes("read-only")) process.exit(17);
           return console.log(reports[input.call - 1]);
         }
         const n = input.history.events.filter(e => e.type === "report").length;
@@ -225,7 +227,8 @@ async function check(browser, en) {
       const flags = ["approve", id, "--version", version,
         ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.map(item =>
           typeof item === "number" ? item : [item.call,item.start,item.end].join(":")).join(",")] : []),
-        ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : [])];
+        ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : []),
+        ...(args.req.write_once ? ["--write-once"] : [])];
       if (args.req.task_override === undefined) return runTurn(...flags);
       const proc = exec(binary, ["teams", ...flags, "--task-stdin"], cliOptions);
       proc.child.stdin.end(args.req.task_override);
@@ -540,13 +543,14 @@ async function check(browser, en) {
   await page.click(".team-side");
   await send(requestHelper);
   await pending.waitFor();
-  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert(await pending.locator('input[value="read"]').isChecked());
+  assert.equal(await pending.getByRole("radio").count(), 3);
   assert((await pending.innerText()).includes(invite.role));
   assert((await pending.innerText()).includes(invite.task));
   assert.equal(calls().length, 9);
   await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
   await shot("guest-invite");
-  if (en) await pending.getByRole("checkbox").check();
+  if (en) await pending.locator('input[value="chat"]').check();
   await pending.locator(".primary").click();
   const guests = page.locator(".team-guests");
   await guests.waitFor();
@@ -557,7 +561,8 @@ async function check(browser, en) {
   await shot("guest-joined");
   await send(text("再请它复核一遍。", "Ask it to check again."));
   await pending.waitFor();
-  assert.equal(await pending.getByRole("checkbox").count(), 0);
+  assert.equal(await pending.getByRole("radio").count(), en ? 0 : 2);
+  if (!en) assert(await pending.locator('input[value="read"]').isChecked());
   assert.equal(calls().length, 12);
   await pending.locator(".primary").click();
   await page.locator(".team-answer").nth(1).waitFor();
@@ -724,7 +729,7 @@ async function check(browser, en) {
   await page.keyboard.press("Escape");
   await attachments.locator(".team-report-whole").first().click();
   await page.keyboard.press("Escape");
-  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert(await pending.locator('input[value="read"]').isChecked());
   assert.equal(calls().length, 25);
   await pending.locator("button.primary").click();
   await page.locator(".team-answer").waitFor();
@@ -816,9 +821,18 @@ async function check(browser, en) {
     const approve = page.locator('.team-call[data-call="'+n+'"] button.primary');
     await approve.waitFor();
     assert.equal(calls().length, 26 + 2*n);
+    assert(await pending.locator('input[value="read"]').isChecked());
+    if (n === 1) await pending.locator('input[value="once"]').check();
     await approve.click();
   }
   await page.locator(".team-answer").waitFor();
+  const reused = cli("show", cli("list").jobs[0].id);
+  assert.deepEqual(reused.chat.write_once,[1]);
+  assert.equal(reused.chat.guests["codex:sub1"].write,false);
+  const firstScope = await page.locator('.team-call[data-call="1"] .team-call-scope').innerText();
+  const lastScope = await page.locator('.team-call[data-call="3"] .team-call-scope').innerText();
+  assert(firstScope.includes(text("仅本次可写","Write for this task")));
+  assert(lastScope.includes(text("只读","Read only")));
   const progress = page.locator(".team-route-turn .team-route-summary");
   assert.match(await progress.innerText(), /3\/3/);
   assert((await progress.innerText()).includes(text("再请 Codex 子 Agent 1","Reassign to Codex subagent 1")));

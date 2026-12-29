@@ -103,6 +103,18 @@ pub(super) fn history(
         Event::Stopped { .. } => stopped,
         _ => false,
     };
+    let expected_request = snapshot.assignment.as_ref().is_some_and(|request| {
+        request["protocol"] == "turnraft/v1"
+            && request["type"] == "delegate"
+            && request["call"] == call
+            && request["task"] == *task
+            && request["to"] == member
+    });
+    if chat.was_write_once(call) {
+        ensure!(link.write && expected_event && expected_request, INVALID);
+        result["write_once"] = json!(true);
+        return Ok(result);
+    }
     // Terminal resume requests a page before the first private turn.
     // Verify its original report too, even when no send token is issued.
     if before.is_some() {
@@ -112,16 +124,7 @@ pub(super) fn history(
     if page.busy || job.running() {
         return Ok(result);
     }
-    let Some(request) = snapshot.assignment else {
-        return Ok(result);
-    };
-    if !expected_event
-        || request["protocol"] != "turnraft/v1"
-        || request["type"] != "delegate"
-        || request["call"] != call
-        || request["task"] != *task
-        || request["to"] != member
-    {
+    if !expected_event || !expected_request {
         return Ok(result);
     }
     let Ok(team) = read_team(&job.team.id) else {

@@ -37,7 +37,10 @@ class Server(http.server.BaseHTTPRequestHandler):
         )
         body = str(req["messages"][-1]["content"])
         read_file = False
-        if "TURNRAFT BRIDGE" in body:
+        if permission_replies:
+            observed_tools.append({tool["name"] for tool in req.get("tools", [])})
+            reply = permission_replies.pop(0)
+        elif "TURNRAFT BRIDGE" in body:
             leads.append(body)
             if "member result" in body:
                 reply = json.dumps(
@@ -165,6 +168,8 @@ with (
         sys.argv[1] if len(sys.argv) > 1 else "target/debug/turnraft"
     ).resolve()
     leads = []
+    permission_replies = []
+    observed_tools = []
     waiting = threading.Event()
     release = threading.Event()
     outcome = "done"
@@ -396,3 +401,32 @@ with (
     print(
         "Claude failed and cancelled assignments, SIGINT, reassignment and verified native continuation passed"
     )
+
+    # Capture the native Claude tool lists, including both lead resumptions.
+    guest = "claude:sub1"
+    permission_replies.extend([
+        json.dumps(dict(protocol="turnraft/v1", type="invite", agent="claude", role="Editor",
+                        task="Draft the note")),
+        "Note drafted",
+        json.dumps(dict(protocol="turnraft/v1", type="delegate", to=guest, task="Review the note")),
+        "Note checked",
+        json.dumps(dict(protocol="turnraft/v1", type="reply", text="Done")),
+    ])
+    review = teams("chat", team["id"], "Prepare and review a note", "--route", "+claude,@1")
+    run = review["id"]
+    again = teams("approve", run, "--version", review["version"], "--invite", "--write-once")
+    assert again["state"] == "review" and not again["chat"]["guests"][guest]["write"]
+    done = teams("approve", run, "--version", again["version"], "--invite")
+    assert done["state"] == "done" and done["chat"]["write_once"] == [1]
+    assert not permission_replies and len(observed_tools) == 5
+    for i, tools in enumerate(observed_tools):
+        assert "Read" in tools and "Bash" not in tools
+        assert tools & {"Edit", "Write"} == ({"Edit", "Write"} if i == 1 else set())
+    writer = teams("member-history", run, "--call", "1")
+    reader = teams("member-history", run, "--call", "2")
+    assert writer["write"] and writer["write_once"] and "member_version" not in writer
+    assert not reader["write"] and reader["thread_id"] != writer["thread_id"]
+    teams("member-say", run, "--call", "1", "Do not send",
+          "--version", reader["member_version"], "--confirm-settings", fail=True)
+    assert teams("show", run) == done
+    print("Claude Code exposed edit tools only on the approved assignment and prevented writer follow-up")

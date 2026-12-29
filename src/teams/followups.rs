@@ -131,6 +131,7 @@ pub fn claude_resume(
     // A guest may have been dismissed since the terminal dialog opened.
     // Read the assignment and its approval while holding the same lock.
     let job = read_job(run)?;
+    job.check_member_resume(call)?;
     ensure!(job.team.workspace == workspace, "Workspace changed");
     let _roster = lock_roster(&job.team.id)?;
     let current = read_team(&job.team.id)?;

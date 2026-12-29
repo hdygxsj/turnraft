@@ -13,6 +13,7 @@ impl Job {
         after_stop: bool,
         confirm_settings: bool,
     ) -> Result<Value> {
+        self.check_member_resume(call)?;
         ensure!(
             version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()),
             STALE

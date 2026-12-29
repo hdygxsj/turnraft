@@ -129,6 +129,11 @@ pub(super) fn history(
         "after_stop":snapshot.after_stop,"history_revision":snapshot.revision,
         "opencode_format": if snapshot.v2 {"v2"} else {"v1"},
     });
+    if chat.was_write_once(call) {
+        ensure!(link.write, INVALID);
+        result["write_once"] = json!(true);
+        return Ok(result);
+    }
     if !page.busy && !job.running() && before.is_none() {
         if let Ok(team) = read_team(&job.team.id) {
             if team.workspace == job.team.workspace
