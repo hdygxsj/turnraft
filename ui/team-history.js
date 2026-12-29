@@ -336,7 +336,8 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
         ? row.querySelector(".team-report")
         : hit.field === "task"
           ? row.querySelector(".team-text")
-          : hit.field === "role" ? row.querySelector(".team-call-scope") : row;
+          : hit.field === "role" ? row.querySelector(".team-call-scope")
+          : row.matches(".team-route-turn") ? row.querySelector(".team-user") : row;
     if (row.matches("details")) row.open = true;
     const mark = el("mark", "reader-match", hit.match);
     if (hit.match)

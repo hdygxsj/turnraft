@@ -19,8 +19,12 @@ const CLIENTS: [(&str, &str); 4] = [
     ("opencode", "opencode"),
 ];
 
+pub(super) fn supports_client(agent: &str) -> bool {
+    CLIENTS.iter().any(|(key, _)| *key == agent)
+}
+
 // Instance IDs are routing keys, never command names or CLI arguments.
-fn client(id: &str) -> Result<&str> {
+pub(super) fn client(id: &str) -> Result<&str> {
     let Some((agent, suffix)) = id.split_once(':') else {
         return Ok(id);
     };
@@ -64,10 +68,7 @@ fn find_client(agent: &str) -> Result<(PathBuf, OsString)> {
     Ok((launcher.bin, path))
 }
 pub(crate) fn cli_available(agent: &str) -> Option<bool> {
-    CLIENTS
-        .iter()
-        .find(|(key, _)| *key == agent)
-        .map(|_| find_client(agent).is_ok())
+    supports_client(agent).then(|| find_client(agent).is_ok())
 }
 
 pub(super) fn clients() -> Value {

@@ -304,7 +304,7 @@
 .team-recipient:is(:hover, :focus-visible) {
   background: var(--wash);
 }
-.desk-sheet.team-recipients { width: min(460px, 92vw); }
+.desk-sheet.team-recipients { width: min(486px, 92vw); }
 .team-recipients .desk-body { gap: 2px; padding: 4px; }
 .team-recipients h3 {
   font-size: 12px;
@@ -337,6 +337,68 @@
 }
 .team-recipient small { text-align: right; }
 .team-recipient > svg { color: var(--green); }
+.team-recipients > .desk-group { gap: 8px; }
+.team-recipients > .desk-group small { flex-basis: 120px; }
+.team-route-count {
+  padding: 0 8px 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.team-route-order {
+  margin: 0 0 10px;
+  list-style: none;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--rail);
+}
+.team-route-order:empty,
+.team-compose .team-buttons [hidden] { display: none; }
+.team-route-order li {
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+  gap: 6px;
+}
+.team-route-order li > span {
+  text-align: center;
+  flex: 0 0 23px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.team-route-order li b { flex: 1; font-size: 13px; font-weight: 550; }
+.team-route-order img, .team-route-summary img { height: 16px; width: 16px; }
+.team-route-order .icon { width: 29px; height: 29px; }
+.team-route-order .icon svg { width: 15px; height: 15px; }
+.team-route-order [data-move="-1"] svg { transform: rotate(180deg); }
+.team-route-strip:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding: 0 4px 9px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--rule);
+}
+.team-route-strip .team-route-summary { flex: 1; }
+.team-route-strip .team-path { color: var(--green); min-height: 28px; }
+.team-route-strip .problem { flex: 1 0 100%; font-size: 13px; }
+.team-route-summary, .team-route-summary span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.team-route-summary { font-size: 12px; line-height: 1.5; color: var(--ink); }
+.team-route-summary small { font-size: inherit; color: var(--muted); }
+.team-route-summary small:first-child { margin-right: 4px; }
+.team-route-summary small:last-child { margin-left: 4px; }
+.team-route-summary svg { width: 14px; height: 14px; color: var(--muted); }
+.team-route-turn .team-user { margin-bottom: 8px; }
+.team-route-turn .team-route-summary { justify-content: flex-end; margin-bottom: 22px; }
+.team-draft .team-route-summary { margin: 10px 0; }
+.draft-save .team-route-summary { margin-bottom: 8px; }
 .team-note {
   font-size: 13px;
   color: var(--muted);

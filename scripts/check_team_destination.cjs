@@ -160,6 +160,7 @@ if(process.argv[2]!=="app-server"){
     viewport: en ? { width: 820, height: 540 } : { width: 1100, height: 720 },
   });
   const errors = [], opened = [], checked = [];
+  let editingDrafts = false;
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(9000);
   await page.exposeFunction("bridge", (cmd, args) => {
@@ -177,13 +178,18 @@ if(process.argv[2]!=="app-server"){
       return {report:{status, custom_home:false}, sent:status === "listed"};
     }
     const { action, id, version, task, confirm_destination } = args.req;
+    if (editingDrafts && ["chat","say","plan","approve","member-say"].includes(action)) {
+      errors.push("Draft unexpectedly started " + action);
+      throw Error("Unexpected draft dispatch");
+    }
     if (action === "drafts") {
       return JSON.parse(JSON.stringify(cli("drafts","--text")).replaceAll(project,"/work/bookstore"));
     }
     if (action === "save-draft") {
-      const { run, call, text, target } = args.req;
+      const { run, call, text, target, route } = args.req;
       assert.equal(target.workspace, "/work/bookstore");
       const result = execute(text,action,id,...(run ? ["--run",run] : []),...(call ? ["--call",String(call)] : []),
+        ...(route?.length ? ["--route",route.join(",")] : []),
         ...(version ? ["--version",version] : []));
       result.target.workspace = "/work/bookstore";
       assert.deepEqual(result.target,target);
@@ -592,6 +598,7 @@ if(process.argv[2]!=="app-server"){
   assert(!fs.existsSync(join(home, ".codex/config.toml")));
   const lastCalls = calls();
   const lastJob = cli("show",job.id);
+  editingDrafts = true;
   assert.equal(lastJob.codex.id,thread);
   const localDraft = en ? "Check refund limits before release." : "发布前再核对一下退款上限。";
   const memberDraft = en ? "What if the order has two coupons?" : "同一订单能叠加两张优惠券吗？";
@@ -675,9 +682,76 @@ if(process.argv[2]!=="app-server"){
   await rowFor(newDraft).waitFor({state:"hidden"});
   assert.equal(cli("drafts").drafts.length,2);
   fs.writeFileSync(teamFile,JSON.stringify(oldTeam));
+
+  // Identical text in a different order is a distinct unsent draft.
+  const chooser = page.locator(".team-recipients[open]");
+  const strip = page.locator(".team-route-strip");
+  const order = () => newBox.evaluate(box => box.teamRoute);
+  const stored = () => cli("drafts","--text").drafts.find(d=>d.text===newDraft)?.route;
+  const original = ["codex:2","+codex"];
+  const editOrder = async (...selectors) => {
+    await page.click(".team-request-draft");
+    for (const selector of selectors) await chooser.locator(selector).first().click();
+    await chooser.locator(".primary").click();
+  };
+  const restartDraft = async () => {
+    await page.reload();
+    await page.click("#view-teams");
+    await drawer.click();
+    await rowFor(newDraft).locator(".team-route-summary").waitFor();
+    await rowFor(newDraft).locator(".draft-resume").click();
+    await drafts.waitFor({state:"hidden"});
+    assert.equal(await newBox.inputValue(),newDraft);
+    assert.deepEqual(await order(),original);
+    assert.deepEqual(await strip.locator(".team-route-summary span").allTextContents(),
+      ["Codex 2",en?"Invite Codex":"邀请 Codex"]);
+    assert(await auto.isDisabled());
+  };
+  await page.reload();
+  await page.click("#view-teams");
+  await editOrder('[data-member="codex:2"]','[data-invite="codex"]');
+  await saveBox(newBox,newDraft);
+  assert.deepEqual(stored(),original);
+  await restartDraft();
+  await editOrder('[data-move="1"]');
+  await newBox.press("Control+s");
+  await draftSave.locator("details .team-route-summary").waitFor({state:"attached"});
+  await draftSave.locator(".primary").click();
+  await draftSave.waitFor({state:"hidden"});
+  assert.deepEqual(stored(),[...original].reverse());
+  await editOrder('[data-move="1"]');
+  await drawer.click();
+  const savedRow = rowFor(newDraft).filter({has:page.getByText(en?"Delete":"删除",{exact:true})});
+  await savedRow.locator(".draft-resume").click();
+  await dialog2.locator(".secondary").click();
+  await savedRow.getByText(en?"Delete":"删除",{exact:true}).click();
+  await dialog2.locator(".primary").click();
+  await savedRow.waitFor({state:"hidden"});
+  await page.keyboard.press("Escape");
+  assert.equal(stored(),undefined);
+  assert.equal(await newBox.inputValue(),newDraft);
+  assert.deepEqual(await order(),original);
+
+  // Changing a team must not silently discard or retarget an old order.
+  await saveBox(newBox,newDraft);
+  fs.writeFileSync(teamFile,JSON.stringify({...oldTeam,members:["codex:3"]}));
+  await restartDraft();
+  await strip.locator(".problem").waitFor();
+  const sendDraft = page.locator(".team-compose .primary");
+  assert(await sendDraft.isDisabled());
+  await newBox.press("Control+Enter");
+  await editOrder('[data-move="0"]','[data-member="codex:3"]');
+  assert.deepEqual(await order(),["+codex","codex:3"]);
+  assert(await sendDraft.isEnabled());
+  await editOrder('[data-move="0"]','[data-move="0"]');
+  assert(await strip.isHidden() && await auto.isEnabled() && !await auto.isChecked());
+  const plan = page.getByText(en?"Plan task":"生成分工",{exact:true});
+  assert(await plan.isVisible() && await plan.isEnabled() && await sendDraft.isEnabled());
+  assert.deepEqual(stored(),original);
+  fs.writeFileSync(teamFile,JSON.stringify(oldTeam));
   assert.deepEqual(cli("show",job.id),lastJob);
   assert.deepEqual(calls(),lastCalls);
-  console.log(en?"en":"zh","draft save, restart, target isolation, replacement, deletion and no launch passed");
+  console.log(en?"en":"zh","draft restart, route order, target changes, replacement, deletion and no launch passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

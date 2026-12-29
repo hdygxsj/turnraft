@@ -23,6 +23,9 @@ pub enum TeamCommand {
         /// Save to a member assignment instead of the lead
         #[arg(long, requires = "run")]
         call: Option<usize>,
+        /// Save the ordered targets too, e.g. --route codex:2,+claude
+        #[arg(long, value_delimiter = ',', conflicts_with = "call")]
+        route: Vec<String>,
         /// Required to replace an existing draft
         #[arg(long)]
         version: Option<String>,
@@ -53,7 +56,10 @@ pub enum TeamCommand {
     Chat {
         team: String,
         message: String,
-        /// Allow up to four delegations for this message without review
+        /// Require ordered assignments to members or new helpers, e.g. --route codex:2,+claude
+        #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
+        route: Vec<String>,
+        /// Allow fixed-member delegations without review for this message
         #[arg(long)]
         auto: bool,
     },
@@ -64,6 +70,9 @@ pub enum TeamCommand {
         /// Adopt an edited roster for this new instruction, keeping lead and workspace
         #[arg(long)]
         use_current_team: bool,
+        /// Require ordered assignments to members or new helpers, e.g. --route codex:2,+claude
+        #[arg(long, value_delimiter = ',', conflicts_with = "auto")]
+        route: Vec<String>,
         #[arg(long)]
         version: String,
         /// Confirm the reviewed destination for this exact native Codex action
@@ -182,12 +191,13 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             team,
             run,
             call,
+            route,
             version,
         } => {
             use std::io::Read;
             let mut text = String::new();
             std::io::stdin().take(32769).read_to_string(&mut text)?;
-            json!({"action":"save-draft","id":team,"run":run,"call":call,"version":version,"text":text})
+            json!({"action":"save-draft","id":team,"run":run,"call":call,"version":version,"text":text,"route":route})
         }
         RemoveDraft { draft, version } => {
             json!({"action":"remove-draft","id":draft,"version":version})
@@ -213,17 +223,18 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             team,
             message,
             auto,
-        } => json!({"action":"chat","id":team,"task":message,"auto":auto}),
+            route,
+        } => json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route}),
         Say {
             run,
             message,
             version,
             auto,
+            route,
             use_current_team,
             confirm_destination,
         } => {
-            let mut req =
-                json!({"action":"say","id":run,"task":message,"version":version,"auto":auto});
+            let mut req = json!({"action":"say","id":run,"task":message,"version":version,"auto":auto,"route":route});
             req["confirm_destination"] = json!(confirm_destination);
             if use_current_team {
                 let job = teams::run(&json!({"action":"show","id":run}))?;

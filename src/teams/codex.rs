@@ -116,7 +116,7 @@ impl Job {
         if let Some(history) = &self.chat {
             for event in &history.events {
                 match event {
-                    Event::User { text } => push(Role::User, text.clone()),
+                    Event::User { text, .. } => push(Role::User, text.clone()),
                     Event::Reply { text, .. } => push(Role::Assistant, text.clone()),
                     Event::Delegate { to, task, .. } => {
                         push(Role::Assistant, format!("→ {to}\n{task}"))

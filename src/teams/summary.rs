@@ -61,7 +61,7 @@ impl Job {
             .events
             .iter()
             .rposition(|e| matches!(e, Event::User { .. }))?;
-        let Event::User { text } = &chat.events[start] else {
+        let Event::User { text, .. } = &chat.events[start] else {
             return None;
         };
         let mut events = &chat.events[start + 1..];

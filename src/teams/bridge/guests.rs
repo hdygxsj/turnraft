@@ -12,7 +12,7 @@ pub(super) struct Invitation {
     pub role: String,
 }
 
-fn guest_id(id: &str) -> Option<(&str, usize)> {
+pub(super) fn guest_id(id: &str) -> Option<(&str, usize)> {
     let (agent, suffix) = id.split_once(":sub")?;
     let n = suffix.parse::<usize>().ok()?;
     (n > 0 && n.to_string() == suffix).then_some((agent, n))
@@ -42,7 +42,7 @@ impl Conversation {
             .context("No subagent IDs remaining")
     }
 
-    fn slots(&self) -> usize {
+    pub(super) fn slots(&self) -> usize {
         MAX_GUESTS.saturating_sub(self.guests.len())
     }
 
@@ -155,6 +155,7 @@ impl Job {
                 !task.trim().is_empty() && task.len() <= 8192,
                 "Invalid assignment length"
             );
+            chat.check_pending_target()?;
             if let Some(request) = chat.invites.get(call) {
                 // Keep the reviewed ID, including legacy proposals numbered by admissions.
                 chat.validate_invitation(request)?;

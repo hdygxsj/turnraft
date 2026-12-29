@@ -760,7 +760,7 @@ function teamOverview(team, actions, job) {
   return root;
 }
 
-function reviewDestination(review, action) {
+function reviewDestination(review, action, route) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -848,6 +848,7 @@ function reviewDestination(review, action) {
     x.body.append(choose);
   }
   x.body.append(routes);
+  if (route?.length) x.body.append(TeamRoute.summary(route));
   if (profiles)
     x.body.append(
       el(
@@ -955,7 +956,7 @@ async function launchTeam(action, options, team) {
       clearTimeout(watch);
       waiting.remove();
       if (token !== toolRequest || teamPage.run !== options.id) return;
-      const approved = await reviewDestination(job.destination_review, action);
+      const approved = await reviewDestination(job.destination_review, action, options.route);
       if (approved && token === toolRequest && teamPage.run === options.id)
         return await launchTeam(
           action,
@@ -966,7 +967,7 @@ async function launchTeam(action, options, team) {
     }
     if (options.task && !["failed", "cancelled", "interrupted"].includes(job.state)) {
       const draft = TeamDrafts.target(team, action === "say" ? {id:options.id} : null);
-      await TeamDrafts.sent(draft, options.task);
+      await TeamDrafts.sent(draft, options.task, options.route);
     }
     logTeamNotice(job);
     if (
@@ -976,7 +977,12 @@ async function launchTeam(action, options, team) {
     )
       await selectTeam(team.id, job.id);
   } catch (err) {
-    if (String(err).includes("Codex conversation changed")) {
+    if (String(err).includes("Invalid route:")) {
+      feedback(txt(
+        "指派名单已不可用，请刷新后重新选择。草稿已保留。",
+        "Check the assignment order after refreshing Teams. Your draft is still here.",
+      ));
+    } else if (String(err).includes("Codex conversation changed")) {
       await refreshChangedThread(options.id);
     } else if (
       /active writer|Codex session is busy|active Codex thread/.test(
@@ -1040,82 +1046,7 @@ async function launchTeam(action, options, team) {
   }
 }
 
-// A shortcut edits the same draft as typing. Only the send action contacts
-// the lead, and an actual subagent proposal still needs a separate review.
-function teamRequestDraft(team, job, clients, box, auto) {
-  const guests = job?.chat?.guests || {};
-  const members = [...team.members, ...Object.keys(guests)];
-  const alone = !members.length;
-  const lead = instanceName(team.lead);
-  const label = alone ? txt("邀请子 Agent", "Invite subagent")
-    : txt("指派或邀请子 Agent", "Assign or invite a subagent");
-  const trigger = action("", "team-request-draft", () => {
-    if (box.readOnly) return;
-    const d = sheet(txt("请 " + lead + " 安排任务", "Ask " + lead + " to assign a task"));
-    d.d.classList.add("team-recipients");
-    d.d.setAttribute("aria-label", d.d.querySelector("h2").textContent);
-    const add = (id, description, instruction, invite) => {
-      const option = action("", "team-recipient", () => {
-        if (!box.isConnected || box.readOnly) {
-          d.error.textContent = txt("对话已更新，请重新选择。", "The chat changed. Reopen the chooser.");
-          return;
-        }
-        // Keep an existing task first so the history list still identifies it.
-        const filled = !!box.value.trim();
-        const insert = filled ? "\n\n" + instruction : instruction + "\n\n";
-        if (new TextEncoder().encode(box.value + insert).length > 32768) {
-          d.error.textContent = txt("请先把草稿缩短到 32 KiB 以内。", "Shorten the draft to fit within 32 KiB.");
-          return;
-        }
-        const at = filled ? box.value.length : 0;
-        box.setRangeText(insert, at, at, "end");
-        auto.checked = false;
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-        d.close();
-        box.focus();
-        box.scrollTop = box.scrollHeight;
-      });
-      option.dataset[invite ? "invite" : "member"] = id;
-      option.append(instanceBadge(id), el("small", "", description), icon(invite ? "add" : "arrow"));
-      d.body.append(option);
-    };
-    if (members.length) {
-      d.body.append(el("h3", "", txt("指派给现有成员", "Assign to a member")));
-      for (const id of members) {
-        const guest = guests[id];
-        const write = guest?.write ?? team.writers.includes(id);
-        const role = guest?.role || team.roles?.[id];
-        add(id, [role, write ? txt("可写", "Write") : txt("只读", "Read only")].filter(Boolean).join(" · "),
-          txt("请把这项任务交给 " + instanceName(id) + "（" + id + "）。",
-            "Assign this task to " + instanceName(id) + " (" + id + ")."), false);
-      }
-    }
-    const available = clients.filter((c) => c.path);
-    if (!available.length && alone) {
-      d.body.append(el("p", "team-note", txt("未检测到可邀请的客户端。请先安装并登录，再刷新协作组。", "No client available. Install a supported CLI, sign in and refresh Teams.")));
-      return;
-    }
-    if (available.length) {
-      d.body.append(el("h3", "", txt("邀请子 Agent", "Invite a subagent")));
-      if (Object.keys(guests).length >= 4)
-        d.body.append(el("p", "team-note", txt("已加入四位子 Agent，移出一位后可再邀请。", "Remove one of the four subagents to invite another.")));
-      else for (const { agent } of available)
-        add(agent, txt("新实例", "New instance"),
-          txt("请邀请一个 " + instanceName(agent) + " 子 Agent 来处理这项任务。",
-            "Invite a new " + instanceName(agent) + " subagent for this task."), true);
-    }
-    d.bar.prepend(el("small", "", txt("选择后写入草稿，发送前可编辑。", "Adds a request to your draft. Review before sending.")));
-    d.body.querySelector("button")?.focus();
-  });
-  trigger.title = label;
-  trigger.setAttribute("aria-label", label);
-  trigger.setAttribute("aria-haspopup", "dialog");
-  trigger.append(icon("inviteAgent"));
-  if (!team.members.length) trigger.append(alone ? label : txt("安排任务", "Assign a task"));
-  return trigger;
-}
-
-function composer(team, job = null, clients = []) {
+function composer(team, job = null, clients = [], note = null) {
   const panel = el("div", "team-compose");
   const box = el("textarea", "desk-editor team-input");
   const draft = TeamDrafts.target(team, job);
@@ -1132,14 +1063,18 @@ function composer(team, job = null, clients = []) {
       );
   box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
   const saveDraft = TeamDrafts.bind(box, team, draft);
+  const routing = TeamRoute.create(team, job, clients, box);
   const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
+  const automatic = auto.querySelector("input");
   auto.title = txt(
     "每条消息最多指派 4 次。子 Agent 每次都需要确认。",
     "Up to four assignments per message. Subagents always need approval.",
   );
   const send = async (action) => {
     const task = box.value.trim();
-    if (!task || box.readOnly) return;
+    if (!task || box.readOnly || routing.refresh()) return;
+    const route = [...box.teamRoute];
+    if (route.length && action === "plan") return;
     box.readOnly = true;
     try {
       await launchTeam(
@@ -1149,7 +1084,8 @@ function composer(team, job = null, clients = []) {
             ? { id: job.id, version: job.version, team }
             : { id: team.id, team }),
           task,
-          auto: auto.querySelector("input").checked,
+          ...(route.length ? {route} : {}),
+          auto: !route.length && automatic.checked,
         },
         team,
       );
@@ -1173,13 +1109,20 @@ function composer(team, job = null, clients = []) {
   if (fixed && !job) submit.before(plan);
   const bar = group(actions);
   if (fixed) bar.prepend(auto);
-  if (!pending) {
-    const pick = teamRequestDraft(team, job, clients, box, auto.querySelector("input"));
-    (fixed ? actions : bar).prepend(pick);
-  }
+  if (!pending) (fixed ? actions : bar).prepend(routing.trigger);
   bar.classList.add("team-buttons");
   box.oninput = () => {
-    submit.disabled = plan.disabled = !box.value.trim();
+    const invalid = routing.refresh();
+    const ordered = box.teamRoute.length > 0;
+    if (ordered) automatic.checked = false;
+    automatic.disabled = ordered;
+    auto.hidden = plan.hidden = ordered;
+    if (note && note.dataset.ordered !== String(ordered)) {
+      note.dataset.ordered = String(ordered);
+      note.textContent = teamComposeNote(team, ordered);
+    }
+    plan.disabled = ordered || !box.value.trim();
+    submit.disabled = !!invalid || !box.value.trim();
   };
   box.onkeydown = (e) => {
     if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -1187,30 +1130,30 @@ function composer(team, job = null, clients = []) {
       submit.click();
     }
   };
-  submit.disabled = plan.disabled = !box.value.trim();
-  panel.append(box, bar);
+  box.oninput();
+  panel.append(routing.strip, box, bar);
   return panel;
+}
+function teamComposeNote(team, ordered) {
+  if (ordered) return txt(
+    "主 Agent 按顺序指派，每一步都需要确认。任务、文件内容和报告可能发给模型服务商并产生费用。",
+    "The lead follows your order. Each step needs approval. Tasks, files and reports may be sent to providers and incur charges.",
+  );
+  return !team.members.length ? txt(
+    "主 Agent 可提议邀请子 Agent。每次指派都需要确认。任务和文件内容可能发给模型服务商并产生费用。",
+    "The lead can propose subagents. Each assignment needs approval. Tasks and files may be sent to providers and incur charges.",
+  ) : txt(
+    "对话中，成员只收到各自的指派。「生成分工」会把原始需求和此前的报告发给后续成员。任务、共享文件内容和报告可能发给模型服务商并产生费用。",
+    "Chat sends each member its own assignment. Plan task also shares your request and earlier reports with members. CLIs can send tasks, files and reports to providers and incur charges.",
+  );
 }
 function composeTeam(team, clients) {
   const edits = group(
     button(txt("编辑组", "Edit team"), () => editTeam(clients, team)),
     button(t("remove"), () => removeTeam(team)),
   );
-  area().replaceChildren(
-    teamOverview(team, edits),
-    composer(team, null, clients),
-    el(
-      "p",
-      "team-note",
-      !team.members.length ? txt(
-        "主 Agent 可提议邀请子 Agent。每次指派都需要确认。任务和文件内容可能发给模型服务商并产生费用。",
-        "The lead can propose subagents. Each assignment needs approval. Tasks and files may be sent to providers and incur charges.",
-      ) : txt(
-        "对话中，成员只收到各自的指派。「生成分工」会把原始需求和此前的报告发给后续成员。任务、共享文件内容和报告可能发给模型服务商并产生费用。",
-        "Chat sends each member its own assignment. Plan task also shares your request and earlier reports with members. CLIs can send tasks, files and reports to providers and incur charges.",
-      ),
-    ),
-  );
+  const note = el("p", "team-note");
+  area().replaceChildren(teamOverview(team, edits), composer(team, null, clients, note), note);
 }
 function codexControls(job, controls, main) {
   if (teamClient(job.team.lead) !== "codex") return;
@@ -1525,7 +1468,10 @@ function teamFailure(job) {
     "This chat already has four subagents": txt("本次对话已有四个子 Agent。请先移出一位。", "This chat has four subagents. Remove one to make room."),
     "Enter a short subagent role, up to 120 characters": txt("请让主 Agent 用 120 字以内的一行文字说明分工。", "Ask the lead for a single-line role of up to 120 characters."),
   };
-  const guidance = Object.hasOwn(invitationErrors, job.error) ? invitationErrors[job.error] : modelIssue
+  const guidance = job.error.startsWith("Routing mismatch")
+    ? txt("主 Agent 的分工与点名顺序不符，已拦截这次指派。请核对已收到的报告后再继续。",
+        "The lead proposed a different assignment. Turnraft blocked it. Check any existing reports before continuing.")
+    : Object.hasOwn(invitationErrors, job.error) ? invitationErrors[job.error] : modelIssue
     ? txt(
         "当前模型不可用，请检查模型名称和访问权限。",
         "Model unavailable. Check the model name and access.",
@@ -1602,7 +1548,11 @@ function renderConversation(job, team, clients) {
     if (e.type === "user") {
       const line = el("p", "team-text team-user", e.text);
       if (external) line.title = txt("来自 Codex", "From Codex");
-      batch.append(line);
+      if (!external && e.route?.length) {
+        const turn = el("div", "team-route-turn");
+        turn.append(line, TeamRoute.progress(events, i));
+        batch.append(turn);
+      } else batch.append(line);
     }
     if (e.type === "reply" && e.skipped_call)
       batch.append(el("small", "team-partial", txt(
@@ -1801,7 +1751,7 @@ function renderConversation(job, team, clients) {
     newBox.setSelectionRange(...selection);
   }
   const currentAuto = main.querySelector(".team-compose input[type=checkbox]");
-  if (keepAuto && currentAuto && newBox && oldBox.value === newBox.value && newBox.value)
+  if (keepAuto && currentAuto && !currentAuto.disabled && newBox && oldBox.value === newBox.value && newBox.value)
     currentAuto.checked = true;
   host.scrollTop = follow && !main.dataset.end ? host.scrollHeight : top;
 }

@@ -135,17 +135,22 @@ python3 scripts/package_macos.py
 
 在 Apple Silicon 上，Codex CLI 0.177.4 和 Claude Code 2.1.86 已通过上述恢复检查。另用隔离示例验证了 Qoder CLI 1.0.18 的会话列表、Qoder SDK 1.0.63 的消息读取和 OpenCode 1.3.3 的原生导出。New Qoder 已在使用本机表结构的空库中验证写入、回读和完整性，尚未在该版本桌面端验证续聊。所有验证均使用合成会话。
 
-四实例协作可以在三个层面验证，均使用临时工作区。
+### 验证协作、点名与临时邀请
 
-- `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、第五人被拒、改组前后的指派记录、私聊隔离与运行期间的改组保护。
-- `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft group_chat` 使用模拟 CLI，在中英文界面建组并逐次确认三份指派。检查工作区共享、成员报告、移除不可用的 CLI 以及最小窗口下的布局。满员后再检查邀请、拒绝、写权限、再次指派和移出子 Agent。截图写入 `target/group-*.png` 和 `target/guest-*.png`。
-- `cargo test --test teams guest_invites` 在隔离主目录中用模拟 CLI 检查单主组、拒绝空计划、四位固定成员加四位子 Agent、审批过期、移出、中断和拒绝邀请后的汇总。下方 Codex 回环脚本另测单主组连续邀请两位成员、独立原生线程、私聊隔离与移出后旧授权失效。
-- `node scripts/run_ui.cjs --cli target/release/turnraft group_chat inbox` 检查只选主 Agent 建组、请求写入草稿、按职责查找、待审批提醒与过期处理。设置 `GROUP_SCREENSHOTS=1` 会额外导出 `target/solo-*.png`。消息中心测试用模拟桥，不发送系统通知。
-- `python3.14 scripts/check_codex_chat.py target/release/turnraft` 使用本机 Codex 和回环模型。四实例用例按 Codex 4、2、3 的顺序分派，确认每份报告回到主线程，重启服务后能按项目列出并读回四个不同的原生线程。
+修改 [指派顺序](docs/guide.md#按顺序点名) 时，请同时覆盖两种对话。普通正文由主 Agent 自行分工。带 `--route` 的消息只允许按指定顺序逐次提议，主 Agent 也可以提前答复或提问。测试使用临时工作区。
 
-要验证协作对话中成员耗时较长时的续聊，运行 `python3 scripts/check_codex_chat.py target/release/turnraft --slow-member`。本机模型将成员答复延迟 31 秒。脚本会检查主 Agent 能否在原线程总结一次、成员 ID 是否已进入项目列表、独立续聊是否隔离，以及中途取消后能否读到中断状态。
+- `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、固定成员上限、改组前后的指派记录、私聊隔离与运行期间的改组保护。
+- `cargo test --locked -p turnraft --test teams guest_invites` 使用模拟客户端，覆盖只有主 Agent 的组、拒绝空计划、主 Agent 与三名固定成员再邀请四位子 Agent、审批过期、移出、中断和拒绝后的汇总。只测点名可用过滤器 `guest_invites::route_`，检查重复邀请与复用实例、错序和多派拦截、审批前复核、重派计入四次上限且不跳过下一步。
+- `node --test tests/team-route.test.cjs` 检查已安装客户端、实例编号、指派上限和临时成员名额。已有成员可重复点名，只有新邀请占用名额。
+- `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft group_chat inbox` 在中英文界面检查建组、编辑顺序、清除点名、保留正文、关闭自动执行、三次逐步审批及报告进度。另测临时成员授权和移出、按职责查找、最小窗口布局、审批提醒和过期处理。使用模拟客户端和通知，不发送系统通知。截图写入 `target/`，包括 `route-edit-zh.png` 和 `route-draft-zh.png`。
 
-另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，新指派使用新的默认服务，旧成员追问仍沿用原服务和线程。脚本还会检查成员写权限撤销、路径变化、并发发送、Ctrl+C 后继续和主对话隔离。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。
+安装 Codex CLI 和 Python 3.14 后，运行 `python3.14 -B scripts/check_codex_chat.py target/release/turnraft`。脚本在临时主目录中启动本机 `codex app-server` 和回环模拟服务，不使用真实凭据。检查以下行为。
+
+- 四实例按 Codex 4、2、3 的顺序回报，重启服务后能读回四个不同的原生线程。只有主 Agent 时，可在一条消息内连续邀请两人，逐次确认权限，移出后沿用原主线程。
+- 点名 `codex:2,+codex` 后，检查每次请求中最新的 `turnraft_team.requested_route`。它依次为完整列表、仅剩的新邀请和空列表。下一条未点名消息省略该字段。另测提前提问、成员收不到点名列表、错误目标与类型、多派、调换顺序后服务地址确认失效。
+- 原生续聊覆盖并发写保护、失败改派、旧记录恢复、中断和私聊隔离。两个回环服务分别核对主线程、成员指派和私聊的目标地址，验证供应商恢复、临时方案、密钥轮换和原配置未变。用 `DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文方案选择截图。
+
+在回环脚本后加 `--slow-member`，模拟成员耗时 31 秒。检查主 Agent 在原线程只总结一次、成员 ID 进入项目列表、独立续聊保持隔离，以及中途取消后仍能读到中断状态。
 
 ### 验证 New Qoder 并行调用
 
@@ -217,7 +222,7 @@ node scripts/run_ui.cjs --cli /path/to/turnraft brand
 
 用 `cargo test --test teams partial_summary` 检查缺失任务确认、改派和只读限制。`SUMMARY_SCREENSHOTS=1 node scripts/check_teams.cjs target/release/turnraft` 生成完整和部分汇总的中英文截图。`swift scripts/check_webkit.swift` 检查最小窗口的费用提示与取消操作。`scripts/check_codex_chat.py` 用本机 Codex 和回环模型验证部分汇总及追问沿用原主线程，成员未被重复调用。
 
-`cargo test --locked --test teams local_drafts` 检查草稿隔离、文件权限、外部编辑、版本冲突和删除协作组后的读取。用 `MEMBER_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft team_destination` 验证新对话、主对话和成员追问分别保存，刷新后手动恢复，接收方变化时拦截恢复。脚本使用临时目录、真实的 Turnraft CLI 和模拟的 Codex 服务，检查草稿操作没有触发模型请求或更新协作记录。
+`cargo test --locked --test teams local_drafts` 检查草稿隔离、文件权限、外部编辑、版本冲突和删除协作组后的读取。确认 `save-draft --route` 与正文共用草稿版本，默认列表隐藏正文和顺序，成员追问拒绝点名。用 `MEMBER_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft team_destination` 验证新对话、主对话和成员追问分别保存，刷新后能恢复正文和原顺序。只改顺序也要识别为修改，旧目标失效时应保留草稿并阻止发送。脚本使用临时目录、真实的 Turnraft CLI 和模拟的 Codex 服务，检查草稿操作没有触发模型请求或更新协作记录。
 
 协作测试在临时主目录以模拟客户端复现模型不可用、切换页面、恢复草稿、改派和确认。成员后续对话测试在本地模拟 12 轮追问，检查分页、文件消失、草稿引用和自动执行重置。`scripts/check_codex_chat.py` 另用本机 Codex CLI 和回环模型核验真实成员线程可读取、主会话版本不变且没有额外请求。协作列表测试使用真实的 Turnraft CLI 和模拟的 Codex 客户端，验证仅刷新选中的成员、拒绝打开账号不可见的主会话，并模拟向 macOS 发送打开请求。用 `MEMBER_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 生成中英文截图。测试通过 CLI 驱动静态前端，在独立主目录验证中英文、浅深色、最小窗口、搜索范围、命中跳转、双向分页和协作线程标识。单条复制会模拟延迟返回、另一进程同时写入、副本续聊、未列出和往返定位。批量复制检查覆盖往返复制、同源去重、原会话定位、逐条重试、预览后副本消失、目标变化、结果跳转和归档定位。API 测试使用假密钥，检查切换、原文恢复、保留外部改动、拒绝过期确认和备份跳转。快照测试会在临时主目录生成重复版本，覆盖取消、策略选择、失效预览、部分删除以及整份恢复。可用 `CHROME_BIN` 指定 Chrome 路径。
 

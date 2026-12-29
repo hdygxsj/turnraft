@@ -285,19 +285,23 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 **Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. The lead can invite up to four more subagents per chat, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. Each member receives its own assignment and can see changes in the shared workspace.
 
-**Need another perspective?** Ask the lead in the same chat, or select **Invite subagent** below the message box. Choosing a client adds an editable request to the draft. Review the message before sending it.
+**Let the lead choose a helper.** Describe the task in chat. The lead can assign a teammate or propose a new instance. Even with just a Codex lead, you can ask for a second opinion.
 
 > Invite a Claude Code subagent to audit refunds independently.
 
-The lead can also suggest a helper on its own. Check the client, role and task, then select **Invite and run**. Subagents start with read-only access by default and need approval for every assignment. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
+Check the client, role and task, then select **Invite and run**. Subagents start with read-only access by default and need approval for every assignment. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
+
+**Want to choose who goes first?** Select **Invite subagent** or the add-person icon below the composer. Choose existing members and new instances, then select **Apply order**. The draft keeps the order separate from the message. The lead can reply early or ask for clarification. Turnraft blocks out-of-order, unexpected or extra assignments. The order applies to one message. Naming someone in plain text still leaves the decision to the lead.
 
 ![Choose an existing member or a new subagent in a test workspace with simulated replies](docs/solo-helpers-en.png)
 
-**For recurring assignments**, add permanent teammates. Mix Codex, Claude Code, Qoder CLI and OpenCode or use **+** to [add another instance](docs/group-edit-en.png). For example, set up four Codex instances, grant write access only to Codex 2 and send the lead this message.
+**For recurring assignments**, add permanent teammates. Mix Codex, Claude Code, Qoder CLI and OpenCode or use **+** to [add another instance](docs/group-edit-en.png). For example, set up four Codex instances, grant write access only to Codex 2 and [select Codex 2 → Codex 3 → Codex 4](docs/route-edit-en.png). In the CLI, substitute your team ID for `TEAM_ID`.
 
-> Have Codex 2 fix duplicate coupons, Codex 3 review and Codex 4 test refunds. Summarize the results.
+```sh
+turnraft teams chat TEAM_ID "Fix duplicate coupon deductions, review discount order, then test refunds and summarize." --route codex:2,codex:3,codex:4
+```
 
-Check the member, permissions and task before approving each assignment. The lead can make up to four assignments per message, including repeat assignments to the same member. This runs your installed, signed-in CLIs and can incur charges.
+Use `--route codex:2,+claude` to assign Codex 2 first, then invite a fresh Claude Code instance. Ordered assignments require approval at each step and cannot use `--auto`. Each message allows four assignments, including repeats and reassignments after a failure. This runs your installed, signed-in CLIs and can incur charges.
 
 ![Four Codex instances in a test workspace with simulated replies](docs/group-chat-en.png)
 

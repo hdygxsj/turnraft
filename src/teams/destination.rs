@@ -231,7 +231,18 @@ impl Destination {
 
     fn scope(job: &Job, action: &Action, auto: bool, stamp: &str) -> Result<String> {
         let task = match action {
-            Action::FollowUp(text, _) => Some(text),
+            Action::FollowUp { text, route, .. } if !route.is_empty() => {
+                return digest(&(
+                    "routed-message-v1",
+                    job,
+                    job.desktop_stamp(),
+                    text,
+                    route,
+                    auto,
+                    stamp,
+                ));
+            }
+            Action::FollowUp { text, .. } => Some(text),
             Action::Approve {
                 invite: true,
                 allow_write,
@@ -262,7 +273,7 @@ impl Destination {
         auto: bool,
         confirmation: Option<&str>,
     ) -> Result<Option<Value>> {
-        if matches!(action, Action::Start) || old == Some(self) {
+        if matches!(action, Action::Start(_)) || old == Some(self) {
             ensure!(confirmation.is_none(), "Codex destination review expired");
             return Ok(None);
         }

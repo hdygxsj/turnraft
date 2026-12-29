@@ -464,6 +464,92 @@ def invite(role, task):
     return json.dumps(dict(protocol="turnraft/v1", type="invite", agent="codex", role=role, task=task))
 
 
+def routed_codex_turn():
+    group = run("create", "departure", "--workspace", str(work), "--lead", "codex",
+                "--members", "codex:2,codex:3")
+    prompt = "Verify both safety checks before departure."
+    calls = [
+        ("codex:2", "Inspect the anchor", "Anchor secured"),
+        ("codex:sub1", "Inspect the radio", "Radio working"),
+    ]
+    route = ["codex:2", "+codex"]
+    start = ["chat", group["id"], prompt, "--route"]
+    first = json.dumps(dict(protocol="turnraft/v1", type="delegate", to=calls[0][0], task=calls[0][1]))
+
+    def team_context():
+        # Prior turns remain in Codex history. Only the latest roster describes
+        # what the lead may do in response to the current input.
+        item = next(item for item in reversed(requests[-1]["input"])
+                    if item.get("name") == "turnraft_team")
+        return json.loads(item["output"])
+
+    before = len(requests)
+    assert command(*start, ",".join(route), "--auto").returncode
+    assert command(*start, ",".join(["+codex"] * 5)).returncode
+    assert len(requests) == before
+    replies.append(first)
+    current = run(*start, ",".join(route))
+    job_id, lead = current["id"], current["codex"]["id"]
+    assert current["codex_origin"] == "native"
+    assert current["chat"]["events"][0] == dict(type="user", text=prompt, route=route)
+    for n, (agent, task, report) in enumerate(calls, 1):
+        assert current["state"] == "review" and current["codex"]["id"] == lead
+        assert current["chat"]["events"][-1] == dict(type="delegate", call=n, to=agent, task=task)
+        assert len(requests) == before + 2 * n - 1 and not replies
+        assert team_context()["requested_route"] == route[n - 1:]
+        approval = ["approve", job_id, "--version", current["version"]]
+        if n == 2:
+            assert command(*approval).returncode
+            approval.append("--invite")
+        replies.extend([report, invite("Radio operator", calls[1][1]) if n == 1 else "Both checks passed"])
+        current = run(*approval)
+        assert "requested_route" not in str(requests[-2]["input"])
+        assert report in str(requests[-1]["input"])
+    assert current["state"] == "done" and current["summary"] == "Both checks passed"
+    assert team_context()["requested_route"] == []
+
+    # A clarifying question may leave the entire route unused. A later
+    # unrestricted turn must not inherit it, even in the same native thread.
+    replies.append("Which vessel?")
+    question = run("say", job_id, "Arrange another inspection", "--version", current["version"],
+                   "--route", "codex:sub1,codex:3")
+    assert question["state"] == "done" and question["summary"] == "Which vessel?"
+    assert team_context()["requested_route"] == ["codex:sub1", "codex:3"]
+    replies.append("Inspection closed")
+    result = run("say", job_id, "No further checks", "--version", question["version"])
+    assert result["codex"]["id"] == question["codex"]["id"] == lead
+    assert result["summary"] == "Inspection closed" and "requested_route" not in team_context()
+    check_native_threads(result, prompt, calls, lead_turns=5)
+    assert len(requests) == before + 7
+
+    # An otherwise valid fixed member is neither the next requested member
+    # nor a new guest. Neither mismatch may even queue a pending assignment.
+    for requested in ("codex:3,codex:2", "+codex"):
+        replies.append(first)
+        wrong = command(*start, requested)
+        assert wrong.returncode and not replies
+        failed = json.loads(wrong.stdout)
+        assert failed["state"] == "failed" and not failed["chat"].get("codex_threads")
+        assert not any(event["type"] == "delegate" for event in failed["chat"]["events"])
+    assert len(requests) == before + 9
+
+    # After the last authorized report, the lead cannot add another call.
+    replies.append(first)
+    last = run(*start, "codex:2")
+    replies.extend([calls[0][2], invite("Extra", "Unexpected assignment")])
+    extra = command("approve", last["id"], "--version", last["version"])
+    assert extra.returncode and team_context()["requested_route"] == []
+    failed = json.loads(extra.stdout)
+    assert failed["state"] == "failed" and failed["summary_reports"] == 1
+    assert set(failed["chat"]["codex_threads"]) == {"1"} and not failed["chat"].get("invites")
+    assert not replies and ports[before:] == [srv.server_port] * 12
+    assert credentials[before:] == [None] * 12
+    print("Ordered Codex routes required review, rejected wrong or extra calls and expired after one turn")
+
+
+routed_codex_turn()
+
+
 def lead_only_codex_team():
     group = run("create", "dispatch", "--workspace", str(work), "--lead", "codex")
     assert group["members"] == []
@@ -796,6 +882,9 @@ assert not review["expired"] and not review["unknown_previous"]
 confirm = ["--confirm-destination", review["token"]]
 assert blocked(*args, "--auto", *confirm)["expired"]
 assert blocked(*args[:2], "edited draft", *args[3:], *confirm)["expired"]
+routed = blocked(*args, "--route", "codex:2,+codex", *confirm)
+assert routed["expired"] and routed["token"] != review["token"]
+assert blocked(*args, "--route", "+codex,codex:2", "--confirm-destination", routed["token"])["expired"]
 settings.write_text(changed)
 review = blocked(*args, *confirm)
 assert review["expired"] and len(requests) == before

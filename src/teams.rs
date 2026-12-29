@@ -159,11 +159,18 @@ struct Job {
     codex_error: Option<String>,
 }
 enum Action {
-    Start,
-    Approve { invite: bool, allow_write: bool },
+    Start(Vec<String>),
+    Approve {
+        invite: bool,
+        allow_write: bool,
+    },
     Summarize,
     Reassign(String),
-    FollowUp(String, Option<Value>),
+    FollowUp {
+        text: String,
+        team: Option<Value>,
+        route: Vec<String>,
+    },
 }
 fn root() -> Result<PathBuf> {
     let home = dirs::home_dir().context("Missing home")?.join(".turnraft");
@@ -379,7 +386,8 @@ Assignments and results: {}"#,
         let _guard = lock(&self.team.workspace)?;
         let _active = acquire(file(&self.id, "active")?)?;
         let _roster = lock_roster(&self.team.id)?;
-        if !matches!(action, Action::Start) {
+        let starting = matches!(action, Action::Start(_));
+        if !starting {
             let latest = read_job(&self.id)?;
             ensure!(
                 digest(&latest)? == digest(&self)?,
@@ -393,7 +401,11 @@ Assignments and results: {}"#,
             ensure!(revision.is_none(), "Conversation changed, refresh first");
         }
         let current = read_team(&self.team.id)?;
-        if let Action::FollowUp(_, Some(expected)) = &action {
+        if let Action::FollowUp {
+            team: Some(expected),
+            ..
+        } = &action
+        {
             // Only a fresh user instruction can adopt the roster shown in
             // the composer. A prior delegation never inherits new permissions.
             ensure!(
@@ -408,6 +420,9 @@ Assignments and results: {}"#,
                 digest(&self.team)? == digest(&current)?,
                 "Team changed, request a fresh plan"
             );
+        }
+        if let Action::Start(route) | Action::FollowUp { route, .. } = &action {
+            self.check_route(route)?;
         }
         let summary_only = matches!(action, Action::Summarize);
         self.team.check(summary_only)?;
@@ -445,7 +460,7 @@ Assignments and results: {}"#,
                 destination::Selection::Ready(route) => *route,
             };
             // An old, unlinked chat must be published once before its first resume.
-            if self.codex.is_none() && !matches!(action, Action::Start) {
+            if self.codex.is_none() && !starting {
                 ensure!(
                     self.ready_for_codex(),
                     "Finish or cancel the previous delegation before linking this chat"
@@ -466,10 +481,10 @@ Assignments and results: {}"#,
         if self.chat.is_some() || summary_only {
             let now = chrono::Utc::now().timestamp_millis();
             self.updated = Some(now.max(self.updated.unwrap_or(self.created).saturating_add(1)));
-            match &action {
-                Action::Start => self.send(self.task.clone(), auto)?,
-                Action::FollowUp(text, _) => self.send(text.clone(), auto)?,
-                Action::Approve { allow_write, .. } => self.admit_guest(*allow_write)?,
+            match action {
+                Action::Start(route) => self.send(self.task.clone(), auto, route)?,
+                Action::FollowUp { text, route, .. } => self.send(text, auto, route)?,
+                Action::Approve { allow_write, .. } => self.admit_guest(allow_write)?,
                 Action::Summarize => {}
                 Action::Reassign(_) => unreachable!(),
             }
@@ -481,11 +496,10 @@ Assignments and results: {}"#,
             if self.chat.is_some() {
                 return self.converse(&stop, native);
             }
-            let planning = matches!(action, Action::Start);
-            if planning {
+            if starting {
                 self.plan(&stop)?;
             }
-            if !planning || auto {
+            if !starting || auto {
                 self.work(&stop)?;
             }
             Ok(())
@@ -560,15 +574,29 @@ pub fn run(req: &Value) -> Result<Value> {
         );
         Ok(text.into())
     };
+    let action = param("action")?;
+    if matches!(action, "drafts" | "save-draft" | "remove-draft") {
+        return drafts::run(req);
+    }
+    let targets: Vec<String> = req
+        .get("route")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("Invalid route: expected a list of targets")?
+        .unwrap_or_default();
+    if !targets.is_empty() {
+        ensure!(matches!(action, "chat" | "say"), "Invalid route: chat only");
+        ensure!(req["auto"] != true, "Invalid route: incompatible with auto");
+        bridge::check_route_syntax(&targets)?;
+    }
     // The persisted record and the independently owned Codex rollout can
     // change separately. Polls compare the cheap record part and file stamp.
     let version = req["version"].as_str().unwrap_or_default();
     let (record, revision) = version
         .split_once('.')
         .map_or((version, None), |(a, b)| (a, Some(b)));
-    match param("action")? {
+    match action {
         "list" => list(),
-        "drafts" | "save-draft" | "remove-draft" => drafts::run(req),
         "save" => {
             let mut data = req["team"].clone();
             let _roster = if data["id"].is_null() {
@@ -626,7 +654,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 summary: String::new(),
                 error: String::new(),
             }
-            .execute(Action::Start, req["auto"] == true, None, None)
+            .execute(Action::Start(targets), req["auto"] == true, None, None)
         }
         "codex-check" => {
             let id = param("id")?;
@@ -732,7 +760,11 @@ pub fn run(req: &Value) -> Result<Value> {
                 "Conversation changed or busy, refresh first"
             );
             job.execute(
-                Action::FollowUp(message()?, req.get("team").cloned()),
+                Action::FollowUp {
+                    text: message()?,
+                    team: req.get("team").cloned(),
+                    route: targets,
+                },
                 req["auto"] == true,
                 req["confirm_destination"].as_str(),
                 revision,

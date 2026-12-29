@@ -24,7 +24,7 @@ async function check(browser, en) {
   fs.mkdirSync(join(home, ".codex"));
   const name = text("书店结算", "Bookstore checkout");
   const roles = en ? ["Coordinate", "Fix", "Review", "Test"] : ["统筹", "修复", "复核", "测试"];
-  const request = text("请让 Codex 2 修复重复扣券，Codex 3 复核，Codex 4 验证退款，再汇总。", "Have Codex 2 fix duplicate coupons, Codex 3 review and Codex 4 test refunds. Summarize the results.");
+  const request = text("先修复重复扣券，再复核折扣顺序，最后验证退款并汇总。", "Fix duplicate coupon deductions, review discount order, then test refunds and summarize.");
   const tasks = en
     ? ["Fix duplicate deductions.", "Check the deduction order.", "Verify partial refunds."]
     : ["修复优惠券重复抵扣。", "复核优惠券与会员折扣的顺序。", "验证部分退款的计算。"];
@@ -77,6 +77,7 @@ async function check(browser, en) {
       console.log(reports[input.call - 1]);
     } else {
       const received = input.history.events.filter(e => e.type === "report");
+      if (JSON.stringify(input.requested_route) !== JSON.stringify(agents.slice(received.length+1))) process.exit(8);
       if (received.some((e, i) => e.from !== agents[i + 1] || e.text !== reports[i])) process.exit(3);
       const n = received.length;
       const decision = n === 3 ? {type: "reply", text: answer}
@@ -101,6 +102,7 @@ async function check(browser, en) {
     if (cmd === "sessions") return { sessions: [], unreadable: 0 };
     if (cmd !== "desk_request" || args.req.op !== "teams") return {};
     const {action, team, id, task, version, auto} = args.req;
+    const route = args.req.route ? ["--route", args.req.route.join(",")] : [];
     if (action === "save") {
       if (mode === "solo") {
         assert.equal(team.lead, "codex");
@@ -147,13 +149,15 @@ async function check(browser, en) {
     if (action === "chat") {
       assert.equal(id, saved.id);
       assert.equal(auto, mode === "invite");
-      return cli("chat", id, task, ...(auto ? ["--auto"] : []));
+      if (mode === "create") assert.deepEqual(args.req.route, agents.slice(1));
+      if (mode === "solo") assert.deepEqual(args.req.route, ["+claude"]);
+      return cli("chat", id, task, ...route, ...(auto ? ["--auto"] : []));
     }
     if (action === "approve") return cli("approve", id, "--version", version,
       ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : []));
     if (action === "dismiss") return cli("dismiss", id, "--member", args.req.member, "--version", version);
     if (action === "cancel") return cli("cancel", id, "--version", version);
-    if (action === "say") return cli("say", id, task, "--version", version, ...(auto ? ["--auto"] : []));
+    if (action === "say") return cli("say", id, task, "--version", version, ...route, ...(auto ? ["--auto"] : []));
     throw Error("Unexpected request: " + action);
   });
   await page.addInitScript(() => { window.__TAURI__ = { core: {invoke: window.bridge} }; });
@@ -192,6 +196,25 @@ async function check(browser, en) {
   await shot("group-edit");
   await editor.locator("button.primary").click();
   await page.fill(".team-input", request);
+  const auto = page.locator(".team-buttons input");
+  const choose = page.locator(".team-recipients[open]");
+  const applyOrder = choose.locator("button.primary");
+  const slots = choose.locator(".team-route-order li");
+  const strip = page.locator(".team-route-strip");
+  await auto.check();
+  await page.click(".team-request-draft");
+  for (const id of ["codex:3", "codex:2", "codex:4", "codex:3"])
+    await choose.locator('[data-member="' + id + '"]').click();
+  assert.equal(await choose.locator(".team-recipient:enabled").count(), 0);
+  await slots.last().locator('[data-move="0"]').click();
+  await slots.nth(1).locator('[data-move="-1"]').click();
+  assert.deepEqual(await slots.locator("b").allTextContents(), ["Codex 2", "Codex 3", "Codex 4"]);
+  await shot("route-edit");
+  await applyOrder.click();
+  assert(!(await auto.isChecked()) && await auto.isDisabled());
+  assert(!(await page.getByRole("button", {name:text("生成分工","Plan task")}).count()));
+  assert.equal(await page.locator(".team-input").inputValue(), request);
+  await shot("route-draft");
   await page.click(".team-buttons .primary");
   for (let i = 1; i <= 3; i++) {
     const call = page.locator('.team-call[data-call="' + i + '"]');
@@ -207,16 +230,24 @@ async function check(browser, en) {
   const completed = cli("show", cli("list").jobs[0].id);
   assert.equal(completed.codex_error, undefined);
   assert.equal(completed.codex_origin, "copy");
+  assert.deepEqual(completed.chat.events[0], {type:"user", text:request, route:agents.slice(1)});
+  assert((await page.locator(".team-route-turn").innerText()).includes("3/3"));
+  assert(!(await strip.isVisible()));
   assert.deepEqual(calls(), ["codex", "codex:2", "codex", "codex:3", "codex", "codex:4", "codex"]);
   assert.deepEqual(await page.locator(".team-call-preview").allInnerTexts(), reports);
   await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
   await shot("group-chat");
-  const auto = page.locator(".team-buttons input");
   await auto.check();
   await page.click(".team-request-draft");
   await page.click('[data-member="codex:2"]');
+  await applyOrder.click();
   assert.equal(await auto.isChecked(), false);
-  assert((await page.locator(".team-input").inputValue()).includes("codex:2"));
+  assert.equal(await page.locator(".team-input").inputValue(), "");
+  assert((await strip.innerText()).includes("Codex 2"));
+  await strip.locator("button").click();
+  await slots.first().locator('[data-move="0"]').click();
+  await applyOrder.click();
+  assert(!(await strip.isVisible()) && await auto.isEnabled() && !(await auto.isChecked()));
   await page.fill(".team-input", "");
   assert.equal(calls().length, 7);
   await page.setViewportSize({width: 820, height: 540});
@@ -365,7 +396,6 @@ async function check(browser, en) {
   await save.click();
   const box = page.locator(".team-compose .team-input");
   const pick = page.locator(".team-request-draft");
-  const choose = page.locator(".team-recipients[open]");
   await pick.waitFor();
   assert.equal(await page.locator(".team-roster .badge").count(), 1);
   assert.equal(await page.locator(".team-buttons input").count(), 0);
@@ -379,8 +409,10 @@ async function check(browser, en) {
   assert.equal(await box.inputValue(), draft);
   await pick.click();
   await choose.locator("[data-invite=claude]").click();
+  await applyOrder.click();
   const requestDraft = await box.inputValue();
-  assert(requestDraft.includes("Claude Code") && requestDraft.startsWith(draft));
+  assert.equal(requestDraft, draft);
+  assert((await strip.innerText()).includes("Claude Code"));
   assert.equal(calls().length, 14);
   await shot("solo-draft");
   await page.click(".team-buttons .primary");
@@ -402,16 +434,28 @@ async function check(browser, en) {
   await pick.click();
   const again = choose.locator('[data-member="claude:sub1"]');
   assert((await again.innerText()).includes(invite.role));
+  await again.click();
+  await choose.locator("[data-invite=codex]").click();
   await page.locator(".team-overview").evaluate(node => { node.parentNode.scrollTop = 0; });
   await shot("solo-helpers");
   await page.setViewportSize({width:820, height:540});
   await page.emulateMedia({colorScheme:"dark"});
   await noOverflow(".team-recipients .desk-body");
   await shot("solo-compact");
-  await again.click();
-  assert((await box.inputValue()).includes("claude:sub1"));
+  await slots.last().locator('[data-move="0"]').click();
+  await applyOrder.click();
+  assert((await strip.innerText()).includes("Claude Code"));
   assert((await box.inputValue()).includes(result));
   assert.equal(calls().length, 17);
+  await page.click(".team-buttons .primary");
+  await pending.waitFor();
+  assert.equal(calls().length, 18);
+  await pending.locator("button.primary").click();
+  await page.locator(".team-answer").nth(1).waitFor();
+  assert.deepEqual(calls().slice(17), ["codex", "claude:sub1", "codex"]);
+  assert(!(await strip.isVisible()));
+  await noOverflow(".team-chat");
+  await shot("route-compact");
   console.log(lang, "lead-only creation, client switch, invite drafts, role search and re-use passed");
   assert.deepEqual(errors, []);
   await page.close();

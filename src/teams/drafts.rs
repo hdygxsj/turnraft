@@ -25,6 +25,10 @@ struct Draft {
     target: Target,
     name: String,
     text: String,
+    // A route is unsent content, not part of the draft's stable storage key.
+    // Omit empty routes so older draft versions still match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    route: Vec<String>,
     updated: i64,
     nonce: Uuid,
 }
@@ -74,8 +78,10 @@ impl Draft {
         let meta = path.symlink_metadata()?;
         ensure!(meta.is_file() && meta.len() <= 256 * 1024, INVALID);
         let draft: Self = serde_json::from_slice(&fs::read(path)?).context(INVALID)?;
+        bridge::check_route_syntax(&draft.route).context(INVALID)?;
         ensure!(
             digest(&draft.target)? == id
+                && (draft.route.is_empty() || draft.target.call.is_none())
                 && !draft.text.trim().is_empty()
                 && draft.text.len() <= LIMIT,
             INVALID
@@ -87,6 +93,9 @@ impl Draft {
         let mut data = json!({"id":id,"target":self.target,"name":self.name,"updated":self.updated,"version":digest(self)?});
         if include_text {
             data["text"] = json!(self.text);
+            if !self.route.is_empty() {
+                data["route"] = json!(self.route);
+            }
         }
         Ok(data)
     }
@@ -155,6 +164,16 @@ pub(super) fn run(req: &Value) -> Result<Value> {
     if let Some(expected) = req.get("target") {
         ensure!(json!(target) == *expected, TARGET);
     }
+    let route: Vec<String> = req
+        .get("route")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context(INVALID)?
+        .unwrap_or_default();
+    ensure!(route.is_empty() || target.call.is_none(), TARGET);
+    // Saving local work requires no installed client. Live membership and
+    // capacity are checked when the draft is restored and again on send.
+    bridge::check_route_syntax(&route)?;
     let key = digest(&target)?;
     let p = path(&dir, &key)?;
     if p.try_exists()? {
@@ -166,6 +185,7 @@ pub(super) fn run(req: &Value) -> Result<Value> {
         target,
         name: team.name,
         text: text.to_owned(),
+        route,
         updated: chrono::Utc::now().timestamp_millis(),
         nonce: Uuid::new_v4(),
     };

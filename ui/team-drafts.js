@@ -37,20 +37,23 @@ const TeamDrafts = (() => {
       "Original chat or member unavailable. You can still copy the text here.",
     );
 
-  function update(t, name, text) {
-    if (text) pending.set(key(t), { target: t, name, text, updated: Date.now() });
+  const sameRoute = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+  const identical = (a, b) => !!a && !!b && a.text === b.text && sameRoute(a.route, b.route);
+
+  function update(t, name, text, route) {
+    if (text || route.length) pending.set(key(t), { target: t, name, text, route: [...route], updated: Date.now() });
     else pending.delete(key(t));
   }
 
   // A successful send can only remove the exact snapshot that was saved
   // or restored in this window. Never delete an unseen or edited version.
-  async function sent(t, text) {
+  async function sent(t, text, route) {
     const k = key(t);
     const item = pending.get(k);
-    if (item?.text.trim() !== text) return;
+    if (item?.text.trim() !== text || !sameRoute(item.route, route)) return;
     pending.delete(k);
     const snapshot = saved.get(k);
-    if (!snapshot || snapshot.text !== item.text) return;
+    if (!identical(snapshot, item)) return;
     try {
       await drop(snapshot);
       if (saved.get(k) === snapshot) saved.delete(k);
@@ -59,10 +62,13 @@ const TeamDrafts = (() => {
     }
   }
 
-  function preview(text) {
-    const value = el("pre", "draft-text", text);
+  function preview(item) {
+    const value = el("pre", "draft-text", item.text);
     value.tabIndex = 0;
-    return value;
+    if (!item.route?.length) return value;
+    const wrap = el("div");
+    wrap.append(TeamRoute.summary(item.route), value);
+    return wrap;
   }
 
   async function save(item, done) {
@@ -70,7 +76,7 @@ const TeamDrafts = (() => {
     const t = item.target;
     const d = sheet(txt("保存草稿到本机", "Save draft locally"));
     d.d.classList.add("draft-save");
-    d.body.append(row(label(t), t.workspace), preview(item.text));
+    d.body.append(row(label(t), t.workspace), preview(item));
     if (new TextEncoder().encode(item.text).length > 32768) {
       d.error.textContent = txt(
         "请先将草稿缩短到 32 KiB 以内。",
@@ -86,11 +92,11 @@ const TeamDrafts = (() => {
       return;
     }
     if (!d.d.open) return;
-    if (existing && existing.text !== item.text) {
+    if (existing && !identical(existing, item)) {
       const details = el("details");
       details.append(
         el("summary", "", txt("即将替换的已保存内容", "Saved text that will be replaced")),
-        preview(existing.text),
+        preview(existing),
       );
       d.body.append(details);
     }
@@ -115,9 +121,10 @@ const TeamDrafts = (() => {
             call: t.call,
             target: t,
             text: item.text,
+            ...(item.route?.length ? { route: item.route } : {}),
             version: existing?.version,
           });
-          saved.set(key(t), { ...result, text: item.text });
+          saved.set(key(t), { ...result, text: item.text, route: item.route });
           d.close();
           await done();
         } catch (err) {
@@ -135,10 +142,11 @@ const TeamDrafts = (() => {
   function bind(box, team, t) {
     bindings.set(box, key(t));
     box.value = current(t)?.text ?? "";
+    box.teamRoute = [...(current(t)?.route || [])];
     const control = button("", () => save(current(t), refresh));
     control.classList.add("draft-button");
     function refresh() {
-      const same = Boolean(box.value && saved.get(key(t))?.text === box.value);
+      const same = identical(saved.get(key(t)), {text: box.value, route: box.teamRoute});
       control.disabled = !box.value.trim() || same;
       control.replaceChildren(icon(same ? "check" : "draft"));
       control.title = same
@@ -147,7 +155,7 @@ const TeamDrafts = (() => {
       control.setAttribute("aria-label", control.title);
     }
     box.addEventListener("input", () => {
-      update(t, team.name, box.value);
+      update(t, team.name, box.value, box.teamRoute);
       refresh();
     });
     box.addEventListener("keydown", (e) => {
@@ -206,6 +214,7 @@ const TeamDrafts = (() => {
       throw Error(unavailable());
     }
     if (item.version) saved.set(key(t), item);
+    box.teamRoute = [...(item.route || [])];
     box.value = item.text;
     box.dispatchEvent(new Event("input", { bubbles: true }));
     const auto = area().querySelector(".team-compose input[type=checkbox]");
@@ -217,7 +226,7 @@ const TeamDrafts = (() => {
 
   function confirmAction(title, item, actionLabel, fn) {
     const d = sheet(title);
-    d.body.append(row(label(item.target), item.target.workspace), preview(item.text));
+    d.body.append(row(label(item.target), item.target.workspace), preview(item));
     d.actions(actionLabel, async () => {
       try {
         await fn();
@@ -248,7 +257,7 @@ const TeamDrafts = (() => {
       }
       if (!drawer.d.open) return;
       for (const item of disk) {
-        if (items.get(key(item.target))?.text === item.text) items.delete(key(item.target));
+        if (identical(items.get(key(item.target)), item)) items.delete(key(item.target));
       }
       const rows = disk.concat([...items.values()]).sort((a, b) => b.updated - a.updated);
       drawer.body.replaceChildren();
@@ -278,10 +287,10 @@ const TeamDrafts = (() => {
         const hint = [item.name, t.workspace, t.run?.slice(0, 8)].filter(Boolean).join(" · ");
         const info = el("div", "draft-project", hint);
         info.title = hint;
-        const text = preview(item.text);
+        const text = preview(item);
         const edit = button(txt("继续编辑", "Continue editing"), async () => {
           const other = current(t);
-          if (other && other.text !== item.text)
+          if (other && !identical(other, item))
             return confirmAction(
               txt("替换输入框里的内容？", "Replace the current text?"),
               other,
@@ -297,7 +306,7 @@ const TeamDrafts = (() => {
             copy.textContent = txt("已复制", "Copied");
           } catch {
             const range = document.createRange();
-            range.selectNodeContents(text);
+            range.selectNodeContents(text.querySelector(".draft-text") || text);
             window.getSelection().removeAllRanges();
             window.getSelection().addRange(range);
             drawer.error.textContent = txt(
@@ -307,7 +316,7 @@ const TeamDrafts = (() => {
           }
         });
         const remove = button(item.version ? txt("删除", "Delete") : txt("丢弃", "Discard"), () => {
-          const same = current(t)?.text === item.text;
+          const same = identical(current(t), item);
           const title = !item.version
             ? txt("丢弃未保存的草稿？", "Discard unsaved draft?")
             : same
@@ -321,10 +330,12 @@ const TeamDrafts = (() => {
               await drop(item);
               saved.delete(key(t));
             }
-            if (same && current(t)?.text === item.text) {
+            if (same && identical(current(t), item)) {
               pending.delete(key(t));
               const active = area().querySelector(".team-input");
-              if (active && bindings.get(active) === key(t) && active.value === item.text) {
+              if (active && bindings.get(active) === key(t) &&
+                  identical({text: active.value, route: active.teamRoute}, item)) {
+                active.teamRoute = [];
                 active.value = "";
                 active.dispatchEvent(new Event("input", { bubbles: true }));
                 const auto = area().querySelector(".team-compose input[type=checkbox]");

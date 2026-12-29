@@ -31,14 +31,14 @@ turnraft demo --language zh --from claude --json
 
 ![协作组配置，使用临时目录与模拟客户端](team-edit.png)
 
-**想让固定成员都参与？** 组内除了主 Agent 还有固定成员时，新对话会显示「生成分工」。主 Agent 会给每位固定成员各分配一个任务。确认执行后，成员依次收到原始需求、自己的任务和此前成员的任务与报告。若只想把一项工作交给特定成员，直接给主 Agent 发消息，成员只收到各自的指派。两种方式都共享工作区文件。
+**想让固定成员都参与？** 组内除了主 Agent 还有固定成员时，新对话会显示「生成分工」。主 Agent 会给每位固定成员各分配一个任务。确认执行后，成员依次收到原始需求、自己的任务和此前成员的任务与报告。若要自己选人或排顺序，请在对话里[按顺序点名](#按顺序点名)。对话中的成员只收到各自的指派和职责。两种方式都共享工作区文件。
 
 **已安装的 CLI 不见了？** 编辑组时可以移除不可用的实例，原主 Agent 被移除后需另选一位。执行期间请先等待任务结束或停止任务，再修改或删除该组。
 
 ### 和主 Agent 对话
 
 1. 输入消息，点「发给 Codex」或按 ⌘ / Ctrl + Enter。主 Agent 可以直接回答、向你提问，或只指派需要的成员。
-2. 展开指派，检查目标、权限与任务，点「确认指派」。可以直接发新消息替换待确认的任务。勾选「本轮自动执行指派」仅对本条消息生效。
+2. 展开指派，检查目标、权限与任务，点「确认指派」。可以直接发新消息替换待确认的任务。未点名时，可勾选「本轮自动执行指派」，仅对本条消息中的固定成员生效。
 3. 成员回报后，主 Agent 可以继续派给同一人、换一位成员复核，或给你答复。每条消息最多指派四次。左栏「协作记录」可以继续之前的对话。
 4. Turnraft 用 [turnraft/v1](bridge.md) 传递指派和回报。同一客户端的多个实例共用登录配置，职责与可写权限分别设置。
 
@@ -46,17 +46,52 @@ turnraft demo --language zh --from claude --json
 
 长对话先显示最近 80 条，向上滚动后点「加载更早消息」。每次加载 80 条，一次指派和对应报告放在一起。切换页面时未发送的草稿保留在当前应用进程中。
 
+### 按顺序点名
+
+从 0.123.0 起，可以为**一条消息**指定谁先做、谁后做。只在正文里写「请让 Codex 2 先做」时，主 Agent 仍可自行分工。要约束分工顺序，请在桌面端设置「指派顺序」，或在命令行加 `--route`。
+
+例如，输入「先修复重复扣券，再复核折扣顺序，最后验证退款并汇总」，然后按下面的步骤操作。
+
+1. 点输入框旁的人形加号，在「指派给现有成员」里依次选 Codex 2、Codex 3、Codex 4。可以重复选择同一位成员。要临时加人，就从「邀请子 Agent」里选客户端。即使选同一款客户端，每次批准邀请也会创建新实例。
+2. 用上下箭头调整顺序，点「应用顺序」。这一步只更新[输入框里的草稿](route-draft-zh.png)，保留正文。发送前可点「编辑」，移除全部条目后点「清除点名」即可恢复自由分工。
+3. 点「发给 Codex」。主 Agent 提出每一步的具体任务，由你逐次确认。收到报告后，主 Agent 才能提出下一步。消息旁的「已回报」显示实际收到的报告数。
+
+![给 Codex 2、3、4 排定修复、复核和测试顺序，使用临时工作区和模拟客户端](route-edit-zh.png)
+
+**主 Agent 可以提前提问或答复。** 这会结束本轮，剩余步骤不会自动延续到下一条消息。如果主 Agent 跳过下一位、把邀请换成已有成员，或在列表结束后继续派活，Turnraft 会在启动该成员前拦截并停止本轮。先前的报告和文件改动会保留。要继续时，请在新消息中重新选择剩余步骤。
+
+命令行示例中，组里已有 `codex:2`，还要临时邀请一位 Claude Code。先用 `teams list` 找到组的 `id`，替换 `TEAM_ID`。
+
+```sh
+turnraft teams chat TEAM_ID "先检查退款重试，再独立复核结果" --route 'codex:2,+claude'
+```
+
+只有返回 `state: "review"` 时才需要审批。用返回的对话 `id` 替换 `RUN_ID`，每次用 `turnraft teams show RUN_ID` 核对当前任务和最新的 `version`。固定成员用第一条命令，收到下一步邀请后再用第二条。
+
+```sh
+turnraft teams approve RUN_ID --version FIRST_VERSION
+turnraft teams approve RUN_ID --version SECOND_VERSION --invite
+```
+
+已有成员用完整 ID，临时邀请用 `+` 加客户端名。支持 `+codex`、`+claude`、`+qoder-cli`、`+opencode`。用英文逗号分隔，逗号后不加空格。
+
+要再次指派刚加入的成员，请在它加入后从 `chat.guests` 取实际 ID。不能在同一条消息里预填尚未分配的编号。假如它的 ID 是 `claude:sub1`，可在原对话中这样点名。
+
+```sh
+turnraft teams say RUN_ID "再核对一下部分退款" --version VERSION --route 'claude:sub1'
+```
+
+每条消息最多四次指派，包含新邀请的首项任务和[手动重派](#成员执行失败后重新指派)。点名时不能同时使用 `--auto` 或「生成分工」。发送前 Turnraft 会核对成员、可用客户端和子 Agent 名额。
+
 ### 邀请子 Agent
 
 从 0.121.0 起，在「协作」里直接给主 Agent 发消息。例如，在已有四位 Codex 的群聊里提出以下要求。
 
 > 请邀请一个 Claude Code 子 Agent，单独核对退款流程。
 
-也可以先写下任务，再点输入框旁的「邀请子 Agent」或人形加号。选择已经在场的成员会请求主 Agent 再次指派，选择「邀请子 Agent」下的客户端会请求新实例。两者都只会[把请求写进草稿](solo-draft-zh.png)，保留原文并关闭自动执行。点击发送后，主 Agent 再根据需求提出分工。
+普通对话中，主 Agent 可以自行提议邀请。成员也能在报告中建议增援。需要指定客户端时，点输入框旁的「邀请子 Agent」或人形加号，选客户端，再点「应用顺序」。[查看只有主 Agent 时的邀请草稿](solo-draft-zh.png)。
 
-![已有成员和可邀请的客户端，使用测试工作区和模拟回复](solo-helpers-zh.png)
-
-主 Agent 遇到缺少的分工时也能主动邀请。成员可以在报告中建议增援，是否发起邀请由主 Agent 决定。新成员可以使用另一款客户端，也可以是同款客户端的新实例。每个对话同时最多有四位子 Agent。每条用户消息最多四次指派，包含邀请时的第一个任务。成员依次在同一个工作区执行。
+每个对话同时最多有四位子 Agent，不占固定成员名额。成员依次在同一个工作区执行。邀请只在首次批准后生效。
 
 1. 在[邀请卡片](guest-invite-zh.png)核对客户端、职责和任务。默认只读。确认需要改文件时，勾选「允许它在本次对话中修改工作区文件」。
 2. 点「邀请并执行」。点「拒绝邀请」会停止本轮，不会启动这位成员。若已有其他成员交回报告，仍可选择「汇总已有报告」。
@@ -69,7 +104,7 @@ turnraft demo --language zh --from claude --json
 
 ```sh
 turnraft teams create review --workspace "$PWD" --lead codex
-turnraft teams chat TEAM_ID "请邀请一个 Claude Code 子 Agent，单独核对退款流程。"
+turnraft teams chat TEAM_ID "单独核对退款流程" --route '+claude'
 ```
 
 用 `turnraft teams show RUN_ID` 查看邀请和最新的 `version`。以下命令分别用于批准、拒绝和移出，请按需选择。执行时替换对话 ID、当前版本和实际成员编号。
@@ -84,12 +119,13 @@ turnraft teams dismiss RUN_ID --member claude:sub1 --version VERSION
 
 ### 保存和恢复协作草稿
 
-在新对话、主对话或成员追问框中输入文字，按 ⌘ S 或 Ctrl S，也可以点发送按钮旁的保存图标。核对收件人、项目目录和正文后再点「保存草稿」。每条草稿最多 32 KiB。保存只记录当次内容，修改后请再次保存。
+在新对话、主对话或成员追问框中输入文字，按 ⌘ S 或 Ctrl S，也可以点发送按钮旁的保存图标。核对收件人、项目目录、正文和指派顺序后再点「保存草稿」。正文不能为空，最多 32 KiB。新对话和主对话会一起保存正文和点名顺序。只改顺序也要再次保存。成员追问直接发给该成员，不能点名。
 
 ![新对话、成员和主对话分别保存的三条草稿，使用测试工作区和模拟对话](drafts-zh.png)
 
 - **仅本次**。切换页面或关闭成员窗口后仍可继续输入。退出应用前，请保存需要保留的内容。
 - **已保存**。重启后点「协作 → 草稿箱 → 继续编辑」。恢复时会核对工作区、主 Agent、原协作记录以及成员的指派编号和原生会话 ID。若输入框已有不同内容，会先询问是否替换。恢复不会发送消息，也不会勾选自动执行。
+- **点名对象已变**。恢复后如果点名的成员已移出、客户端不可用或邀请名额不足，草稿会保留原来的顺序。点「编辑」调整或清除点名后再发送。
 - **草稿无法恢复**。协作组已删除、工作区或主 Agent 已更换、成员被移除，或者原会话不可用时，仍可以复制文字。请自行核对新的收件人。删除协作组会保留本机草稿。
 - **发送和删除**。桌面端成功发送后会清理本窗口保存或恢复的相同版本。内容已修改、其他窗口更新过，或发送未确认成功时，本机保存的版本会保留。中断后请先核对会话，避免重复发送。需要手动清理时，在草稿箱点「删除」或「丢弃」。
 
@@ -98,14 +134,14 @@ turnraft teams dismiss RUN_ID --member claude:sub1 --version VERSION
 ```sh
 turnraft teams drafts
 turnraft teams drafts --text
-turnraft teams save-draft TEAM_ID < message.txt
-turnraft teams save-draft TEAM_ID --run RUN_ID < message.txt
+turnraft teams save-draft TEAM_ID --route 'codex:2,+claude' < message.txt
+turnraft teams save-draft TEAM_ID --run RUN_ID --route 'claude:sub1' < message.txt
 turnraft teams save-draft TEAM_ID --run RUN_ID --call 1 < message.txt
 turnraft teams save-draft TEAM_ID --version VERSION < revision.txt
 turnraft teams remove-draft DRAFT_ID --version VERSION
 ```
 
-`drafts` 默认只列出标识、接收方、项目目录、时间等信息。`--text` 会输出未脱敏的草稿全文。每个收件位置仅保存一个版本，覆盖或删除必须带上该条记录最新的 `version`。命令行保存和读取草稿不会启动 Agent。
+`drafts` 默认隐藏正文和点名顺序。`drafts --text` 会输出未脱敏的全文和已保存的 `route`。每个收件位置仅保存一个版本，覆盖或删除必须带上该条**草稿**最新的 `version`。覆盖时省略 `--route` 会清除原顺序。`--call` 和 `--route` 不能同时使用。命令行保存和读取草稿不会启动 Agent。
 
 ### 查找协作记录
 
@@ -230,9 +266,9 @@ turnraft teams member-history RUN_ID --call 2 --before 11
 
 ![用临时目录和模拟客户端演示失败后改派给 Codex 2](team-reassign.png)
 
-重新指派计入本轮四次上限，并关闭本轮自动指派。修改了协作组成员或权限后，需发送新指令。主 Agent 汇总失败时不会重跑已经返回结果的成员。
+重新指派计入本轮四次上限，并关闭本轮自动指派。点名时，手动重派只替换失败的那一步，原任务不变，下一位仍按原顺序等待。例如，第一步失败后改派成功，已经用掉两次指派，本轮最多还能执行两步。额度用完后，请用新消息安排剩余工作。修改了协作组成员或权限后，需发送新指令。主 Agent 汇总失败时不会重跑已经返回结果的成员。
 
-命令行先用 `teams show` 查看 `reassignable_call` 和 `version`。第二步会返回新版本号，确认时请使用它。
+命令行先用 `teams show` 查看 `reassignable_call` 和 `version`。第二步会返回新版本号，确认时请使用它。可以改派给固定成员或仍在本对话中的子 Agent，后者审批时要加 `--invite`。
 
 ```sh
 turnraft teams show RUN_ID
@@ -279,7 +315,7 @@ turnraft teams summarize RUN_ID --version VERSION --skip-call 2
 
 - **换了地址**。同一个供应商标识可以指向另一个 API。继续对话可能把历史消息、工具调用和结果发送给新服务。弹窗仅展示协议、主机和端口。若主机相同但配置发生了变化，请检查完整地址和供应商标识。
 - **换了默认供应商**。Codex 可能继续用原供应商恢复主会话，单独启动的 Codex 成员则使用当前默认服务。请核对两者。原供应商缺失时，可按下方说明临时使用已保存的方案。无法匹配时，请先恢复原配置或新建对话。
-- **确认后仍被拦下**。确认只针对当前会话版本、消息或指派、成员权限、自动执行选项和目标服务。若这些信息或原生会话文件发生了变化，请重新核对。没有自动重发。
+- **确认后仍被拦下**。确认只针对当前会话版本、消息或指派、点名顺序、成员权限、自动执行选项和目标服务。即使正文不变，调换点名顺序也需要重新确认。若原生会话文件发生变化，请重新核对。没有自动重发。
 - **命令行**。`teams say`、`teams approve` 或 `teams summarize` 返回 `state: "destination_review"` 并以非零状态退出时，检查 `destination_review` 的 `previous`、`current`、`pinned` 和 `default_origin`。确认后在原命令末尾追加 `--confirm-destination TOKEN`，用 `destination_review.token` 替换 `TOKEN`。保留原来的 `--version`。
 
 这些检查仅覆盖从 Turnraft 发起的 Codex 原生协作对话。其他客户端、旧版单向复制模式和独立的一次性计划各自使用其服务配置。
@@ -441,9 +477,9 @@ turnraft teams say RUN_ID "上次核对了什么？" --version NEW_VERSION
 ```sh
 turnraft teams list
 turnraft teams create pair --workspace "$PWD" --lead codex --members codex:2 --write codex:2 --role codex:2=开发
-turnraft teams chat TEAM_ID "让第二个 Codex 给购物车补回归测试"
+turnraft teams chat TEAM_ID "给购物车补回归测试" --route 'codex:2'
 turnraft teams approve RUN_ID --version VERSION
-turnraft teams say RUN_ID "再让它复查测试覆盖" --version LATEST_VERSION --auto
+turnraft teams say RUN_ID "复查测试覆盖，按需分工" --version LATEST_VERSION --auto
 
 turnraft teams create review --workspace "$PWD" --lead codex --members claude,opencode --write codex --role claude=逻辑审查 --role opencode=测试建议
 turnraft teams plan TEAM_ID "检查购物车和结算页的折扣计算"
