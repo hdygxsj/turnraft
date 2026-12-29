@@ -200,17 +200,6 @@ function changeDetails(plan) {
       );
   }
   if (plan.diff) block.append(el("pre", "desk-code", plan.diff));
-  if (plan.removes)
-    block.append(
-      el(
-        "p",
-        "problem",
-        txt(
-          "此版本没有该文件。恢复将移除当前文件。",
-          "This version removes the current file.",
-        ),
-      ),
-    );
   return block;
 }
 function layoutName(value) {
@@ -304,7 +293,7 @@ async function confirmChange(req, parent) {
     el(
       "p",
       "desk-meta",
-      txt(
+      req.op === "edit" ? txt("写入前自动备份。上方显示文件原文差异。", "A snapshot is saved first. The diff shows file text.") : txt(
         "写入前自动备份。配置值已隐藏，变更可能影响工具权限或连接地址。",
         "A snapshot is saved first. Hidden settings may change access or endpoints.",
       ),
@@ -467,13 +456,15 @@ async function extensions(request) {
           display: text => text.split(" · ")[0] },
       ));
     }
-    if (history) {
-      const catalog = await desk({ ...base, op: "backups" });
-      if (request !== toolRequest) return;
-      a.append(el("p", "desk-path", catalog.path));
-      showBackups(base, controls, catalog);
-      return;
-    }
+  }
+  // A broken MCP file must not prevent opening its backups. Only the
+  // Cursor rules picker needs a directory listing before the catalog.
+  if (history && !(app === "cursor" && kind === "rules")) {
+    const catalog = await desk({ ...base, op: "backups" });
+    if (request !== toolRequest) return;
+    a.append(el("p", "desk-path", catalog.path));
+    showBackups(base, controls, catalog);
+    return;
   }
   const doc = await desk({ ...base, op: "get" });
   if (request !== toolRequest) return;

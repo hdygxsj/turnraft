@@ -62,6 +62,7 @@ async function check(browser, en) {
       env: { HOME: home, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
       timeout: 12000,
+      stdio: "pipe",
     });
     assert(!result.includes("private-fixture"));
     return JSON.parse(result);
@@ -82,9 +83,11 @@ async function check(browser, en) {
       if (args.req.op === "backups")
         return { ...cli("backups", "list", "codex"), path };
       if (args.req.op === "restore") {
-        assert(!args.req.version);
+        const flags = args.req.version
+          ? ["--version", args.req.version]
+          : ["--projects"];
         return {
-          ...cli("backups", "restore", "codex", args.req.id, "--projects"),
+          ...cli("backups", "restore", "codex", args.req.id, ...flags),
           path,
         };
       }
@@ -196,18 +199,90 @@ async function check(browser, en) {
     read().includes("mcp_servers.demo") && !read().includes("private-fixture-"),
   );
   const recovered = read();
+  fs.unlinkSync(native);
+  const absent = cli("backups", "create", "codex").id;
+  fs.writeFileSync(native, "model='private-fixture'\nmodel='invalid'\n");
+  const invalid = cli("backups", "create", "codex").id;
+  fs.writeFileSync(
+    native,
+    recovered + "\n[mcp_servers.local]\ncommand='private-fixture'\n",
+  );
+  const active = cli("backups", "list", "codex").items.find(
+    (h) => h.reason === "api-restore",
+  ).id;
   await page.click("#view-history");
-  await page.locator(".backup-row button").first().click();
+  const compare = (id) =>
+    page
+      .locator(".backup-row")
+      .filter({ hasText: id.slice(0, 8) })
+      .locator("button")
+      .click();
+  const sheet = page.locator("dialog.restore-review[open]");
+  const primary = sheet.locator("button.primary");
+  for (const id of [absent, invalid]) {
+    await compare(id);
+    await sheet.locator(".restore-warning").first().waitFor();
+    assert(await primary.isDisabled());
+    assert(!(await sheet.innerText()).includes("private-fixture"));
+    const ack = sheet.locator("input[type=checkbox]");
+    await ack.check();
+    assert(await primary.isEnabled());
+    await ack.uncheck();
+    assert(await primary.isDisabled());
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  await compare(active);
   await page.waitForSelector(
     'dialog[open] .history-impact[data-mode="provider_changed"]',
   );
+  assert.match(await sheet.locator(".restore-table").innerText(), /MCP/);
+  const fits = () =>
+    sheet.evaluate(
+      (d) =>
+        d.scrollWidth <= d.clientWidth + 1 &&
+        d.querySelector(".desk-body").scrollWidth <=
+          d.querySelector(".desk-body").clientWidth + 1 &&
+        d.querySelector(".primary").getBoundingClientRect().bottom <=
+          innerHeight,
+    );
+  assert(await fits());
+  await page.setViewportSize({ width: 1136, height: 800 });
+  assert(await fits());
+  if (process.env.IMPACT_SCREENSHOTS)
+    await page.screenshot({
+      path: resolve("target/backup-restore-" + lang + ".png"),
+      animations: "disabled",
+    });
+  await sheet.locator(".restore-fields summary").click();
+  assert(!(await sheet.innerText()).includes("private-fixture"));
   await page.keyboard.press("Escape");
+  await compare(active);
+  fs.writeFileSync(native, recovered);
+  await primary.click();
+  await sheet
+    .getByText(en ? "Review again" : "重新核对", { exact: true })
+    .waitFor();
+  assert.equal(read(), recovered);
+  await primary.click();
+  await sheet.getByText(en ? "Restore" : "确认恢复", { exact: true }).waitFor();
+  assert.equal(read(), recovered);
+  assert(!(await sheet.locator(".restore-table").innerText()).includes("MCP"));
+  await primary.click();
+  await sheet.waitFor({ state: "hidden" });
+  assert(read().includes(profiles[0].secret));
+  const undo = cli("backups", "list", "codex").items.find(
+    (h) => h.reason === "restore",
+  );
+  await compare(undo.id);
+  await primary.click();
+  await sheet.waitFor({ state: "hidden" });
   assert.equal(read(), recovered);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
     lang,
-    "provider impact, project paths, cancel, switch and selective restore passed",
+    "provider impact, selective recovery, full restore, stale review, safeguards and undo passed",
   );
 }
 async function main() {

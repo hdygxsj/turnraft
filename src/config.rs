@@ -48,7 +48,7 @@ struct Stored {
     profile: Profile,
     secret: String,
 }
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Backup {
     #[serde(skip_serializing_if = "Option::is_none")]
     opencode_format: Option<OpenCodeFormat>,

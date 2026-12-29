@@ -537,6 +537,14 @@ turnraft backups list opencode --kind mcp --file opencode.jsonc
 
 列表显示每个版本的创建原因、时间、编号前八位和快照文件大小。悬停可看完整编号。「与当前文件相同」只比较文件正文。「重复」表示存在更新的版本，且文件正文和关联的 API 恢复状态都相同。统计包含快照内部保存的配置与元数据，跳过不能读取的条目。显示的字节数可能与文件系统实际释放的磁盘空间不同。
 
+点击「对比并恢复」，先看文件路径、快照编号、时间和恢复前后的大小。**恢复会替换整个文件**。例如下图的操作会切换 Codex 供应商，同时移除一个 MCP 服务。如果只想撤销 API 切换，先看[如何保留外部改动](#保留外部改动)。
+
+![在临时 Codex 配置中核对快照恢复对模型、供应商、MCP 和会话列表的影响](backup-restore-zh.png)
+
+- 模型供应商、MCP 服务和环境变量按条目统计，其他设置按顶层字段统计。无法按条目比较的结构变化计入其他字段。原生配置只列出已识别的顶层字段名，其他名称合并显示为 `[other]`。规则和项目记忆会显示原文差异。
+- 当前配置或快照无法解析时，不推测字段变化。恢复无法解析的快照或删除当前文件需要额外勾选确认。文件内容相同时不会改动 API 关联。
+- 预览后配置、快照或 API 恢复记录有变动，请点「重新核对」。如需撤回已完成的恢复，在同一文件下找到「恢复快照前」的版本，核对时间后再次恢复。
+
 ![使用临时配置预览快照清理范围](backup-cleanup.png)
 
 1. 点「清理快照」，选择重复版本、30 天前或 90 天前的自动快照。手动快照、停用 MCP 时创建的快照、最近 5 份普通自动快照和无法识别的记录会保留。
@@ -553,6 +561,8 @@ turnraft backups list codex --kind rules --project "$PWD"
 turnraft backups clean codex --policy duplicates
 turnraft backups restore codex SNAPSHOT_ID
 ```
+
+`restore --json` 的 `restore.action` 区分 `create`、`replace`、`delete` 和 `unchanged`。查看 `restore.comparison` 和 `restore.sections` 核对比较结果。若返回 `invalid_current`、`invalid_snapshot` 或 `invalid_both`，空的字段列表表示无法比较。命令行传入 `--version` 会直接执行，包括删除文件或恢复无法解析的快照。
 
 `create` 直接保存一份手动快照。`clean` 和 `restore` 默认预览，确认时在原命令末尾添加 `--version TOKEN`，使用本次预览的 `version`。清理策略还可选 `older-30` 和 `older-90`。**命令行确认清理时默认删除预览中的所有候选项**，可重复添加 `--only SNAPSHOT_ID` 限定范围。请使用完整编号。恢复会先保存当前文件，再用快照替换整个文件。规则和笔记的预览含正文，请勿公开。
 

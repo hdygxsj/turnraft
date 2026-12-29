@@ -231,7 +231,11 @@ When switching or restoring Codex settings, expand the preview to see which proj
 
 ## Manage backups
 
-Open Backups to compare versions and see snapshot sizes. [Clean up snapshots](docs/backup-cleanup-en.png) lets you review duplicates or versions older than 30 or 90 days. Manual snapshots, records needed for paused MCP servers and the five most recent automatic snapshots are protected. Cleanup never runs in the background.
+Open Backups and choose [Compare & restore](docs/backup-restore-en.png) to review a full file replacement. Check the path and changes to providers, MCP servers, permissions and API recovery records. A snapshot taken when the file was absent will delete the current file. If the preview expires, review again. To undo a restore, compare the snapshot labeled “Before snapshot restore”.
+
+Use `turnraft backups restore codex SNAPSHOT_ID --json` to preview. Check `restore.action` and `restore.comparison` before adding `--version TOKEN`. An empty field list can mean a parsing failure. The CLI accepts the token as confirmation even for deletion or an unparseable snapshot. Rule and note previews include raw text.
+
+[Clean up snapshots](docs/backup-cleanup-en.png) lets you review duplicates or versions older than 30 or 90 days. Manual snapshots, records needed for paused MCP servers and the five most recent automatic snapshots are protected. Cleanup never runs in the background.
 
 Use `turnraft backups list codex` to inspect snapshots and `turnraft backups clean codex --policy duplicates` to preview cleanup. Adding `--version TOKEN` permanently deletes all previewed candidates. Add `--only SNAPSHOT_ID` for each version to delete just those items.
 

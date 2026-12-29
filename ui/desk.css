@@ -1115,3 +1115,45 @@ body:has(#workspace:not([hidden])) {
   }
   .resume-review .desk-body { gap: 8px; }
 }
+
+.restore-review .desk-body { gap: 10px; }
+.restore-review .desk-body > p,
+.restore-review .history-impact { margin: 0; line-height: 1.55; }
+.restore-info {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.restore-info span { margin-left: auto; }
+.restore-info .backup-id { color: var(--green); user-select: text; }
+.restore-review .desk-path { user-select: text; }
+.restore-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: right;
+  margin-top: 4px;
+}
+.restore-table :is(th,td) {
+  color: var(--muted);
+  font-weight: 450;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.restore-table thead { background: var(--rail); }
+.restore-table th:first-child { text-align: left; }
+.restore-table tbody th, .restore-table .modified { color: var(--ink); }
+.restore-table .added { color: var(--green); }
+.restore-table .removed { color: var(--claude); }
+.restore-table td { width: 19%; }
+.restore-fields summary { cursor: pointer; width: fit-content; }
+.restore-review .desk-check { font-size: 13px; }
+.restore-review .desk-body .restore-warning {
+  padding: 10px 12px;
+  background: var(--warning);
+  color: var(--hint);
+  border-radius: 8px;
+}
+.restore-review .desk-body .restore-profile { color: var(--ink); }

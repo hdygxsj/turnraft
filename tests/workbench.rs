@@ -970,3 +970,131 @@ fn opencode_secondary_writes_respect_active_profile() {
         .to_string()
         .contains("Restore the active API"));
 }
+
+#[test]
+fn restore_approval_is_specific_to_snapshot_scope_and_profile() {
+    if !sandbox("restore_approval_is_specific_to_snapshot_scope_and_profile") {
+        return;
+    }
+    let path = ".codex/config.toml";
+    put(path, "model='first'\n");
+    let snapshot =
+        || run(json!({"op":"snapshot","app":"codex","kind":"api"})).unwrap()["id"].clone();
+    let a = snapshot();
+    let b = snapshot();
+    let current = "model='next'\n";
+    put(path, current);
+    let req = json!({"op":"restore","app":"codex","kind":"api","id":a});
+    let plan = run(req.clone()).unwrap();
+    assert_eq!(plan["restore"]["id"], a);
+    assert_eq!(plan["restore"]["sections"]["model"]["modified"], 1);
+    let mut confirm = req.clone();
+    confirm["version"] = plan["version"].clone();
+    let expired = |request| {
+        assert!(run(request)
+            .unwrap_err()
+            .to_string()
+            .contains("Preview expired"))
+    };
+    let mut wrong = confirm.clone();
+    wrong["id"] = b;
+    expired(wrong);
+    let mut wrong = confirm.clone();
+    wrong["kind"] = json!("mcp");
+    expired(wrong);
+    let folder = fs::read_dir(".turnraft/snapshots")
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let file = folder.join(a.as_str().unwrap());
+    let mut data: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    data["time"] = json!(123);
+    fs::write(file, data.to_string()).unwrap();
+    expired(confirm.clone());
+    confirm["version"] = run(req.clone()).unwrap()["version"].clone();
+    let state = json!({"profiles":[],"backup":{"path":data["path"],"original":"private-fixture","active":"example","hash":"external"}});
+    put(".turnraft/codex.json", &state.to_string());
+    expired(confirm);
+    let revised = run(req.clone()).unwrap();
+    assert_eq!(revised["restore"]["profile"], "clear");
+    assert!(!revised.to_string().contains("private-fixture"));
+    assert_eq!(fs::read_to_string(path).unwrap(), current);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    put(path, "model='first'\n");
+    let same = run(req).unwrap();
+    assert_eq!(same["restore"]["profile"], "preserve");
+    assert_eq!(same["changed"], false);
+}
+
+#[test]
+fn restore_counts_hide_keys_and_handle_absent_or_invalid_files() {
+    if !sandbox("restore_counts_hide_keys_and_handle_absent_or_invalid_files") {
+        return;
+    }
+    let path = ".claude.json";
+    let snapshot =
+        || run(json!({"op":"snapshot","app":"claude","kind":"mcp"})).unwrap()["id"].clone();
+    let preview = |id: &Value| {
+        let plan = run(json!({"op":"restore","app":"claude","kind":"mcp","id":id})).unwrap();
+        assert!(!plan.to_string().contains("private-fixture"));
+        plan
+    };
+    let absent = snapshot();
+    let target = r#"{"private-fixture-key":null,"env":{"private-fixture-env":"val"},"mcpServers":{"private-fixture":{},"b":{"command":"private-fixture"},"same":null}}"#;
+    put(path, target);
+    let good = snapshot();
+    let delete = preview(&absent);
+    assert_eq!(delete["restore"]["action"], "delete");
+    assert_eq!(delete["restore"]["sections"]["mcp"]["removed"], 3);
+    put(path, &format!("  {target}"));
+    assert_eq!(preview(&good)["restore"]["comparison"], "equal_fields");
+    put(path, r#"{"mcpServers":{"b":{},"same":null,"c":{}}}"#);
+    let plan = preview(&good);
+    let sections = &plan["restore"]["sections"];
+    assert_eq!(sections["mcp"], json!({"added":1,"modified":1,"removed":1}));
+    assert_eq!(sections["environment"]["added"], 1);
+    assert_eq!(sections["other"]["added"], 1);
+    put(path, r#"{"env":{},"env":{"private-fixture":null}}"#);
+    let bad = snapshot();
+    assert_eq!(preview(&good)["restore"]["comparison"], "invalid_current");
+    put(path, "[1]");
+    let both = preview(&bad);
+    assert_eq!(both["restore"]["comparison"], "invalid_both");
+    assert_eq!(both["diff"], "");
+    assert_eq!(both["restore"]["sections"], json!({}));
+    fs::remove_file(path).unwrap();
+    assert_eq!(preview(&bad)["restore"]["comparison"], "invalid_snapshot");
+    assert_eq!(preview(&good)["restore"]["action"], "create");
+    assert_eq!(preview(&absent)["restore"]["action"], "unchanged");
+}
+
+#[test]
+fn restore_compares_nested_opencode_and_shows_markdown_text() {
+    if !sandbox("restore_compares_nested_opencode_and_shows_markdown_text") {
+        return;
+    }
+    let file = ".config/opencode/opencode.jsonc";
+    let original = r#"{
+      // keep the comment
+      "mcp":{"servers":{"a":{"url":"private-fixture"},"b":{},"c":{}}},
+      "providers":{"first":{},"second":{}},
+    }"#;
+    put(file, original);
+    let id = run(json!({"op":"snapshot","kind":"mcp","app":"opencode"})).unwrap()["id"].clone();
+    put(file, r#"{"mcp":{"servers":{"a":{},"b":{},"d":{}}}}"#);
+    let review = commit(json!({"op":"restore","kind":"mcp","app":"opencode","id":id}));
+    assert!(!review.to_string().contains("private-fixture"));
+    let sections = &review["restore"]["sections"];
+    assert_eq!(sections["mcp"], json!({"added":1,"modified":1,"removed":1}));
+    assert_eq!(sections["providers"]["added"], 2);
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+    put(".codex/AGENTS.md", "first line\n");
+    let id = run(json!({"op":"snapshot","kind":"rules","app":"codex"})).unwrap()["id"].clone();
+    put(".codex/AGENTS.md", "new line\n");
+    let plan = run(json!({"op":"restore","kind":"rules","app":"codex","id":id})).unwrap();
+    assert_eq!(plan["restore"]["comparison"], "text");
+    let diff = plan["diff"].as_str().unwrap();
+    assert!(diff.contains("-new line") && diff.contains("+first line"));
+}

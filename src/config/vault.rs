@@ -2,6 +2,7 @@
 use super::*;
 mod backups;
 mod mcp;
+mod restore;
 pub(super) use mcp::open_code::layout as opencode_mcp_layout;
 use std::collections::BTreeSet;
 
@@ -255,58 +256,121 @@ pub fn run_local(req: &Value) -> Result<Value> {
     } else {
         None
     };
-    let (mut output,change)=c.locked(|state,old|{
-        if op=="snapshot"{return Ok((json!({"id":capture(&c,state,old,"manual")?}),None))}
-        let mut restored=None;
-        let mut reason=op.to_string();
-        let mut details=Value::Null;
-        let next=match op{
-            "restore"=>{
-                let snap=snapshot(&c,field("id")?)?;
-                ensure!(other_layer.is_none()||snap.active.is_none(),"Restore this API snapshot from its original profile file");
-                restored=snap.active;
+    let (mut output, change) = c.locked(|state, old| {
+        if op == "snapshot" {
+            return Ok((json!({"id":capture(&c,state,old,"manual")?}), None));
+        }
+        let mut restored = None;
+        let mut review = None;
+        let mut reason = op.to_string();
+        let mut details = Value::Null;
+        let next = match op {
+            "restore" => {
+                let (snap, stamp, summary) =
+                    restore::prepare(&c, kind, field("id")?, state, old.as_deref())?;
+                review = Some((stamp, summary));
+                ensure!(
+                    other_layer.is_none() || snap.active.is_none(),
+                    "Restore this API snapshot from its original profile file"
+                );
+                restored = snap.active;
                 snap.body
             }
-            "edit" if markdown=>{
-                ensure!(digest(old.as_deref())==field("hash")?,"File changed. Refresh first.");
+            "edit" if markdown => {
+                ensure!(
+                    digest(old.as_deref()) == field("hash")?,
+                    "File changed. Refresh first."
+                );
                 Some(field("text")?.to_owned())
             }
-            "copy_set" if kind=="mcp"=>{
-                ensure!(state.backup.is_none(),"Restore the API profile first");
-                let names=req["names"].as_array().context("Missing servers")?;
-                ensure!(!names.is_empty() && names.len()<=128,"Invalid batch length");
-                let mut result=old.clone();
-                let mut summaries=Vec::new();
+            "copy_set" if kind == "mcp" => {
+                ensure!(state.backup.is_none(), "Restore the API profile first");
+                let names = req["names"].as_array().context("Missing servers")?;
+                ensure!(
+                    !names.is_empty() && names.len() <= 128,
+                    "Invalid batch length"
+                );
+                let mut result = old.clone();
+                let mut summaries = Vec::new();
                 for name in names {
-                    let mut change=req.clone();
-                    change["op"]=json!("copy");
-                    change["name"]=name.clone();
-                    let (text,summary)=mcp::change(&c,result.as_deref(),&change,project)?;
-                    result=Some(text);
+                    let mut change = req.clone();
+                    change["op"] = json!("copy");
+                    change["name"] = name.clone();
+                    let (text, summary) = mcp::change(&c, result.as_deref(), &change, project)?;
+                    result = Some(text);
                     summaries.push(summary);
                 }
-                details=json!(summaries);
+                details = json!(summaries);
                 result
             }
-            "copy"|"toggle"|"env"|"add" if kind=="mcp"=>{
-                ensure!(state.backup.is_none(),"Restore the active API profile before changing MCP in this file");
-                let (text,summary)=mcp::change(&c,old.as_deref(),req,project)?;
-                details=summary;
-                if op=="toggle" && req["enable"]==false {reason=if c.app=="opencode" {"disable".into()} else {format!("off:{}",field("name")?)}}
+            "copy" | "toggle" | "env" | "add" if kind == "mcp" => {
+                ensure!(
+                    state.backup.is_none(),
+                    "Restore the active API profile before changing MCP in this file"
+                );
+                let (text, summary) = mcp::change(&c, old.as_deref(), req, project)?;
+                details = summary;
+                if op == "toggle" && req["enable"] == false {
+                    reason = if c.app == "opencode" {
+                        "disable".into()
+                    } else {
+                        format!("off:{}", field("name")?)
+                    }
+                }
                 Some(text)
             }
-            _=>bail!("Unknown action")
+            _ => bail!("Unknown action"),
         };
-        let token=digest(Some(&serde_json::to_string(&(&c.path,&old,&next,&reason,&restored))?));
-        let changed=old!=next;
-        let preview=json!({"hash":digest(old.as_deref()),"path":c.path,"changed":changed,"version":token,"details":details,"removes":next.is_none(),"diff":diff(&c,old.as_deref().unwrap_or_default(),next.as_deref().unwrap_or_default(),markdown),"before":old.as_ref().map(String::len),"after":next.as_ref().map(String::len)});
-        let change=impact::preview(&c,old.as_deref(),next.as_deref(),
-            op=="restore" && project.is_none() && matches!(kind,"api"|"mcp") && !req["version"].is_string());
-        if let Some(approved)=req["version"].as_str(){
-            ensure!(changed && approved==token,"Preview expired");
-            apply(&c,state,old,next,restored,&reason)?;
+        let stamp = review.as_ref().map(|(stamp, _)| stamp);
+        let token = if let Some(stamp) = stamp {
+            digest(Some(&serde_json::to_string(&(
+                &c.path, &old, &reason, stamp,
+            ))?))
+        } else {
+            digest(Some(&serde_json::to_string(&(
+                &c.path, &old, &next, &reason, &restored,
+            ))?))
+        };
+        let changed = old != next;
+        let changes = review
+            .as_mut()
+            .map(|(_, r)| std::mem::take(&mut r.diff))
+            .unwrap_or_else(|| {
+                diff(
+                    &c,
+                    old.as_deref().unwrap_or_default(),
+                    next.as_deref().unwrap_or_default(),
+                    markdown,
+                )
+            });
+        let mut preview = json!({
+            "hash": digest(old.as_deref()),
+            "path": c.path,
+            "changed": changed,
+            "version": token,
+            "details": details,
+            "removes": next.is_none(),
+            "diff": changes,
+            "before": old.as_ref().map(String::len),
+            "after": next.as_ref().map(String::len)
+        });
+        if let Some((_, summary)) = review {
+            preview["restore"] = serde_json::to_value(summary)?;
         }
-        Ok((preview,change))
+        let change = impact::preview(
+            &c,
+            old.as_deref(),
+            next.as_deref(),
+            op == "restore"
+                && project.is_none()
+                && matches!(kind, "api" | "mcp")
+                && !req["version"].is_string(),
+        );
+        if let Some(approved) = req["version"].as_str() {
+            ensure!(changed && approved == token, "Preview expired");
+            apply(&c, state, old, next, restored, &reason)?;
+        }
+        Ok((preview, change))
     })?;
     if let Some(change) = change {
         output["codex_history"] = serde_json::to_value(change.estimate(&c.path))?;
