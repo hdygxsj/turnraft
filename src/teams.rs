@@ -7,6 +7,7 @@ mod drafts;
 mod followups;
 mod orders;
 mod runner;
+mod search;
 mod summary;
 mod thread_links;
 mod usage;
@@ -650,6 +651,9 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    if action == "search" {
+        return search::run(req);
+    }
     if matches!(action, "orders" | "save-order" | "remove-order") {
         return orders::run(req);
     }

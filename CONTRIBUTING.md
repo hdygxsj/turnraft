@@ -137,6 +137,8 @@ python3 scripts/package_macos.py
 
 ### 验证协作、点名与临时邀请
 
+修改[跨群聊搜索](docs/guide.md#跨群聊搜索)后，运行 `cargo test --locked -p turnraft --test team_search` 和 `node --test tests/team-search.test.cjs`。用 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_search` 生成 `target/team-search*.png`，核对已删除的协作组、筛选与翻页、原文变化和返回位置。搜索应当只读取 Turnraft 群聊事件，不启动 Agent。
+
 修改[指派记录](docs/guide.md#按成员查看指派记录)时，运行 `node --test tests/team-assignments.test.cjs` 和 `node scripts/run_ui.cjs --cli target/debug/turnraft team_assignments team_history`。核对任务状态、原线程归属、已移出成员、跨页定位，以及面板开着时的任务更新。设置 `TEAM_ASSIGNMENT_SCREENSHOTS=1` 可在临时目录保存中英文测试截图。列表在点开具体会话前不能读取私聊。
 
 修改[群聊用量](docs/bridge.md#群聊用量)后，运行 `cargo test --locked -p turnraft --test team_usage` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_usage`。检查桌面与 CLI 的参数校验、同工作区无关会话隔离、重复与缺失关联、部分日志、未计价模型和跨页跳转。中英文模拟截图写入 `target/team-usage*.png`。原生客户端回环脚本还核对续聊带来的用量变化。

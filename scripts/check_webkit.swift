@@ -18,6 +18,10 @@ for (let i = 0; i < 500; i++)
   messages.push({role: "assistant", detail: {kind: "result", id: "job-" + i},
     text: i === 475 ? "A **receipt**" : "Output " + i});
 messages.push({role: "assistant", text: "Last **receipt**"});
+const memberReport = "🧾 复核 · The receipt is correct.";
+const replies = Array.from({length:250}, (_,i) => ({
+  type:"reply", text:"Later reply " + i + (i < 10 ? " · 复核" : ""),
+}));
 let finishPreview;
 window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
   if (cmd === "preview_project") {
@@ -36,6 +40,19 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
       {id:"review", name:team.name, team:team.id, state:"done", chat:true, task:row.title},
       {id:"partial", name:team.name, team:team.id, state:"failed", chat:true, task:"Partial case"}
     ]};
+    if (args.req.action === "search") {
+      const {query, team:group} = args.req;
+      if (query !== "复核" || group !== team.id) throw new Error("Wrong team or search text");
+      const hit = (event, field, text) => {
+        const start = text.indexOf(query);
+        return {id:"review", team:group, name:team.name, title:row.title, updated:row.updated,
+          lead:team.lead, event, field, start, before:text.slice(0, start), matched:query,
+          after:text.slice(start + query.length)};
+      };
+      const hits = replies.slice(0, 10).map(({text}, i) => hit(i + 2, "reply", text)).reverse();
+      hits.push({...hit(0, "report", memberReport), member:"claude", call:1});
+      return {hits,total:hits.length,unreadable:0};
+    }
     if (args.req.action === "orders" && args.req.id === team.id)
       return {unreadable:0, orders:Array.from({length:6}, (_, i) => ({
         id:"order-" + i, version:"1", missing_members:[],
@@ -62,8 +79,8 @@ window.__TAURI__ = {core: {Channel: class {}, invoke: async (cmd, args) => {
     };
     return { id:"review", team, version:"1", state:"done", chat:{events:[
       {type:"delegate",call:1,to:"claude",task:"Check totals"},
-      {type:"report",call:1,from:"claude",text:"The receipt is correct."},
-      ...Array.from({length:250},(_,i)=>({type:"reply",text:"Later reply "+i}))
+      {type:"report",call:1,from:"claude",text:memberReport},
+      ...replies
     ]}};
   }
   if (cmd === "desk_request" && args.req.op === "search") {
@@ -277,8 +294,10 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   // At minimum size the order library opens inside another modal. Verify
   // hit testing, including a long unbroken name and a four-step order.
   const reachable = button => {
+    if (!button) return false;
     const rect = button.getBoundingClientRect();
-    return rect.width > 0 && rect.bottom <= innerHeight &&
+    return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight &&
+      rect.left >= 0 && rect.right <= innerWidth &&
       button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   };
   inviteMenu.click();
@@ -443,6 +462,51 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   get("results-back").click();
   require(!get("workspace").hidden && get("heat-all").getAttribute("aria-pressed")==="true" &&
     get("workspace").scrollWidth <= get("workspace").clientWidth + 1, "Back to heatmap");
+  // Search the group archive in both languages. The oldest hit is a
+  // report outside the initial transcript window, after a two-unit emoji.
+  for (const action of ["view-teams", "language"]) {
+    get(action).click();
+    await wait();
+    const open = document.querySelector(".team-search-open");
+    require(reachable(open), "Team search shortcut offscreen");
+    open.click();
+    const sheet = () => document.querySelector(".team-search[open]");
+    const panel = sheet();
+    const query = panel.querySelector(".team-search-query");
+    const filters = [...panel.querySelectorAll(".team-search-filters .desk-picker")];
+    require(document.activeElement === query && filters.length === 3 && filters.every(reachable),
+      "Team search focus or filters");
+    for (const filter of filters) {
+      filter.click();
+      key(filter, "End");
+      require(reachable(get(filter.getAttribute("aria-activedescendant"))), "Team search menu clipped");
+      key(filter, filter === filters[0] ? "Enter" : "Escape");
+    }
+    query.value = "复核";
+    query.dispatchEvent(new Event("input", {bubbles:true}));
+    const submit = panel.querySelector(".team-search-submit");
+    require(reachable(submit) && !submit.disabled, "Team search inaccessible");
+    submit.click();
+    const results = () => sheet().querySelectorAll(".team-search-row");
+    for (let i=0; i<16 && !results().length; i++) await Promise.resolve();
+    require(results().length === 11 && panel.scrollWidth <= panel.clientWidth + 1, "Team search results");
+    const oldest = results()[10];
+    const list = panel.querySelector(".team-search-results");
+    list.scrollTop = list.scrollHeight;
+    require(["auto","scroll"].includes(getComputedStyle(list).overflowY) && list.scrollTop > 0 &&
+      reachable(oldest) && reachable(submit), "Cannot scroll to oldest team result");
+    oldest.click();
+    await wait();
+    const match = document.querySelector(".team-call[open] .team-report .reader-match");
+    const back = document.querySelector(".team-history-nav .team-path");
+    require(match?.textContent === "复核" && reachable(match) && reachable(back), "Team report jump clipped");
+    back.click();
+    await wait();
+    require(sheet()?.querySelector(".team-search-query").value === "复核" &&
+      sheet().querySelector(".desk-picker").value === "group" && reachable(results()[10]),
+      "Team search lost filters or scroll position");
+    sheet().close();
+  }
   report("OK");
 })().catch(e => report(String(e)));
 })();

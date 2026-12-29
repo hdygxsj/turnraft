@@ -353,9 +353,28 @@ Use `turnraft teams approve RUN_ID --version VERSION --share-reports '1:2:8,2'` 
 
 For an OpenCode pair, use `opencode` as the lead and grant write access only to `opencode:2`. These IDs select separate instances of the same installed CLI. Turnraft starts a fresh role for each invocation and forwards the team history on follow-up. It checks the CLI version before sending the task. [Tested with 1.3.3 and 2.6.7](docs/guide.md#用两个-opencode-实例协作). OpenCode enforces permissions and may include a containing Git worktree in its project boundary. Use trusted workspaces only.
 
-Press **⌘ F** or **Ctrl F** inside a team chat to find messages, assignments and reports across the full history, including collapsed tasks and synced Codex messages. Filter by member and open a result to jump to its source. **Back to results** keeps the search and position. **Jump to latest** returns to the end of the chat.
+### Search across team chats
+
+Once you have a team chat, select **Search team chats** in the **Teams** sidebar. Enter `refund` and press Enter. Filter by team, agent and content type. Select a report or help request to open its original assignment. **Back to chat search** restores your query, filters and position and refreshes the results.
+
+![Search results across simulated team chats](docs/team-search-en.png)
+
+Search matches literal text, ignores case and accepts 1–128 characters. The app shows 30 results per page, starting with the most recently updated chats. A report appears once even if the phrase occurs several times. Its help request can appear separately. Selecting an agent includes all instances of that client, even former subagents, and excludes your own messages.
+
+```sh
+turnraft teams search "refund retry" --client claude --kind reports
+turnraft teams search "refund retry" --team TEAM_ID --limit 30 --offset 30
+```
+
+Use the team's ID from `turnraft teams list`. The second command skips the first 30 matches. The CLI defaults to 40 results and accepts a limit of 1–100. For `--kind`, choose `all` (default), `messages`, `tasks`, `reports` or `help`. The JSON contains original excerpts. Review them before sharing.
+
+Search reads local group chats, including retained history from deleted teams. It skips private follow-ups, drafts, superseded task proposals, workspace files, one-off plans and messages added directly in Codex.
+
+**Already in the right chat?** Press **⌘ F** or **Ctrl F** to find messages, assignments and reports across its full history, including collapsed tasks and synced Codex messages. Filter by member and open a result to jump to its source. **Back to results** keeps the search and position. **Jump to latest** returns to the end of the chat.
 
 ![Jump to a member report in a synthetic team conversation](docs/team-jump-en.png)
+
+### Drafts and member follow-ups
 
 Press **⌘ S** or **Ctrl S** in a team message to save an unsent draft. Open [Teams → Drafts](docs/drafts-en.png) after a restart to continue in the original chat or member assignment. Drafts start in memory. An explicit save writes a plain-text snapshot to this device. Save again after edits. Restoring never sends anything or enables automatic delegation.
 

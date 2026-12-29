@@ -57,6 +57,12 @@ pub(super) fn reference<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Conversation {
+    pub(in crate::teams) fn help_text(&self, call: usize) -> Option<(&str, &str)> {
+        self.help_requests
+            .get(&call)
+            .map(|help| (help.role.as_str(), help.task.as_str()))
+    }
+
     pub(super) fn record_report(&mut self, call: usize, from: String, raw: String) -> Result<()> {
         let (text, request) = match parse(&raw) {
             Some((text, request)) => (text, Some(request)),

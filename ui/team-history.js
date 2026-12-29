@@ -328,6 +328,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   main.assignmentView = previous?.assignmentView;
   main.usageView = previous?.usageView;
   main.historyOrigin = previous?.historyOrigin;
+  main.returnToChats = previous?.returnToChats;
   const search = () => teamHistoryDialog(job, main, entries, navigate);
   const toggle = action("", "icon team-find-toggle", search);
   toggle.append(icon("find"));
@@ -360,6 +361,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     controls.prepend(button);
   }
   const back = action("", "team-path", () => {
+    if (main.historyOrigin === "chats") return main.returnToChats();
     if (main.historyOrigin === "usage") return usage();
     if (main.historyOrigin === "assignments") return assignments();
     search();
@@ -367,6 +369,7 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
   const latest = action(txt("跳到最新消息", "Jump to latest"), "team-path", () => {
     main.teamSearch = null;
     main.historyOrigin = null;
+    main.returnToChats = null;
     delete main.dataset.paged;
     replaceWindow(Math.max(0, entries.length - size));
     host.scrollTop = host.scrollHeight;
@@ -389,7 +392,8 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     earlier.hidden = !start;
     later.hidden = end === entries.length;
     nav.hidden = !main.historyOrigin;
-    if (!nav.hidden) back.replaceChildren(icon("back"), main.historyOrigin === "usage"
+    if (!nav.hidden) back.replaceChildren(icon("back"), main.historyOrigin === "chats"
+      ? txt("返回群聊搜索", "Back to chat search") : main.historyOrigin === "usage"
       ? txt("返回用量", "Back to usage") : main.historyOrigin === "assignments"
         ? txt("返回指派记录", "Back to assignments") : txt("返回查找结果", "Back to results"));
     main.dataset.start = start;
@@ -418,8 +422,8 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
   }
-  function navigate(hit) {
-    main.historyOrigin = "find";
+  function navigate(hit, origin = "find") {
+    main.historyOrigin = origin;
     main.dataset.paged = "1";
     replaceWindow(Math.max(0, Math.min(hit.index - size / 2, entries.length - size)));
     const row = main.querySelector('[data-entry="' + hit.index + '"]');
@@ -446,6 +450,17 @@ function renderTeamHistory(host, main, job, previous, follow, renderEntry, contr
     (hit.match ? mark : target).scrollIntoView({ block: "center" });
   }
   main.append(nav, earlier, page(start, end), later);
+  // A search result is tied to the saved event, not the rendered row.
+  // External turns and grouped reports change the row index.
+  main.locateTeamHit = (result, resume) => {
+    if (job.id !== result.id || job.team.id !== result.team) return null;
+    const hit = TeamSearch.locate(entries, result);
+    if (!hit) return null;
+    return () => {
+      main.returnToChats = resume;
+      navigate(hit, "chats");
+    };
+  };
   sync();
   // launchTeam can replace the whole workspace after its progress poll.
   // Open dialogs outlive that element, so bind jumps to the new transcript.
@@ -495,7 +510,7 @@ if (typeof document !== "undefined")
       document.querySelector("dialog[open]")
     )
       return;
-    const toggle = area().querySelector(".team-find-toggle");
+    const toggle = area().querySelector(".team-find-toggle") || side().querySelector(".team-search-open");
     if (!toggle) return;
     e.preventDefault();
     toggle.click();

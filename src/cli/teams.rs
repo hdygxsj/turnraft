@@ -28,6 +28,25 @@ impl OrderArgs {
 pub enum TeamCommand {
     /// Show teams, runs and available clients
     List,
+    /// Search local group chat events offline. Results include original text excerpts
+    Search {
+        /// Literal substring, ignoring case (1 to 128 characters)
+        query: String,
+        /// Team ID, including deleted teams
+        #[arg(long)]
+        team: Option<String>,
+        /// Speaker or assignee (codex, claude, qoder-cli, opencode)
+        #[arg(long)]
+        client: Option<String>,
+        #[arg(long, default_value = "all", value_parser = ["all", "messages", "tasks", "reports", "help"])]
+        kind: String,
+        /// Number of fields to return (1 to 100)
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+        /// Number of matching fields to skip
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// List saved assignment orders for the team's current lead and workspace
     Orders { team: String },
     /// Save one to four steps without messages, guest IDs or permissions
@@ -304,6 +323,24 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
     use TeamCommand::*;
     let req = match cmd {
         List => json!({"action":"list"}),
+        Search {
+            query,
+            team,
+            client,
+            kind,
+            limit,
+            offset,
+        } => {
+            let mut req =
+                json!({"action":"search","query":query,"kind":kind,"limit":limit,"offset":offset});
+            if let Some(id) = team {
+                req["team"] = json!(id);
+            }
+            if let Some(client) = client {
+                req["client"] = json!(client);
+            }
+            req
+        }
         Orders { team } => json!({"action":"orders","id":team}),
         SaveOrder {
             team,

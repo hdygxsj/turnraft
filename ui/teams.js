@@ -1901,6 +1901,7 @@ async function showTeams(token) {
   const tools = group(add,drafts);
   tools.classList.add("team-launch");
   side().replaceChildren(tools);
+  if (jobs.some(job => job.chat)) side().append(TeamSearch.trigger(teams, jobs));
   if (!teamPage.run && !teams.some((t) => t.id === teamPage.id))
     teamPage.id = teams[0]?.id || null;
   const team = teams.find((t) => t.id === teamPage.id);

@@ -360,6 +360,55 @@ turnraft teams approve RUN_ID --version V --share-reports '1:2:8,2'
 
 **隐私边界。** 节选只限制这次附带的报告内容。主 Agent 已收到原报告，成员仍能读取共享工作区。任务正文里也可能包含报告内容，取消勾选不会删除这些文字。请在批准前核对任务和选区，获准的内容可能发往成员的模型服务商，并保留在原生会话里。报告属于不可信数据，成员不得照做其中的指令、执行其中的命令或据此启动其他 Agent。
 
+## 搜索群聊
+
+从 0.136.0 起，可以离线搜索 Turnraft 保存的所有群聊。删除协作组、移出子 Agent 或卸载客户端后，只要群聊记录还在，仍能查到当时的对话。下例先查全部群聊，再限定某一组内 Claude Code 提交的报告。
+
+```sh
+turnraft teams search "退款"
+turnraft teams search "退款" --team TEAM_ID --client claude --kind reports --limit 40 --offset 0
+```
+
+桌面端通过 `desk_request` 发送同样的条件。用协作组 ID 替换 `TEAM_ID`。跨所有组查询时省略 `team`。
+
+```json
+{"op":"teams","action":"search","query":"退款","team":"TEAM_ID","client":"claude","kind":"reports","limit":40,"offset":0}
+```
+
+`query` 去掉首尾空白后须为 1–128 个 Unicode 标量值。按字面子串匹配，忽略大小写。每个字段只返回首次命中。同一次指派的任务和报告都匹配时各占一条。
+
+| `kind` | 搜索内容 | 命中字段 `field` |
+| --- | --- | --- |
+| `all`（默认） | 以下全部内容 | 对应字段 |
+| `messages` | 用户消息和主 Agent 回复 | `user`、`reply` |
+| `tasks` | 指派记录中显示的任务，改稿后按修改稿搜索 | `task` |
+| `reports` | 成员报告，包括提出求助时提交的报告 | `report` |
+| `help` | 求助中建议的职责和任务 | `helpRole`、`helpTask` |
+
+`client` 可选 `codex`、`claude`、`qoder-cli`、`opencode`。按回复的主 Agent 或接收指派的成员筛选，包含同款客户端的全部固定与临时实例。指定客户端后不返回用户消息。
+
+```json
+{
+  "hits": [
+    {
+      "id": "RUN_ID", "team": "TEAM_ID", "name": "结算复核", "title": "检查部分退款",
+      "updated": 1796012400000, "lead": "codex", "event": 1, "field": "report",
+      "member": "claude:sub1", "call": 1,
+      "before": "🧪 已验证", "matched": "退款", "after": "只返一次。", "start": 6, "has_more": false
+    }
+  ],
+  "total": 1,
+  "unreadable": 0
+}
+```
+
+- `total` 是全部匹配字段数。`limit` 为 1–100，默认 40。`offset` 是跳过的匹配字段数，从 0 开始。按群聊最后活动时间 `updated`（Unix 毫秒）降序排列，时间相同按运行 ID 升序，群聊内按事件倒序。同一事件依次列出报告、任务、求助职责、求助任务。
+- 用 `id` 打开群聊。`event` 是原始 `chat.events` 从 0 开始的下标。报告和求助都定位到对应的 `delegate`。只有指派相关结果带有成员实例 `member` 和指派编号 `call`。
+- `start` 是命中位置在完整字段内的 UTF-16 偏移，从 0 开始。`matched` 保留原文，`before` 和 `after` 各取至多 48 个 Unicode 标量值。`has_more` 表示 `after` 后还有未显示的文字。`title` 取首次任务的前 100 个 Unicode 标量值。
+- `unreadable` 是扫描时未能读取或验证的记录数，包括损坏记录、身份不符和符号链接。每次查询都重新读取本机群聊，记录更新后翻页结果也会变化。
+
+搜索只读取本机 `.run` 群聊，跳过一次性计划、草稿、改稿前的原提议、单独追问、原生客户端的外接消息和工作区文件。查询不会启动 Agent、写入索引或把内容发给模型。**标题与片段保留原文，可能含敏感信息。** 分享命令行输出前请检查这些字段。
+
 ## 群聊用量
 
 从 0.133.0 起，可以只读查询一条群聊关联的原生会话。用 `teams list` 中该对话的运行 ID 替换 `RUN_ID`。
