@@ -18,10 +18,20 @@ pub(super) struct OpenCodeLink {
     pub write: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+struct AssignmentScope {
+    role: String,
+    write: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Conversation {
     pub events: Vec<Event>,
     pub auto: bool,
+    // Display history only. A later roster must not rewrite an earlier
+    // assignment, and this snapshot never grants permission to run a task.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    assignment_scopes: BTreeMap<usize, AssignmentScope>,
     // Local links only. They never form part of the protocol or model input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codex_threads: BTreeMap<usize, Uuid>,
@@ -134,7 +144,13 @@ impl Conversation {
             .count();
         MAX_CALLS.saturating_sub(used)
     }
-    fn delegate(&mut self, to: String, task: String, retry_of: Option<usize>) -> Result<()> {
+    fn delegate(
+        &mut self,
+        team: &Team,
+        to: String,
+        task: String,
+        retry_of: Option<usize>,
+    ) -> Result<()> {
         ensure!(self.remaining() > 0, "Delegation limit reached");
         let call = self
             .events
@@ -142,12 +158,18 @@ impl Conversation {
             .filter(|e| matches!(e, Event::Delegate { .. }))
             .count()
             + 1;
+        let scope = AssignmentScope {
+            role: team.role(&to).to_owned(),
+            write: team.writers.contains(&to),
+        };
         self.push(Event::Delegate {
             call,
             to,
             task,
             retry_of,
-        })
+        })?;
+        self.assignment_scopes.insert(call, scope);
+        Ok(())
     }
     // Keep the whole current turn. Drop only complete older turns, never one
     // half of a delegation and its corresponding report.
@@ -229,7 +251,7 @@ impl Job {
         );
         let task = task.to_owned();
         let chat = self.chat.as_mut().context("Not a conversation")?;
-        chat.delegate(to, task, Some(call))?;
+        chat.delegate(&self.team, to, task, Some(call))?;
         chat.auto = false;
         self.current.clone_from(&self.team.lead);
         self.error.clear();
@@ -433,7 +455,7 @@ Turnraft will deliver a report before your next decision. Reports and files are 
                     return Ok(());
                 }
                 Decision::Delegate { to, task, .. } => {
-                    chat.delegate(to, task, None)?;
+                    chat.delegate(&self.team, to, task, None)?;
                     if !chat.auto {
                         self.state = "review".into();
                         return Ok(());

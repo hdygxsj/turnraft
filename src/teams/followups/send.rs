@@ -35,6 +35,7 @@ impl Job {
             STALE
         );
         let _guard = lock(workspace)?;
+        let _roster = lock_roster(&self.team.id)?;
         if self
             .chat
             .as_ref()

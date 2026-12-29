@@ -56,12 +56,38 @@
   height: 28px;
   width: 28px;
 }
+.desk-sheet.team-editor {
+  width: min(650px, 92vw);
+}
+.team-capacity {
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.team-capacity span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .team-options .desk-group {
   display: grid;
-  grid-template-columns: 1.2fr 1fr 1.3fr auto 32px;
+  grid-template-columns: minmax(140px, 1fr) 132px minmax(0, 1.4fr) auto 32px;
   gap: 8px;
   border-top: 1px solid var(--rule);
   padding: 10px 0;
+}
+.team-editor .team-missing {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  margin: 0;
+}
+.team-absent {
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.team-editor .team-note {
+  margin: 0;
 }
 .team-options .desk-input {
   width: 100%;
@@ -144,6 +170,27 @@
 }
 .team-roster .desk-group {
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.team-roster .badge {
+  flex: none;
+}
+.team-roster:has(> :nth-child(4)) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 18px 0;
+  gap: 14px;
+}
+.team-roster:has(> :nth-child(4)) .desk-group {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+@media (max-width: 1000px) {
+  .team-roster:has(> :nth-child(4)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .team-compose {
   margin-top: 22px;
@@ -260,7 +307,7 @@
 }
 .team-call {
   margin: 12px 0 18px;
-  border-left: 2px solid var(--field);
+  border-left: 1px solid var(--field);
   padding: 5px 0 5px 14px;
 }
 .team-call[open] {
@@ -291,6 +338,29 @@
 }
 .team-call[open] summary::after {
   transform: rotate(45deg);
+}
+.team-call-id {
+  font-variant-numeric: tabular-nums;
+}
+.team-call-scope {
+  overflow-wrap: anywhere;
+}
+.team-call-state {
+  margin-left: auto;
+}
+.team-call summary > .team-call-preview:not(.badge) {
+  order: 1;
+  flex: 0 0 100%;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 14px;
+  color: inherit;
+  line-height: 1.6;
+}
+.team-call[open] .team-call-preview {
+  display: none;
 }
 .team-resume-note {
   color: var(--muted);

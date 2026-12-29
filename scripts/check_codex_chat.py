@@ -382,6 +382,78 @@ assert run(*query)["member_destination"]["state"] == "same"
 assert run("show",run_id) == view and len(requests) == before+2
 print("Codex member resumed with private history, stale path and stale send rejected")
 
+
+def four_codex_threads():
+    group = run("create", "harbor", "--workspace", str(work), "--lead", "codex",
+                "--members", "codex:2,codex:3,codex:4")
+    # Deliberately route out of roster order. The call number is not the
+    # instance number, and only the lead may see the other members' reports.
+    calls = [
+        ("codex:4", "Count west-bay crates", "west count=2"),
+        ("codex:2", "Count east-bay crates", "east count=3"),
+        ("codex:3", "Count south-bay crates", "south count=5"),
+    ]
+    prompt, summary = "Audit the harbor inventory", "Ten crates verified"
+    expected = [dict(type="user", text=prompt)]
+    for n, (agent, task, report) in enumerate(calls, 1):
+        route = dict(type="delegate", to=agent, task=task)
+        replies.extend([json.dumps(dict(protocol="turnraft/v1", **route)), report])
+        expected.append(dict(call=n, **route))
+        expected.append({"type": "report", "call": n, "from": agent, "text": report})
+    replies.append(summary)
+    expected.append(dict(type="reply", text=summary))
+    before = len(requests)
+    result = run("chat", group["id"], prompt, "--auto")
+    assert result["state"] == "done" and result["summary"] == summary
+    assert result["codex_origin"] == "native" and result["chat"]["events"] == expected
+    assert not replies and ports[before:] == [srv.server_port] * 7
+    assert credentials[before:] == [None] * 7
+    inputs = [str(req["input"]) for req in requests[before:]]
+    for n, (agent, task, report) in enumerate(calls, 1):
+        assignment, returned = inputs[2 * n - 1], inputs[2 * n]
+        assert "turnraft_assignment" in assignment and agent in assignment and task in assignment
+        assert prompt not in assignment
+        assert all(other not in assignment for _, other, _ in calls if other != task)
+        assert all(text not in assignment for _, _, text in calls)
+        assert "turnraft_report" in returned and report in returned and agent in returned
+
+    lead = result["codex"]["id"]
+    members = result["chat"]["codex_threads"]
+    assert set(members) == {"1", "2", "3"}
+    ids = [lead, *(members[str(n)] for n in range(1, 4))]
+    assert len(set(ids)) == 4
+    links = run("codex-check", result["id"])
+    assert set(links) == {"codex:" + thread for thread in ids}
+    # Reopen through a fresh app-server. Turnraft's saved links alone cannot
+    # establish that the native clients can find and read all four threads.
+    launch()
+    try:
+        listing = rpc("thread/list", cwd=str(work), currentAccountOnly=True,
+                      includedThreadIds=ids, useStateDbOnly=True)
+        assert {row["id"] for row in listing["data"]} == set(ids)
+        for n, thread_id in enumerate(ids):
+            agent, task, report = calls[n - 1] if n else ("codex", prompt, summary)
+            link = links["codex:" + thread_id]
+            assert link["status"] == "listed"
+            assert link["agent"] == agent and link["call"] == (n or None)
+            thread = rpc("thread/read", threadId=thread_id, includeTurns=True)["thread"]
+            assert thread["id"] == thread_id and thread["cwd"] == str(work)
+            turns = thread["turns"]
+            assert len(turns) == (1 if n else 4)
+            assert all(turn["status"] == "completed" for turn in turns)
+            assert [item["content"][0]["text"] for item in turns[0]["items"]
+                    if item["type"] == "userMessage"] == [task]
+            assert [item["text"] for item in turns[-1]["items"]
+                    if item["type"] == "agentMessage"] == [report]
+    finally:
+        p.terminate()
+        p.wait()
+    assert len(requests) == before + 7
+    print("Four Codex instances shared one workspace, routed three isolated reports and reopened four native threads")
+
+
+four_codex_threads()
+
 replies.append(
     json.dumps(dict(protocol="turnraft/v1", type="reply", text="old answer"))
 )

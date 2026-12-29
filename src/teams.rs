@@ -190,7 +190,18 @@ fn lock(workspace: &Path) -> Result<File> {
     let path = root()?.join(format!("{}.lock", digest(&workspace)?));
     acquire(path)
 }
+// Keep the roster stable across sequential dispatches, including the gaps
+// between them. Another team may still be edited in the same workspace.
+fn lock_roster(id: &str) -> Result<File> {
+    acquire_with(
+        file(id, "roster.lock")?,
+        "Team is busy. Wait for the current task or stop it before editing or deleting this team.",
+    )
+}
 fn acquire(path: PathBuf) -> Result<File> {
+    acquire_with(path, "Another team is running in this workspace")
+}
+fn acquire_with(path: PathBuf, busy: &'static str) -> Result<File> {
     ensure!(!path.is_symlink(), "Invalid workspace lock");
     let guard = File::options()
         .read(true)
@@ -198,10 +209,11 @@ fn acquire(path: PathBuf) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    guard
-        .try_lock()
-        .context("Another team is running in this workspace")?;
-    Ok(guard)
+    match guard.try_lock() {
+        Ok(()) => Ok(guard),
+        Err(fs::TryLockError::WouldBlock) => bail!("{busy}"),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 fn read_team(id: &str) -> Result<Team> {
     let team: Team = load(&file(id, "team")?)?;
@@ -360,6 +372,7 @@ Assignments and results: {}"#,
     ) -> Result<Value> {
         let _guard = lock(&self.team.workspace)?;
         let _active = acquire(file(&self.id, "active")?)?;
+        let _roster = lock_roster(&self.team.id)?;
         if !matches!(action, Action::Start) {
             let latest = read_job(&self.id)?;
             ensure!(
@@ -544,11 +557,15 @@ pub fn run(req: &Value) -> Result<Value> {
         "drafts" | "save-draft" | "remove-draft" => drafts::run(req),
         "save" => {
             let mut data = req["team"].clone();
-            if data["id"].is_null() {
-                data["id"] = json!(uuid())
+            let _roster = if data["id"].is_null() {
+                data["id"] = json!(uuid());
+                None
             } else {
-                read_team(data["id"].as_str().context("Invalid team ID")?)?;
-            }
+                let id = data["id"].as_str().context("Invalid team ID")?;
+                let guard = lock_roster(id)?;
+                read_team(id)?;
+                Some(guard)
+            };
             let mut team: Team = serde_json::from_value(data)?;
             ensure!(!team.workspace.as_os_str().is_empty(), "Choose a workspace");
             team.workspace = team
@@ -561,6 +578,7 @@ pub fn run(req: &Value) -> Result<Value> {
         }
         "remove" => {
             let id = param("id")?;
+            let _roster = lock_roster(id)?;
             read_team(id)?;
             fs::remove_file(file(id, "team")?)?;
             Ok(Value::Null)

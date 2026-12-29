@@ -135,6 +135,12 @@ python3 scripts/package_macos.py
 
 在 Apple Silicon 上，Codex CLI 0.177.4 和 Claude Code 2.1.86 已通过上述恢复检查。另用隔离示例验证了 Qoder CLI 1.0.18 的会话列表、Qoder SDK 1.0.63 的消息读取和 OpenCode 1.3.3 的原生导出。New Qoder 已在使用本机表结构的空库中验证写入、回读和完整性，尚未在该版本桌面端验证续聊。所有验证均使用合成会话。
 
+四实例协作可以在三个层面验证，均使用临时工作区。
+
+- `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、第五人被拒、改组前后的指派记录、私聊隔离与运行期间的改组保护。
+- `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/release/turnraft group_chat` 使用模拟 CLI，在中英文界面建组并逐次确认三份指派。检查工作区共享、成员报告、移除不可用的 CLI 以及最小窗口下的布局。截图写入 `target/group-*.png`。
+- `python3.14 scripts/check_codex_chat.py target/release/turnraft` 使用本机 Codex 和回环模型。四实例用例按 Codex 4、2、3 的顺序分派，确认每份报告回到主线程，重启服务后能按项目列出并读回四个不同的原生线程。
+
 要验证协作对话中成员耗时较长时的续聊，运行 `python3 scripts/check_codex_chat.py target/release/turnraft --slow-member`。本机模型将成员答复延迟 31 秒。脚本会检查主 Agent 能否在原线程总结一次、成员 ID 是否已进入项目列表、独立续聊是否隔离，以及中途取消后能否读到中断状态。
 
 另可用 Python 3.14 和已安装的 Codex 运行 `python3 scripts/check_codex_chat.py target/release/turnraft`。脚本使用本机回环模型检查同一线程的双向续聊、并发写保护、指派确认、失败后改派、旧记录恢复以及取消后续聊。它还会启动两个本机 HTTP 服务，检查地址变化时暂停、过期确认失效、原供应商缺失和恢复。通过比较两端收到的请求，确认主 Agent 沿用原服务，新指派使用新的默认服务，旧成员追问仍沿用原服务和线程。脚本还会检查成员写权限撤销、路径变化、并发发送、Ctrl+C 后继续和主对话隔离。脚本还会创建、切换并恢复测试配置，在同一线程临时选用已保存的另一个模型，检查完整地址匹配、密钥轮换、成员隔离和配置文件字节不变。`DESTINATION_SCREENSHOTS=1 node scripts/check_team_destination.cjs target/release/turnraft` 可用模拟客户端生成选择方案的中英文截图。

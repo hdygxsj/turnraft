@@ -1,7 +1,17 @@
 "use strict";
 const teamPage = { id: null, run: null };
-const teamRequest = (action, options = {}) =>
-  desk({ op: "teams", action, ...options });
+async function teamRequest(action, options = {}) {
+  try {
+    return await desk({ op: "teams", action, ...options });
+  } catch (error) {
+    if (String(error).includes("Team is busy."))
+      throw txt(
+        "协作组正在执行任务，请等待完成或先停止任务再修改。",
+        "This team is busy. Wait for the task to finish or stop it before making changes.",
+      );
+    throw error;
+  }
+}
 const teamBusy = (s) => ["planning", "working", "summarizing"].includes(s);
 const teamClient = (id) => id.split(":")[0];
 const instanceName = (id) => {
@@ -45,6 +55,7 @@ async function teamForProject(path) {
 }
 function editTeam(clients, team = null, folder = "") {
   const d = sheet(team ? txt("编辑协作组", "Edit team") : t("newTeam"));
+  d.d.classList.add("team-editor");
   const name = input(txt("协作组名称", "Team name"), team?.name || "");
   const path = input(
     txt("工作区路径", "Workspace path"),
@@ -67,16 +78,40 @@ function editTeam(clients, team = null, folder = "") {
   if (!team && ready.length === 1) members.add(lead + ":2");
   const writers = new Set(team?.writers || []);
   const roles = { ...team?.roles };
+  const count = el("span");
+  count.setAttribute("role", "status");
+  const roster = group(
+    el("strong", "", txt("1 位主 Agent 和 1–3 位成员", "1 lead and 1–3 members")),
+    count,
+  );
+  roster.classList.add("team-capacity");
   const rows = el("div", "team-options");
+  const selectedIds = () => [lead, ...members].filter(Boolean);
+  const missing = () => selectedIds().filter(
+    (id) => !ready.some((c) => c.agent === teamClient(id)),
+  );
+  function removeInstance(id) {
+    if (lead === id) lead = null;
+    members.delete(id);
+    writers.delete(id);
+    delete roles[id];
+  }
   function controls() {
     rows.replaceChildren();
-    const selected = [lead, ...members].filter(Boolean);
+    const selected = selectedIds();
+    count.textContent = txt("已选 ", "Selected ") + selected.length + " / 4";
+    const absent = [];
     for (const c of clients) {
       const instances = [
         c.agent,
         ...selected.filter((a) => a.startsWith(c.agent + ":")).sort(),
       ];
       for (const a of instances) {
+        if (!c.path && !selected.includes(a)) {
+          if (!selected.some((id) => teamClient(id) === c.agent))
+            absent.push(instanceName(c.agent));
+          continue;
+        }
         const role = picker(
           [
             ["off", txt("未加入", "Not included")],
@@ -100,8 +135,7 @@ function editTeam(clients, team = null, folder = "") {
             } else {
               if (lead === a) lead = null;
               if (v === "off") {
-                members.delete(a);
-                writers.delete(a);
+                removeInstance(a);
               } else members.add(a);
             }
             controls();
@@ -110,6 +144,9 @@ function editTeam(clients, team = null, folder = "") {
         const write = tick(txt("可写", "Write"), writers.has(a), (enabled) =>
           enabled ? writers.add(a) : writers.delete(a),
         );
+        const checkbox = write.querySelector("input");
+        checkbox.setAttribute("aria-label", instanceName(a) + txt(" 可写", " write access"));
+        checkbox.disabled = !c.path || role.value === "off";
         role.id = "team-role-" + a;
         role.setAttribute(
           "aria-label",
@@ -129,36 +166,54 @@ function editTeam(clients, team = null, folder = "") {
           roles[a] = duty.value;
         };
         const line = group(instanceBadge(a), role, duty, write);
+        if (!c.path) {
+          role.disabled = true;
+          const remove = button("", () => {
+            removeInstance(a);
+            d.error.textContent = "";
+            controls();
+            (rows.querySelector(".desk-picker:enabled") || name).focus();
+          });
+          remove.title = txt("移除 ", "Remove ") + instanceName(a);
+          remove.setAttribute("aria-label", remove.title);
+          remove.append(icon("remove"));
+          line.append(remove, el("span", "team-missing problem", txt(
+            "未找到命令行工具。请安装后重新打开，或移除该实例。",
+            "CLI unavailable. Install it and reopen this editor, or remove this instance.",
+          )));
+          rows.append(line);
+          continue;
+        }
         const duplicate = button("", () => {
           const next = [2, 3, 4]
             .map((n) => c.agent + ":" + n)
             .find((id) => !selected.includes(id));
           if (next && selected.length < 4) {
             members.add(next);
+            d.error.textContent = "";
             controls();
+            $("team-role-" + next)?.focus();
           }
         });
         duplicate.append(icon("add"));
         duplicate.title =
           txt("添加另一个 ", "Add another ") + instanceName(c.agent);
         duplicate.setAttribute("aria-label", duplicate.title);
-        duplicate.disabled =
-          !c.path || selected.length >= 4 || !selected.includes(a);
+        duplicate.disabled = selected.length >= 4 || !selected.includes(a);
         line.append(duplicate);
-        line.title = c.path || txt("未找到命令行工具", "CLI missing");
-        write.querySelector("input").disabled = !c.path || role.value === "off";
-        if (!c.path) {
-          role.setOptions([["off", txt("未安装", "Missing CLI")]]);
-          role.disabled = true;
-        }
+        line.title = c.path;
         rows.append(line);
       }
     }
+    if (absent.length)
+      rows.append(el("div", "team-absent", txt("未检测到 ", "CLI not found for ") +
+        absent.join(txt("、", ", "))));
   }
   controls();
   d.body.append(
     field(txt("组名", "Team name"), name),
     field(txt("共享工作区", "Shared workspace"), group(path, browse)),
+    roster,
     rows,
     el(
       "p",
@@ -172,6 +227,17 @@ function editTeam(clients, team = null, folder = "") {
   d.actions(t("save"), async () => {
     if (!name.value.trim() || !path.value.trim())
       throw Error(txt("请填写组名并选择工作区", "Enter a name and workspace"));
+    const unavailable = missing().map(instanceName).join(", ");
+    if (unavailable)
+      throw txt(
+        "请先安装或移除 " + unavailable,
+        "Install or remove " + unavailable + " first",
+      );
+    if (!ready.length)
+      throw txt(
+        "请先安装并登录一种支持的命令行工具，再重新打开协作组。",
+        "Install and sign in to a supported CLI, then reopen the team editor.",
+      );
     if (!lead || !members.size)
       throw Error(
         txt(
@@ -991,8 +1057,8 @@ function composer(team, job = null) {
   submit.title = txt("发送", "Send") + " · ⌘ / Ctrl + Enter";
   const plan = button(txt("生成分工", "Plan task"), () => send("plan"));
   plan.title = txt(
-    "一次分配给全体成员，再由主 Agent 汇总",
-    "One assignment per member, followed by a lead summary",
+    "所有成员依次执行，后续成员会收到原始需求和先前的报告",
+    "All members run in order and receive the request and earlier reports",
   );
   const actions = group(saveDraft, ...(job ? [] : [plan]), submit);
   const bar = group(auto, actions);
@@ -1022,8 +1088,8 @@ function composeTeam(team, clients) {
       "p",
       "team-note",
       txt(
-        "发送后将调用所选 CLI，任务、文件内容和成员结果可能发送至模型服务商并产生费用。",
-        "The selected CLIs may send tasks, files and reports to their model providers and incur charges.",
+        "对话中，成员只收到各自的指派。「生成分工」会把原始需求和此前的报告发给后续成员。任务、共享文件内容和报告可能发给模型服务商并产生费用。",
+        "Chat sends each member its own assignment. Plan task also shares your request and earlier reports with members. CLIs can send tasks, files and reports to providers and incur charges.",
       ),
     ),
   );
@@ -1319,6 +1385,22 @@ function teamFailure(job) {
   return note;
 }
 
+// A later turn can adopt a different roster. Only use evidence recorded
+// for this assignment, including per-client links from older versions.
+function assignmentScope(chat, event) {
+  const id = event.call;
+  const scope = chat.assignment_scopes?.[id];
+  const write = scope?.write ?? ({
+    codex: chat.codex_permissions?.[id],
+    claude: chat.claude_threads?.[id]?.write,
+    opencode: chat.opencode_threads?.[id]?.write,
+  })[teamClient(event.to)];
+  const access = typeof write === "boolean"
+    ? write ? txt("可写", "Write") : txt("只读", "Read only")
+    : "";
+  return [scope?.role, access].filter(Boolean).join(" · ");
+}
+
 function renderConversation(job, team) {
   const live = teamBusy(job.state);
   const controls = group();
@@ -1403,11 +1485,14 @@ function renderConversation(job, team) {
             ? teamStatus("working")
             : txt("已停止", "Stopped");
     summary.append(
+      el("small", "team-call-id", "#" + e.call),
       instanceBadge(job.team.lead),
       el("span", "", "→"),
       instanceBadge(e.to),
-      el("small", "", label),
     );
+    const scope = assignmentScope(job.chat, e);
+    if (scope) summary.append(el("small", "team-call-scope", scope));
+    summary.append(el("small", "team-call-state", label));
     detail.dataset.call = e.call;
     detail.open =
       expanded.get(String(e.call)) ??
@@ -1419,6 +1504,9 @@ function renderConversation(job, team) {
       );
     detail.append(summary, el("p", "team-text", e.task));
     if (report) {
+      const preview = report.trim().replace(/\s+/g, " ");
+      summary.append(el("span", "team-call-preview",
+        preview.length > 240 ? preview.slice(0, 240) + "…" : preview));
       const text = el("p", "team-text team-report", report);
       detail.append(text);
       if (quotable) detail.append(teamQuoteButton(job, e.to, e.call, text));
@@ -1541,6 +1629,7 @@ function renderConversation(job, team) {
 }
 function renderTeamJob(job, team) {
   if (job.chat) return renderConversation(job, team);
+  const sameTeam = team && JSON.stringify(team) === JSON.stringify(job.team);
   const controls = group(),
     live = teamBusy(job.state);
   if (live || job.state === "review") {
@@ -1551,7 +1640,7 @@ function renderTeamJob(job, team) {
       }),
     );
   }
-  if (job.state === "review" && team) {
+  if (job.state === "review" && sameTeam) {
     controls.append(
       button(
         txt("确认并执行", "Approve & run"),
@@ -1616,10 +1705,15 @@ function renderTeamJob(job, team) {
       el(
         "p",
         "team-note",
-        txt(
-          "确认后按以上顺序执行，并将成员结果交给主 Agent 汇总。",
-          "Approval runs the assignments in order, then passes the reports back to the lead.",
-        ),
+        sameTeam
+          ? txt(
+              "确认后依次执行。每位成员会收到原始需求和此前的报告，最后由主 Agent 汇总。",
+              "Members run in order. Each receives your request and earlier reports. The lead summarizes all results.",
+            )
+          : txt(
+              "协作组已更改或删除。请按最新配置重新生成分工。",
+              "This team changed or was removed. Generate a new plan with the current settings.",
+            ),
       ),
     );
   const recovery = summaryRecovery(job, team);
@@ -1695,7 +1789,7 @@ async function showTeams(token) {
       el(
         "h2",
         "",
-        txt("选择一个主 Agent 和协作成员", "Choose a lead and teammates"),
+        txt("选择一位主 Agent 和 1–3 位成员", "Choose a lead and 1–3 teammates"),
       ),
       button(t("newTeam"), create, true),
     );

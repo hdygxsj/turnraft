@@ -8,7 +8,7 @@
 
 ![Turnraft 项目视图，使用隔离目录中的示例会话](docs/project-overview.png)
 
-[快速开始](#快速开始) · [支持的 Agent](#会话支持范围) · [复制第一条会话](#复制第一条会话) · [多 Agent 协作](#让两个-agent-一起工作) · [从旧版升级](#从-060-升级)
+[快速开始](#快速开始) · [支持的 Agent](#会话支持范围) · [复制第一条会话](#复制第一条会话) · [多 Agent 群聊](#多-agent-群聊) · [从旧版升级](#从-060-升级)
 
 ## 快速开始
 
@@ -96,9 +96,17 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 在会话上右键选[「在终端继续」](docs/guide.md#在终端继续)，核对项目、会话存储和启动程序。命令行运行 `turnraft resume codex:UUID` 也能先看这三项。适用于 Codex、Claude Code、Qoder CLI 和 OpenCode。Codex 旧会话找不到原服务商时，可在[本次配置](docs/resume-zh.png)选择已有的命名配置，或用 `turnraft resume codex:UUID --profile office` 核对。默认配置保持不变。
 
-## 让两个 Agent 一起工作
+## 多 Agent 群聊
 
-在「协作」创建组，选一个工作区，用 Codex 做主 Agent，再添加一个只读的 Codex 2 或 Claude Code。给主 Agent 发消息，检查它准备指派的任务，再点「确认指派」。协作会调用已安装并登录的 CLI，可能产生费用。
+每组支持 **2–4 个 Agent**，由一位主 Agent 协调 1–3 位成员。你和主 Agent 对话，它在同一工作区逐个指派任务、收取报告并汇总。成员只收到自己的指派，能看到共享文件的改动。群聊记录里可以展开每份报告。
+
+在「协作 → 新建协作组」选择工作区。可以混用 Codex、Claude Code、Qoder CLI 和 OpenCode，也可以点行尾的 ＋ [添加同款 Agent](docs/team-edit.png)。例如用四个 Codex，只给负责修复的 Codex 2 勾选「可写」，然后把下面的需求发给主 Agent。
+
+> 请让 Codex 2 修复重复扣券，Codex 3 复核，Codex 4 验证退款，再汇总。
+
+每次点「确认指派」前可以核对成员、权限和任务。每条消息最多指派四次，同一成员可以接多次任务。协作会调用已安装并登录的 CLI，可能产生费用。
+
+![四个 Codex 实例的协作记录，使用临时工作区和模拟回复](docs/group-chat-zh.png)
 
 写到一半可以按 ⌘ S 或 Ctrl S [保存草稿](docs/guide.md#保存和恢复协作草稿)。重启后打开「协作 → 草稿箱」，回到原主对话或成员会话。草稿只在确认保存后写入本机，恢复不会发送消息。
 

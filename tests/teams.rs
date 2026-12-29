@@ -4,7 +4,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::Duration,
 };
@@ -82,6 +82,33 @@ fi
                 format!("{}:/usr/bin:/bin", self.home.join("bin").display()),
             );
         c
+    }
+    // Wait for the fixture itself to consume the assignment. On busy hosts,
+    // a newly created executable can take longer to start than to run. Keep
+    // that wait separate from the deadline for cancelling a running client.
+    fn wait_for_start(&self, mut child: Child, marker: &str) -> Child {
+        let ready = self.home.join(marker);
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        while !ready.exists() {
+            if child.try_wait().unwrap().is_some() {
+                panic!(
+                    "exited before {marker}: {:?}",
+                    child.wait_with_output().unwrap()
+                );
+            }
+            if std::time::Instant::now() >= deadline {
+                // SAFETY: the unreaped CLI owns its child process group cleanup.
+                let pid = libc::pid_t::try_from(child.id()).unwrap();
+                assert!(pid > 0);
+                unsafe { libc::kill(pid, libc::SIGINT) };
+                panic!(
+                    "timed out waiting for {marker}: {:?}",
+                    child.wait_with_output().unwrap()
+                );
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        child
     }
     fn call(&self, args: &[&str]) -> Value {
         let out = self.cmd().args(args).output().unwrap();
@@ -214,16 +241,10 @@ fn prevents_workspace_overlap_and_cancels_running_group() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut id = None;
-    for _ in 0..80 {
-        let list = f.call(&["list"]);
-        if list["jobs"][0]["state"] == "working" {
-            id = list["jobs"][0]["id"].as_str().map(str::to_owned);
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let id = id.unwrap();
+    let child = f.wait_for_start(child, "member-ready");
+    let list = f.call(&["list"]);
+    assert_eq!(list["jobs"][0]["state"], "working");
+    let id = list["jobs"][0]["id"].as_str().unwrap();
     assert!(!f
         .cmd()
         .args(["plan", &second, "two"])
@@ -231,7 +252,7 @@ fn prevents_workspace_overlap_and_cancels_running_group() {
         .unwrap()
         .status
         .success());
-    f.call(&["cancel", &id]);
+    f.call(&["cancel", id]);
     let out = child.wait_with_output().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["state"],
@@ -248,34 +269,20 @@ fn interrupt_stops_dispatch_and_frees_workspace() {
     let f = Fixture::new();
     let team = f.team();
     fs::write(f.home.join("wait"), "").unwrap();
-    let mut child = f
+    let child = f
         .cmd()
         .args(["plan", &team, "fixture", "--auto"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Wait for the member to have consumed and validated its assignment,
-    // not just the second log write. Keep startup separate from cancellation.
-    let ready = f.home.join("member-ready");
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !ready.exists() && std::time::Instant::now() < deadline {
-        if child.try_wait().unwrap().is_some() {
-            panic!(
-                "plan exited before the member was ready: {:?}",
-                child.wait_with_output().unwrap()
-            );
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let started = ready.exists();
+    let child = f.wait_for_start(child, "member-ready");
     // SAFETY: this is the live, unreaped test child. Send SIGINT directly
     // so the test works on minimal Linux systems without a kill executable.
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     assert!(pid > 0);
     assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
     let result = child.wait_with_output().unwrap();
-    assert!(started, "timed out waiting for member startup: {result:?}");
     let log = fs::read_to_string(f.home.join("log")).unwrap();
     assert_eq!(
         log.lines().count(),
@@ -398,6 +405,231 @@ fn chat_round_trip_reuses_history_and_isolates_instances_and_reports() {
         assert!(line.ends_with(f.project.to_str().unwrap()));
     }
     assert_eq!(f.call(&["list"])["jobs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn four_instance_chat_routes_private_tasks_and_carries_reports_into_the_next_turn() {
+    use serde_json::json;
+    let f = Fixture::new();
+    // Route on the reports the lead actually receives, in a different order
+    // from the roster. The totals come from its stdin, never the fixture log.
+    fs::write(
+        f.home.join("bin/codex"),
+        r#"#!/bin/sh
+set -eu
+echo "$* $PWD" >> "$HOME/log"
+n=$(wc -l < "$HOME/log" | tr -d ' ')
+input=$(cat)
+printf '%s\n' "$input" > "$HOME/input-$n"
+if [ "$(head -n 1 "$HOME/input-$n")" = "TURNRAFT MEMBER" ]; then
+  case "$input" in
+    *west-bay*) echo crates=2;;
+    *east-bay*) echo crates=3;;
+    *south-bay*) echo crates=5;;
+    *annex-bay*) echo crates=7;;
+    *) exit 1;;
+  esac
+  exit 0
+fi
+delegate() {
+  printf '{"protocol":"turnraft/v1","type":"delegate","to":"codex:%s","task":"%s"}\n' "$1" "$2"
+}
+total() {
+  sum=$(grep -Eo 'crates=[0-9]+' "$HOME/input-$n" | awk -F= '{n+=$2} END {print n}')
+  printf '{"protocol":"turnraft/v1","type":"reply","text":"total %s"}\n' "$sum"
+}
+case "$input" in
+  *crates=7*) total;;
+  *"include the annex"*) delegate 4 annex-bay;;
+  *crates=5*) total;;
+  *crates=3*) delegate 3 south-bay;;
+  *crates=2*) delegate 2 east-bay;;
+  *) delegate 4 west-bay;;
+esac
+"#,
+    )
+    .unwrap();
+    let team = f.call(&[
+        "create",
+        "Harbor",
+        "--workspace",
+        f.project.to_str().unwrap(),
+        "--lead",
+        "codex",
+        "--members",
+        "codex:2,codex:3,codex:4",
+        "--write",
+        "codex:2",
+        "--role",
+        "codex:2=packer",
+        "--role",
+        "codex:3=auditor",
+        "--role",
+        "codex:4=scout",
+    ]);
+    let first = f.call(&[
+        "chat",
+        team["id"].as_str().unwrap(),
+        "count cargo",
+        "--auto",
+    ]);
+    assert_eq!(first["state"], "done");
+    assert_eq!(first["summary"], "total 10");
+    // The same instance takes a new role on the next user turn. Its first
+    // assignment must still display the read-only role it actually had.
+    let mut changed = team.clone();
+    changed["roles"]["codex:4"] = json!("dispatcher");
+    changed["writers"] = json!(["codex:2", "codex:4"]);
+    let team_path = format!(".turnraft/teams/{}.team", team["id"].as_str().unwrap());
+    fs::write(f.home.join(team_path), changed.to_string()).unwrap();
+    let next = f.call(&[
+        "say",
+        first["id"].as_str().unwrap(),
+        "include the annex",
+        "--version",
+        first["version"].as_str().unwrap(),
+        "--use-current-team",
+        "--auto",
+    ]);
+    assert_eq!(next["id"], first["id"]);
+    assert_eq!(next["team"], changed);
+    assert_eq!(next["state"], "done");
+    assert_eq!(next["summary"], "total 17");
+    let events = next["chat"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 12);
+    assert_eq!(first["chat"]["events"].as_array().unwrap(), &events[..8]);
+    assert_eq!(events[0], json!({"type":"user","text":"count cargo"}));
+    assert_eq!(events[7], json!({"type":"reply","text":"total 10"}));
+    assert_eq!(events[8], json!({"type":"user","text":"include the annex"}));
+    assert_eq!(events[11], json!({"type":"reply","text":"total 17"}));
+
+    let log = fs::read_to_string(f.home.join("log")).unwrap();
+    let invocations: Vec<_> = log.lines().collect();
+    assert_eq!(invocations.len(), 10);
+    let input = |step: usize, write| {
+        let line = invocations[step - 1];
+        assert!(line.ends_with(f.project.to_str().unwrap()));
+        assert!(line.contains(if write {
+            "--sandbox workspace-write"
+        } else {
+            "--sandbox read-only"
+        }));
+        let text = fs::read_to_string(f.home.join(format!("input-{step}"))).unwrap();
+        assert!(!text.contains("assignment_scopes"));
+        text
+    };
+    let payload = |text: &str| serde_json::from_str::<Value>(text.lines().last().unwrap()).unwrap();
+    // Each lead invocation sees precisely the history available at that point.
+    for (step, len, remaining) in [
+        (1, 1, 4),
+        (3, 3, 3),
+        (5, 5, 2),
+        (7, 7, 1),
+        (8, 9, 4),
+        (10, 11, 3),
+    ] {
+        let turn = payload(&input(step, false));
+        assert_eq!(turn["protocol"], "turnraft/v1");
+        assert_eq!(turn["type"], "turn");
+        assert_eq!(turn["lead"], "codex");
+        assert_eq!(turn["remaining"], remaining);
+        assert_eq!(turn["members"][2]["write"], step >= 8);
+        assert_eq!(
+            turn["history"]["events"].as_array().unwrap(),
+            &events[..len]
+        );
+    }
+    let calls = [
+        (2, 1, "codex:4", "scout", false, "west-bay", "crates=2"),
+        (4, 3, "codex:2", "packer", true, "east-bay", "crates=3"),
+        (6, 5, "codex:3", "auditor", false, "south-bay", "crates=5"),
+        (9, 9, "codex:4", "dispatcher", true, "annex-bay", "crates=7"),
+    ];
+    let saved = f.call(&["show", first["id"].as_str().unwrap()]);
+    let scopes = &saved["chat"]["assignment_scopes"];
+    assert_eq!(*scopes, next["chat"]["assignment_scopes"]);
+    assert_eq!(scopes.as_object().unwrap().len(), calls.len());
+    for (i, (step, index, member, role, write, task, report)) in calls.into_iter().enumerate() {
+        let call = i + 1;
+        assert_eq!(
+            scopes[call.to_string()],
+            json!({"role":role, "write":write})
+        );
+        assert_eq!(
+            events[index],
+            json!({"type":"delegate","call":call,"to":member,"task":task})
+        );
+        assert_eq!(
+            events[index + 1],
+            json!({"type":"report","call":call,"from":member,"text":report})
+        );
+        let prompt = input(step, write);
+        assert_eq!(
+            payload(&prompt),
+            json!({
+                "protocol":"turnraft/v1", "type":"delegate", "call":call, "from":"codex",
+                "to":member, "responsibility":role, "task":task
+            })
+        );
+        for private in ["count cargo", "include the annex", "crates=", "total 10"] {
+            assert!(!prompt.contains(private), "leaked to {member}: {private}");
+        }
+        for (_, _, _, _, _, other, _) in calls {
+            assert!(task == other || !prompt.contains(other));
+        }
+    }
+}
+
+#[test]
+fn chat_team_rejects_a_fifth_participant_even_with_distinct_valid_ids() {
+    let f = Fixture::new();
+    let out = f
+        .cmd()
+        .args([
+            "create",
+            "Crowded",
+            "--workspace",
+            f.project.to_str().unwrap(),
+            "--lead",
+            "codex",
+            "--members",
+            "codex:2,codex:3,codex:4,claude",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("one to three members"));
+    assert_eq!(f.call(&["list"])["teams"], serde_json::json!([]));
+    assert!(!f.home.join("log").exists());
+}
+
+#[test]
+fn legacy_chat_only_records_scopes_for_new_assignments() {
+    let f = Fixture::new();
+    let team = f.chat_team();
+    let first = f.call(&["chat", &team, "legacy request"]);
+    let id = first["id"].as_str().unwrap();
+    let path = f.home.join(format!(".turnraft/teams/{id}.run"));
+    let mut archived: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    archived["chat"]
+        .as_object_mut()
+        .unwrap()
+        .remove("assignment_scopes");
+    fs::write(path, archived.to_string()).unwrap();
+    let old = f.call(&["show", id]);
+    assert!(old["chat"].get("assignment_scopes").is_none());
+    let next = f.call(&[
+        "say",
+        id,
+        "new request",
+        "--version",
+        old["version"].as_str().unwrap(),
+    ]);
+    assert_eq!(next["state"], "review");
+    assert_eq!(
+        next["chat"]["assignment_scopes"],
+        serde_json::json!({"2":{"role":"implement","write":true}})
+    );
 }
 
 #[test]
@@ -839,13 +1071,7 @@ echo '{"method":"turn/completed","params":{"threadId":"bd5c85e5-bf7b-4be0-886d-9
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    for _ in 0..100 {
-        if f.home.join("started").exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    assert!(f.home.join("started").exists());
+    let child = f.wait_for_start(child, "started");
     let jobs = f.call(&["list"]);
     let run = jobs["jobs"][0]["id"].as_str().unwrap();
     f.call(&["cancel", run]);
@@ -894,6 +1120,13 @@ fn failed_member_can_be_reassigned_only_after_review() {
     }
     let review = f.call(&["reassign", id, "--to", "codex:2", "--version", old]);
     assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["chat"]["assignment_scopes"],
+        serde_json::json!({
+            "1": {"role":"", "write":false},
+            "2": {"role":"implement", "write":true}
+        })
+    );
     assert!(review.get("reassignable_call").is_none());
     assert_eq!(review["chat"]["auto"], false);
     assert_eq!(review["chat"]["events"][2]["reason"], "failed");
@@ -1988,7 +2221,7 @@ fn claude_cancellation_flushes_pending_work_and_bounds_unresponsive_clients() {
         ));
         let review = f.call(&["chat", &team, "inspect"]);
         let run = review["id"].as_str().unwrap();
-        let mut process = f
+        let process = f
             .cmd()
             .args([
                 "approve",
@@ -2000,14 +2233,7 @@ fn claude_cancellation_flushes_pending_work_and_bounds_unresponsive_clients() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let started = f.home.join("started");
-        for _ in 0..120 {
-            if started.exists() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        assert!(started.exists());
+        let mut process = f.wait_for_start(process, "started");
         f.call(&["cancel", run]);
         for _ in 0..120 {
             if process.try_wait().unwrap().is_some() {
@@ -2481,4 +2707,84 @@ fn local_drafts_keep_new_lead_and_member_text_separate_and_never_run_an_agent() 
     assert!(!delete(id, ver));
     assert_eq!(fs::read_to_string(source).unwrap(), "private outside");
     assert_eq!(fs::read(f.home.join("log")).unwrap(), log);
+}
+
+#[test]
+fn running_task_blocks_edits_and_removal_only_for_its_own_team() {
+    use serde_json::json;
+    use turnraft::teams::run;
+
+    // Exercise the desktop save operation from a second process with an
+    // isolated HOME while a CLI member is running in the same workspace.
+    if let Ok(id) = std::env::var("TURNRAFT_TEST_ACTIVE_ROSTER") {
+        assert_eq!(dirs::home_dir().unwrap(), std::env::current_dir().unwrap());
+        assert!(std::path::Path::new("member-ready").is_file());
+        let teams = run(&json!({"action":"list"})).unwrap();
+        let rows = teams["teams"].as_array().unwrap();
+        let current = rows.iter().find(|team| team["id"] == id).unwrap();
+        let mut edit = current.clone();
+        edit["writers"] = json!([]);
+        for req in [
+            json!({"action":"save","team":edit}),
+            json!({"action":"remove","id":id}),
+        ] {
+            assert_eq!(
+                run(&req).unwrap_err().to_string(),
+                "Team is busy. Wait for the current task or stop it before editing or deleting this team."
+            );
+        }
+        let mut other = rows.iter().find(|team| team["id"] != id).unwrap().clone();
+        assert_eq!(other["workspace"], current["workspace"]);
+        other["writers"] = json!([]);
+        assert_eq!(run(&json!({"action":"save","team":other})).unwrap(), other);
+        run(&json!({"action":"remove","id":other["id"]})).unwrap();
+        assert_eq!(
+            run(&json!({"action":"list"})).unwrap()["teams"],
+            json!([current])
+        );
+        return;
+    }
+
+    let f = Fixture::new();
+    let id = f.team();
+    f.team();
+    let plan = f.call(&["plan", &id, "check the totals"]);
+    let run_id = plan["id"].as_str().unwrap();
+    fs::write(f.home.join("wait"), "").unwrap();
+    let task = f
+        .cmd()
+        .args([
+            "approve",
+            run_id,
+            "--version",
+            plan["version"].as_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let task = f.wait_for_start(task, "member-ready");
+    let check = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "running_task_blocks_edits_and_removal_only_for_its_own_team",
+        ])
+        .env_clear()
+        .env("HOME", &f.home)
+        .env("PATH", f.home.join("bin"))
+        .env("TURNRAFT_TEST_ACTIVE_ROSTER", &id)
+        .current_dir(&f.home)
+        .output()
+        .unwrap();
+    f.call(&["cancel", run_id]);
+    let out = task.wait_with_output().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["state"],
+        "cancelled"
+    );
+    assert!(
+        check.status.success() && String::from_utf8_lossy(&check.stdout).contains("1 passed"),
+        "{check:?}"
+    );
+    f.call(&["remove", &id]);
 }
