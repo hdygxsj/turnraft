@@ -31,8 +31,11 @@ def check(home, cli):
     paths = []
     waiting = threading.Event()
     release = threading.Event()
+    handoff = []
 
     def response(index, tools):
+        if handoff:
+            return handoff.pop(0)
         if index == 0:
             return json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
                                    task="Write a one-line fixture to member.txt."))
@@ -294,6 +297,47 @@ def check(home, cli):
             print(version, "member resumed twice in original session, stale command blocked, no private text in lead")
             assert native.read_text() == original
             print(version, "review → member write → lead read → reply → follow-up, isolated role permissions OK")
+
+            # Use the now read-only team. Keep both native OpenCode sessions
+            # distinct and ensure the helper gets only the approved evidence.
+            start = len(requests)
+            evidence = "Fixture verified · 已核对"
+            task = "Check the evidence independently."
+            handoff.extend([
+                json.dumps(dict(protocol=protocol, type="delegate", to="opencode:2",
+                                task="Verify the local artifact.")),
+                evidence,
+                json.dumps(dict(protocol=protocol, type="invite", agent="opencode",
+                                role="Audit", task=task, share_reports=[1])),
+                "Independently confirmed.",
+                json.dumps(dict(protocol=protocol, type="reply", text="Both reports received.")),
+            ])
+            lead = run("chat", team["id"], "Local handoff test", "--route", "opencode:2,+opencode")
+            assert lead["state"] == "review" and len(requests) == start + 1
+            pending = run("approve", lead["id"], "--version", lead["version"])
+            assert pending["state"] == "review" and len(requests) == start + 3
+            assert pending["chat"]["report_requests"] == {"2": [1]}
+            assert "shared_reports" not in pending["chat"]
+            shared = run("approve", lead["id"], "--version", pending["version"],
+                         "--invite", "--share-reports", "1")
+            assert shared["state"] == "done" and shared["summary"] == "Both reports received."
+            assert len(requests) == start + 5 and not handoff
+            assert shared["chat"]["shared_reports"] == {"2": [1]}
+            threads = shared["chat"]["opencode_threads"]
+            assert threads["1"]["id"] != threads["2"]["id"]
+            assert not threads["1"]["write"] and not threads["2"]["write"]
+            tools, messages = requests[start + 3]
+            assert not tools & {"write", "edit", "bash", "shell", "task", "subagent"}
+            assert "Local handoff test" not in str(messages) and "requested_route" not in str(messages)
+            assert "Verify the local artifact." not in str(messages) and "Private answer" not in str(messages)
+            content = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+            if isinstance(content, list):
+                content = "".join(part.get("text", "") for part in content)
+            assignment = json.loads(content.strip().splitlines()[-1])
+            assert assignment["to"] == "opencode:sub1" and assignment["task"] == task
+            assert assignment["reports"] == [{"call":1, "from":"opencode:2", "text":evidence}]
+            assert run("member-history", shared["id"], "--call", "2")["thread_id"] == threads["2"]["id"]
+            print(version, "ordered report handoff to a new read-only OpenCode guest verified")
         finally:
             server.shutdown()
 

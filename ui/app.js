@@ -194,6 +194,7 @@ const paths = { ...deskPaths,
   workspace: "M3 4h7v6H3ZM14 4h7v6h-7ZM3 14h7v6H3ZM14 14h7v6h-7Z",
   toEnd: "M12 4v12m-5-5 5 5 5-5M5 20h14",
   chevron: "m6 9 6 6 6-6",
+  paperclip: "m20 11-8.5 8.5a5.66 5.66 0 0 1-8-8l9-9a4 4 0 1 1 5.66 5.66l-9 9a2.34 2.34 0 0 1-3.31-3.31L14 5.7",
   check: "m4 12 5 5 11-11",
   agents:
     "M5 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8m-4-4v4M7 8l3 2-3 2m6 0h4",

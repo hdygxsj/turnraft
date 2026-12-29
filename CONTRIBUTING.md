@@ -137,6 +137,12 @@ python3 scripts/package_macos.py
 
 ### 验证协作、点名与临时邀请
 
+改动[报告交接](docs/bridge.md#同轮报告交接)时，先确认主 Agent 建议的编号与用户实际勾选的编号可以不同。检查成员收到的请求正文，不能只看协作记录。
+
+- `cargo test --locked -p turnraft --test teams report_sharing` 覆盖自动暂停、拒绝共享、顺序、32 KiB 边界、伪造或过期编号、改派以及私聊隔离。用 `node --test tests/team-reports.test.cjs` 检查界面可选范围和 UTF-8 计数。
+- 下方 `group_chat` 同时检查取消勾选、临时成员独立写权限、超长文本、历史授权记录以及普通文本的安全展示。打开截图选项会生成 `target/team-reports-{zh,en}.png` 及小窗口深色版本。每个测试使用临时目录和模拟回复。
+- 本机 Codex 回环脚本检查接收地址确认与所选报告绑定，交换顺序或清空选择后旧确认失效。`scripts/check_opencode_teams.py` 还会让只读成员回报，再邀请新的 OpenCode 子 Agent，核对两个原生会话的编号、接收内容和权限。
+
 修改 [指派顺序](docs/guide.md#按顺序点名) 时，请同时覆盖两种对话。普通正文由主 Agent 自行分工。带 `--route` 的消息只允许按指定顺序逐次提议，主 Agent 也可以提前答复或提问。测试使用临时工作区。
 
 - `cargo test --locked -p turnraft --test teams` 检查四个 Codex 实例的两轮对话、固定成员上限、改组前后的指派记录、私聊隔离与运行期间的改组保护。

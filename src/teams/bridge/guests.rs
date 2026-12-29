@@ -66,11 +66,12 @@ impl Conversation {
         team: &Team,
         mut invitation: Invitation,
         task: String,
+        share_reports: Vec<usize>,
     ) -> Result<()> {
         invitation.role = invitation.role.trim().to_owned();
         self.validate_invitation(&invitation)?;
         let id = format!("{}:sub{}", invitation.agent, self.next_guest_number()?);
-        let call = self.delegate(team, id, task, None)?;
+        let call = self.delegate(team, id, task, None, share_reports)?;
         self.assignment_scopes.insert(
             call,
             AssignmentScope {

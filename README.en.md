@@ -283,7 +283,7 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 ## Multi-agent chat
 
-**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. The lead can invite up to four more subagents per chat, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. Each member receives its own assignment and can see changes in the shared workspace.
+**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. The lead can invite up to four more subagents per chat, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. By default, each member receives its own assignment and can see changes in the shared workspace.
 
 **Let the lead choose a helper.** Describe the task in chat. The lead can assign a teammate or propose a new instance. Even with just a Codex lead, you can ask for a second opinion.
 
@@ -304,6 +304,10 @@ turnraft teams chat TEAM_ID "Fix duplicate coupon deductions, review discount or
 Use `--route codex:2,+claude` to assign Codex 2 first, then invite a fresh Claude Code instance. Ordered assignments require approval at each step and cannot use `--auto`. Each message allows four assignments, including repeats and reassignments after a failure. This runs your installed, signed-in CLIs and can incur charges.
 
 ![Four Codex instances in a test workspace with simulated replies](docs/group-chat-en.png)
+
+**Pass a review to the tester.** On a pending assignment, select [Attach reports](docs/team-reports-en.png). Check the recipient and the original reports from this turn. Nothing is selected by default. If the lead suggests an attachment, auto-approval pauses for review. Select the reports to include and approve the task. The member may send them to its provider. Private follow-ups stay separate.
+
+To attach the report from assignment #2, use `turnraft teams approve RUN_ID --version VERSION --share-reports 2`. Add `--invite` for a guest. You can list multiple call numbers in order, for example `--share-reports 2,1`. The text limit is 32 KiB total. Reassignment requires a new selection.
 
 For an OpenCode pair, use `opencode` as the lead and grant write access only to `opencode:2`. These IDs select separate instances of the same installed CLI. Turnraft starts a fresh role for each invocation and forwards the team history on follow-up. It checks the CLI version before sending the task. [Tested with 1.3.3 and 2.6.7](docs/guide.md#用两个-opencode-实例协作). OpenCode enforces permissions and may include a containing Git worktree in its project boundary. Use trusted workspaces only.
 

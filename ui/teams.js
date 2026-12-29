@@ -760,7 +760,7 @@ function teamOverview(team, actions, job) {
   return root;
 }
 
-function reviewDestination(review, action, route) {
+function reviewDestination(review, action, {route, share_reports} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -849,6 +849,7 @@ function reviewDestination(review, action, route) {
   }
   x.body.append(routes);
   if (route?.length) x.body.append(TeamRoute.summary(route));
+  if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
   if (profiles)
     x.body.append(
       el(
@@ -956,7 +957,7 @@ async function launchTeam(action, options, team) {
       clearTimeout(watch);
       waiting.remove();
       if (token !== toolRequest || teamPage.run !== options.id) return;
-      const approved = await reviewDestination(job.destination_review, action, options.route);
+      const approved = await reviewDestination(job.destination_review, action, options);
       if (approved && token === toolRequest && teamPage.run === options.id)
         return await launchTeam(
           action,
@@ -977,7 +978,9 @@ async function launchTeam(action, options, team) {
     )
       await selectTeam(team.id, job.id);
   } catch (err) {
-    if (String(err).includes("Invalid route:")) {
+    if (String(err).includes("Invalid report sharing:")) {
+      feedback(txt("无法附带这些报告，请刷新后重新选择。", "Refresh and select available reports again."));
+    } else if (String(err).includes("Invalid route:")) {
       feedback(txt(
         "指派名单已不可用，请刷新后重新选择。草稿已保留。",
         "Check the assignment order after refreshing Teams. Your draft is still here.",
@@ -1067,8 +1070,8 @@ function composer(team, job = null, clients = [], note = null) {
   const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
   const automatic = auto.querySelector("input");
   auto.title = txt(
-    "每条消息最多指派 4 次。子 Agent 每次都需要确认。",
-    "Up to four assignments per message. Subagents always need approval.",
+    "每条消息最多指派 4 次。邀请、子 Agent 的任务和附带报告的建议都需要确认。",
+    "Up to four assignments per message. Subagents and proposed report attachments always need approval.",
   );
   const send = async (action) => {
     const task = box.value.trim();
@@ -1143,8 +1146,8 @@ function teamComposeNote(team, ordered) {
     "主 Agent 可提议邀请子 Agent。每次指派都需要确认。任务和文件内容可能发给模型服务商并产生费用。",
     "The lead can propose subagents. Each assignment needs approval. Tasks and files may be sent to providers and incur charges.",
   ) : txt(
-    "对话中，成员只收到各自的指派。「生成分工」会把原始需求和此前的报告发给后续成员。任务、共享文件内容和报告可能发给模型服务商并产生费用。",
-    "Chat sends each member its own assignment. Plan task also shares your request and earlier reports with members. CLIs can send tasks, files and reports to providers and incur charges.",
+    "对话中可选择给成员附带哪些报告。「生成分工」会把原始需求和此前的报告发给后续成员。任务、文件和报告可能发给模型服务商并产生费用。",
+    "In chat, you choose which reports to attach. Plan task shares your request and earlier reports with later members. Providers may receive tasks, files and reports and charge for usage.",
   );
 }
 function composeTeam(team, clients) {
@@ -1276,9 +1279,14 @@ function recentCodexActivity(job) {
   return section;
 }
 
-function approveTeamCall(job, event, permission, options = {}) {
+function teamAttachmentNotice(ids) {
+  return el("p", "team-attachment-notice", txt("本次附带报告 ", "Reports to attach ") + TeamReports.numbers(ids));
+}
+
+function approveTeamCall(job, event, permission, selection, options = {}) {
+  const reports = selection?.length ? {share_reports: [...selection]} : {};
   const approve = () => launchTeam("approve", {
-    id: job.id, version: job.version, ...options,
+    id: job.id, version: job.version, ...options, ...reports,
   }, job.team);
   if (!job.desktop?.recent_turns) return approve();
   const x = sheet(txt("核对指派", "Review delegation"));
@@ -1288,6 +1296,7 @@ function approveTeamCall(job, event, permission, options = {}) {
     group(instanceBadge(event.to), el("small", "", permission)),
     el("p", "team-text", event.task),
   );
+  if (reports.share_reports) assignment.append(teamAttachmentNotice(reports.share_reports));
   x.body.append(
     recentCodexActivity(job),
     assignment,
@@ -1303,7 +1312,7 @@ function approveTeamCall(job, event, permission, options = {}) {
   x.d.querySelector("button.secondary").focus();
 }
 
-function guestApproval(job, event, invitation) {
+function guestApproval(job, event, invitation, selection) {
   const box = el("div", "team-guest-review");
   const guest = job.chat.guests?.[event.to];
   const write = invitation ? tick(
@@ -1322,7 +1331,7 @@ function guestApproval(job, event, invitation) {
     () => {
       const allowWrite = write?.querySelector("input").checked ?? false;
       const permission = allowWrite || guest?.write ? txt("可写", "Write") : txt("只读", "Read only");
-      return approveTeamCall(job, event, permission, { invite: true, allow_write: allowWrite });
+      return approveTeamCall(job, event, permission, selection, { invite: true, allow_write: allowWrite });
     }, true,
   );
   const decline = button(invitation ? txt("拒绝邀请", "Decline") : txt("取消指派", "Cancel assignment"), async () => {
@@ -1468,7 +1477,9 @@ function teamFailure(job) {
     "This chat already has four subagents": txt("本次对话已有四个子 Agent。请先移出一位。", "This chat has four subagents. Remove one to make room."),
     "Enter a short subagent role, up to 120 characters": txt("请让主 Agent 用 120 字以内的一行文字说明分工。", "Ask the lead for a single-line role of up to 120 characters."),
   };
-  const guidance = job.error.startsWith("Routing mismatch")
+  const guidance = job.error.startsWith("Invalid report sharing:")
+    ? txt("主 Agent 请求的报告不可用，已停止指派。请检查本轮报告。", "The lead requested an unavailable report. Review this turn before continuing.")
+    : job.error.startsWith("Routing mismatch")
     ? txt("主 Agent 的分工与点名顺序不符，已拦截这次指派。请核对已收到的报告后再继续。",
         "The lead proposed a different assignment. Turnraft blocked it. Check any existing reports before continuing.")
     : Object.hasOwn(invitationErrors, job.error) ? invitationErrors[job.error] : modelIssue
@@ -1544,6 +1555,8 @@ function renderConversation(job, team, clients) {
     ]),
   );
   const quotable = canContinue && !live && !job.desktop?.busy && !job.desktop_error;
+  // Search can recreate rows. Keep this one pending choice only for the current render.
+  const selectedReports = [];
   function renderEntry(batch, { event: e, index: i, external, report }) {
     if (e.type === "user") {
       const line = el("p", "team-text team-user", e.text);
@@ -1621,6 +1634,8 @@ function renderConversation(job, team, clients) {
         el("small", "", txt("重新指派", "Reassigned") + " · #" + e.retry_of),
       );
     detail.append(summary, el("p", "team-text", e.task));
+    const canApprove = pending && sameTeam && !job.desktop?.busy && !job.desktop_error;
+    if (!pending || canApprove) TeamReports.render(detail, job.chat, i, canApprove ? selectedReports : null);
     if (report) {
       const preview = report.trim().replace(/\s+/g, " ");
       summary.append(el("span", "team-call-preview",
@@ -1650,10 +1665,10 @@ function renderConversation(job, team, clients) {
         ),
       );
     }
-    if (pending && sameTeam && !job.desktop?.busy && !job.desktop_error) {
+    if (canApprove) {
       if (isGuest) {
         detail.classList.add("team-guest-pending");
-        detail.append(guestApproval(job, e, invitation));
+        detail.append(guestApproval(job, e, invitation, selectedReports));
         batch.append(detail);
         return;
       }
@@ -1666,7 +1681,7 @@ function renderConversation(job, team, clients) {
             job.desktop?.recent_turns
               ? txt("核对指派", "Review delegation")
               : txt("确认指派", "Approve delegation"),
-            () => approveTeamCall(job, e, permission),
+            () => approveTeamCall(job, e, permission, selectedReports),
             true,
           ),
           el("small", "", instanceName(e.to) + " · " + permission),

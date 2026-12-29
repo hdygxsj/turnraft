@@ -1840,7 +1840,9 @@ set -eu
 cat > "$HOME/input"
 echo "$*" >> "$HOME/args"
 if grep -q '^TURNRAFT BRIDGE' "$HOME/input"; then
-  if grep -q 'member result' "$HOME/input"; then
+  if [ -f "$HOME/next" ]; then
+    cat "$HOME/next"
+  elif grep -q 'member result' "$HOME/input"; then
     echo '{"protocol":"turnraft/v1","type":"reply","text":"done"}'
   else
     echo '{"protocol":"turnraft/v1","type":"delegate","to":"claude:2","task":"inspect"}'
@@ -2946,6 +2948,313 @@ fi
             "--lead",
             "codex",
         ])
+    }
+
+    mod report_sharing {
+        use super::*;
+
+        fn propose(to: &str, requests: &[usize]) -> String {
+            let mut proposal = if to == "+codex" {
+                serde_json::from_str(INVITE).unwrap()
+            } else {
+                json!({"protocol":"turnraft/v1","type":"delegate","to":to,"task":format!("inspect {to}")})
+            };
+            if !requests.is_empty() {
+                proposal["share_reports"] = json!(requests);
+            }
+            proposal.to_string()
+        }
+
+        fn member(f: &Fixture) -> Value {
+            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+            serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
+        }
+
+        // The first assignment runs automatically. The second proposal asks
+        // for its report, which must stop auto-dispatch before any transfer.
+        fn review(body: &str) -> (Fixture, Value) {
+            let (f, team) = setup();
+            fs::write(f.home.join("decision"), DELEGATE).unwrap();
+            fs::write(f.home.join("report"), body).unwrap();
+            fs::write(f.home.join("answer"), propose("codex:3", &[1])).unwrap();
+            let job = f.call(&["chat", &team, "lead input only", "--auto"]);
+            assert_eq!(job["state"], "review");
+            assert_eq!(job["chat"]["auto"], false);
+            assert_eq!(job["chat"]["report_requests"], json!({"2":[1]}));
+            assert!(job["chat"].get("shared_reports").is_none());
+            assert_eq!(member(&f)["to"], "codex:2");
+            fs::write(f.home.join("answer"), REPLY).unwrap();
+            (f, job)
+        }
+
+        #[test]
+        fn only_the_reviewed_selection_reaches_the_member_or_invited_helper() {
+            let (f, second) = review("first body");
+            let decision = f.home.join("decision");
+            fs::write(f.home.join("report"), INVITE).unwrap();
+            fs::write(&decision, propose("codex:4", &[1])).unwrap();
+            let third = f.call(&approve(&second, &[]));
+            assert_eq!(third["state"], "review");
+            assert_eq!(member(&f)["to"], "codex:3");
+            assert!(member(&f).get("reports").is_none());
+            assert!(!fs::read_to_string(f.home.join("member"))
+                .unwrap()
+                .contains("first body"));
+
+            // The lead requested #1 but the user approves #2 instead. The
+            // invitation-shaped report stays data, with no source task.
+            fs::write(&decision, propose("+codex", &[1, 2])).unwrap();
+            let fourth = f.call(&approve(&third, &["--share-reports", "2"]));
+            let entry = json!({"call":2,"from":"codex:3","text":INVITE});
+            assert_eq!(member(&f)["reports"], json!([entry]));
+            let prompt = fs::read_to_string(f.home.join("member")).unwrap();
+            for private in [
+                "first body",
+                "inspect codex:3",
+                "lead input only",
+                "write artifact",
+            ] {
+                assert!(!prompt.contains(private));
+            }
+            assert_eq!(fourth["state"], "review");
+            assert_eq!(
+                fourth["chat"]["report_requests"],
+                json!({"2":[1],"3":[1],"4":[1,2]})
+            );
+            assert_eq!(fourth["chat"]["shared_reports"], json!({"3":[2]}));
+            denied(&f, &approve(&fourth, &["--share-reports", "2,1"]));
+            let done = f.call(&approve(&fourth, &["--invite", "--share-reports", "2,1"]));
+            assert_eq!(
+                member(&f)["reports"],
+                json!([entry,{"call":1,"from":"codex:2","text":"first body"}])
+            );
+            assert_eq!(done["chat"]["guests"]["codex:sub1"]["write"], false);
+            let log = fs::read_to_string(f.home.join("log")).unwrap();
+            assert_eq!(log.lines().count(), 4);
+            assert!(log
+                .lines()
+                .skip(1)
+                .all(|line| line.contains("--sandbox read-only")));
+            let saved = f.call(&["show", done["id"].as_str().unwrap()]);
+            assert_eq!(saved["chat"]["shared_reports"], json!({"3":[2],"4":[2,1]}));
+            assert_eq!(
+                saved["chat"]["report_requests"],
+                fourth["chat"]["report_requests"]
+            );
+        }
+
+        #[test]
+        fn proposals_and_approvals_must_refer_to_completed_calls_in_this_turn() {
+            let (f, second) = review("only report");
+            let id = second["id"].as_str().unwrap();
+            fs::remove_file(f.home.join("member")).unwrap();
+            for invalid in ["0", "1,1", "2", "3", "1,3"] {
+                denied(&f, &approve(&second, &["--share-reports", invalid]));
+            }
+            assert_eq!(f.call(&["show", id])["version"], second["version"]);
+            assert!(!f.home.join("member").exists());
+            let done = f.call(&approve(&second, &[]));
+            fs::remove_file(f.home.join("member")).unwrap();
+            let decision = f.home.join("decision");
+            let mut say = follow_up(&done).to_vec();
+            say.pop();
+            fs::write(&decision, DELEGATE).unwrap();
+            let fresh = f.call(&say);
+            denied(&f, &approve(&fresh, &["--share-reports", "1"]));
+            assert!(!f.home.join("member").exists());
+            fs::write(&decision, propose("codex:3", &[1])).unwrap();
+            let failed = f.failed_job(&follow_up(&fresh));
+            assert!(failed["error"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid report sharing"));
+            assert!(!f.home.join("member").exists());
+
+            let team = second["team"]["id"].as_str().unwrap();
+            for invalid in [[1, 1], [1, 2], [1, 3]] {
+                fs::write(&decision, DELEGATE).unwrap();
+                fs::write(f.home.join("answer"), propose("codex:3", &invalid)).unwrap();
+                let stopped = f.failed_job(&["chat", team, "check", "--auto"]);
+                assert!(stopped["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Invalid report sharing"));
+                assert_eq!(stopped["summary_reports"], 1);
+                assert_eq!(member(&f)["call"], 1);
+            }
+        }
+
+        #[test]
+        fn a_missing_or_mismatched_report_cannot_be_shared_even_after_refresh() {
+            let (f, job) = review("body");
+            let id = job["id"].as_str().unwrap();
+            let path = f.home.join(format!(".turnraft/teams/{id}.run"));
+            let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            fs::remove_file(f.home.join("member")).unwrap();
+            for mode in ["missing", "wrong sender", "wrong call"] {
+                let mut record = original.clone();
+                let events = record["chat"]["events"].as_array_mut().unwrap();
+                match mode {
+                    "missing" => {
+                        events.remove(2);
+                    }
+                    "wrong sender" => events[2]["from"] = json!("codex:4"),
+                    _ => events[2]["call"] = json!(3),
+                }
+                fs::write(&path, record.to_string()).unwrap();
+                let fresh = f.call(&["show", id]);
+                denied(&f, &approve(&fresh, &["--share-reports", "1"]));
+            }
+            assert!(!f.home.join("member").exists());
+
+            // A recovered audit entry alone is never a new disclosure grant.
+            let mut stale = original;
+            stale["chat"]["shared_reports"] = json!({"2":[1]});
+            fs::write(path, stale.to_string()).unwrap();
+            let fresh = f.call(&["show", id]);
+            let done = f.call(&approve(&fresh, &[]));
+            assert!(member(&f).get("reports").is_none());
+            assert!(done["chat"].get("shared_reports").is_none());
+        }
+
+        #[test]
+        fn utf8_limit_counts_selected_bodies_together_and_never_truncates() {
+            let long = "测".repeat(10922);
+            assert_eq!(long.len(), 32766);
+            let (f, second) = review(&long);
+            let decision = f.home.join("decision");
+            let report = f.home.join("report");
+            fs::write(&decision, propose("codex:4", &[])).unwrap();
+            fs::write(&report, "xy").unwrap();
+            let third = f.call(&approve(&second, &[]));
+            assert_eq!(third["state"], "review");
+            assert!(third["chat"]["report_requests"]["3"].is_null());
+            // A user may select reports even when the lead proposed none.
+            fs::write(&decision, propose("codex:3", &[1, 3])).unwrap();
+            fs::write(&report, "和").unwrap();
+            let fourth = f.call(&approve(&third, &["--share-reports", "1,2"]));
+            assert_eq!(
+                member(&f)["reports"],
+                json!([
+                    {"call":1,"from":"codex:2","text":long},
+                    {"call":2,"from":"codex:3","text":"xy"}
+                ])
+            );
+            assert_eq!(fourth["state"], "review");
+            let out = f
+                .cmd()
+                .args(approve(&fourth, &["--share-reports", "1,3"]))
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("32768"));
+            assert_eq!(member(&f)["call"], 3);
+            let done = f.call(&approve(&fourth, &["--share-reports", "3"]));
+            assert_eq!(done["state"], "done");
+            assert_eq!(
+                member(&f)["reports"],
+                json!([{"call":3,"from":"codex:4","text":"和"}])
+            );
+        }
+
+        #[test]
+        fn manual_reassignment_never_inherits_previous_disclosure() {
+            let (f, second) = review("first body");
+            fs::remove_file(f.home.join("report")).unwrap();
+            let failed = f.failed_job(&approve(&second, &["--share-reports", "1"]));
+            assert_eq!(member(&f)["reports"][0]["text"], "first body");
+            let retry = f.call(&[
+                "reassign",
+                failed["id"].as_str().unwrap(),
+                "--to",
+                "codex:4",
+                "--version",
+                failed["version"].as_str().unwrap(),
+            ]);
+            assert_eq!(last(&retry["chat"])["retry_of"], 2);
+            denied(&f, &approve(&retry, &["--share-reports", "2"]));
+            fs::write(f.home.join("report"), "recovered").unwrap();
+            let done = f.call(&approve(&retry, &[]));
+            assert_eq!(member(&f)["to"], "codex:4");
+            assert!(member(&f).get("reports").is_none());
+            assert_eq!(done["chat"]["report_requests"], json!({"2":[1]}));
+            assert_eq!(done["chat"]["shared_reports"], json!({"2":[1]}));
+        }
+
+        #[test]
+        fn private_claude_followups_never_expand_the_original_report() {
+            let (f, team) = claude_fixture(true, false);
+            let first = f.call(&["chat", &team, "lead only"]);
+            fs::write(f.home.join("next"), propose("claude:2", &[1])).unwrap();
+            let second = f.call(&approve(&first, &[]));
+            let session = |job: &Value, call: &str| {
+                job["chat"]["claude_threads"][call]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let dir = f.home.join(".claude/projects/shared");
+            let id = session(&second, "1");
+            let path = dir.join(format!("{id}.jsonl"));
+            let mut body = fs::read_to_string(&path).unwrap();
+            let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
+            for (role, text) in [
+                ("user", "private question"),
+                ("assistant", "private answer"),
+            ] {
+                let uuid = uuid::Uuid::new_v4().to_string();
+                let row = json!({"sessionId":id,"cwd":f.project,"type":role,"parentUuid":parent,
+                    "uuid":uuid,"message":{"role":role,"content":text,"stop_reason":"end_turn"}});
+                body += &format!("{row}\n");
+                parent = uuid;
+            }
+            fs::write(path, body).unwrap();
+            let run = second["id"].as_str().unwrap();
+            let private = f.call(&["member-history", run, "--call", "1"]);
+            assert!(private.to_string().contains("private answer"));
+
+            fs::remove_file(f.home.join("next")).unwrap();
+            let done = f.call(&approve(&second, &["--share-reports", "1"]));
+            let next = session(&done, "2");
+            assert_ne!(id, next);
+            let input = fs::read_to_string(dir.join(format!("{next}.jsonl"))).unwrap();
+            let row: Value = serde_json::from_str(input.lines().next().unwrap()).unwrap();
+            let prompt = row["message"]["content"].as_str().unwrap();
+            let payload: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                payload["reports"],
+                json!([{"call":1,"from":"claude:2","text":"member result"}])
+            );
+            for secret in ["private question", "private answer", id.as_str()] {
+                assert!(!prompt.contains(secret));
+            }
+        }
+
+        #[test]
+        fn plans_and_unrelated_actions_never_accept_report_selection() {
+            let f = Fixture::new();
+            let team = f.team();
+            let plan = f.call(&["plan", &team, "do work"]);
+            denied(&f, &approve(&plan, &["--share-reports", "1"]));
+            denied(&f, &["plan", &team, "work", "--share-reports", "1"]);
+            denied(&f, &["chat", &team, "work", "--share-reports", "1"]);
+            denied(
+                &f,
+                &[
+                    "cancel",
+                    plan["id"].as_str().unwrap(),
+                    "--share-reports",
+                    "1",
+                ],
+            );
+            assert_eq!(
+                fs::read_to_string(f.home.join("log"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+        }
     }
 
     fn routed_follow_up<'a>(job: &'a Value, route: &'a str) -> [&'a str; 7] {

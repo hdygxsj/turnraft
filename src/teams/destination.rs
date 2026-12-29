@@ -244,8 +244,24 @@ impl Destination {
             }
             Action::FollowUp { text, .. } => Some(text),
             Action::Approve {
+                invite,
+                allow_write,
+                share_reports,
+            } if !share_reports.is_empty() => {
+                return digest(&(
+                    "share-reports-v1",
+                    job,
+                    job.desktop_stamp(),
+                    invite,
+                    allow_write,
+                    share_reports,
+                    stamp,
+                ));
+            }
+            Action::Approve {
                 invite: true,
                 allow_write,
+                ..
             } => {
                 return digest(&("guest-v1", job, job.desktop_stamp(), allow_write, stamp));
             }

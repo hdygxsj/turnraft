@@ -2,7 +2,8 @@
 // All assignments, confirmations and reports pass through the Turnraft CLI.
 "use strict";
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
+const exec = require("node:util").promisify(execFile);
 const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -40,6 +41,7 @@ async function check(browser, en) {
   };
   const result = text("重试只返还一次。建议补充并发退款测试。", "The coupon was restored once. Add a concurrent refund test.");
   const summary = text("退款重试没有重复返券。需要我安排一次并发测试吗？", "Refund retries didn’t duplicate the coupon. Should I arrange a concurrency test?");
+  const audit = "<b>审计</b> · Remboursement ✓";
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n");
   fs.writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec "$NODE" "$HOME/client.cjs" "$1"\n', {mode: 0o700});
   fs.writeFileSync(join(home, "client.cjs"), `
@@ -61,6 +63,18 @@ async function check(browser, en) {
     if (fs.existsSync(process.env.HOME + "/invite")) {
       const invite = ${JSON.stringify(invite)};
       const text = ${JSON.stringify(result)};
+      if (fs.existsSync(process.env.HOME + "/handoff")) {
+        const audit = ${JSON.stringify(audit)};
+        if (input.to === "codex:sub1") return console.log("🔍".repeat(8192));
+        if (input.to === "codex:sub2") return console.log(audit);
+        if (input.to === "claude:sub3") {
+          require("node:assert/strict").deepEqual(input.reports, [{call:2,from:"codex:sub2",text:audit}]);
+          return console.log(text);
+        }
+        const count = input.history.events.filter(e => e.type === "report").length;
+        if (count === 3) return console.log(JSON.stringify({protocol:invite.protocol, type:"reply", text:"done"}));
+        return console.log(JSON.stringify(count < 2 ? {...invite, agent:"codex"} : {...invite, share_reports:[1,2]}));
+      }
       if (input.to === "claude:sub1") return console.log(text);
       if (input.history.events.at(-1).type === "report") {
         if (input.history.events.at(-1).text !== text) process.exit(6);
@@ -72,6 +86,13 @@ async function check(browser, en) {
       return console.log(JSON.stringify(invite));
     }
     if (input.type === "delegate") {
+      if (input.call !== 3 && "reports" in input) process.exit(10);
+      if (input.call === 3) {
+        require("node:assert/strict").deepEqual(input.reports, [
+          {call:2, from:"codex:3", text:reports[1]},
+        ]);
+        if (input.task !== tasks[2]) process.exit(11);
+      }
       if (input.call === 1) fs.writeFileSync("checkout.txt", "fixed");
       else if (fs.readFileSync("checkout.txt", "utf8") !== "fixed") process.exit(2);
       console.log(reports[input.call - 1]);
@@ -82,18 +103,23 @@ async function check(browser, en) {
       const n = received.length;
       const decision = n === 3 ? {type: "reply", text: answer}
         : {type: "delegate", to: agents[n+1], task: tasks[n]};
+      if (n === 1 || n === 2) decision.share_reports = [1];
       console.log(JSON.stringify({protocol: "turnraft/v1", ...decision}));
     }
   `);
-  const cli = (...args) => JSON.parse(execFileSync(binary, ["teams", ...args], {
+  const cliOptions = {
     cwd: project, timeout: 12000, encoding: "utf8",
     env: { HOME: home, PATH: bin + ":/usr/bin:/bin", NODE: process.execPath, TURNRAFT_CODEX_CHAT: "exec" },
-  }));
+  };
+  const cli = (...args) => JSON.parse(execFileSync(binary, ["teams", ...args], cliOptions));
+  // Let the browser complete the click and poll progress while the member works.
+  const runTurn = async (...args) =>
+    JSON.parse((await exec(binary, ["teams", ...args], cliOptions)).stdout);
   const page = await browser.newPage({
     locale: en ? "en-US" : "zh-CN", colorScheme: "light", reducedMotion: "reduce",
     viewport: { width: 1200, height: 838 },
   });
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(cliOptions.timeout + 3000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   let mode = "create", saved, replacement;
@@ -150,14 +176,16 @@ async function check(browser, en) {
       assert.equal(id, saved.id);
       assert.equal(auto, mode === "invite");
       if (mode === "create") assert.deepEqual(args.req.route, agents.slice(1));
-      if (mode === "solo") assert.deepEqual(args.req.route, ["+claude"]);
-      return cli("chat", id, task, ...route, ...(auto ? ["--auto"] : []));
+      if (mode === "solo") assert.deepEqual(args.req.route,
+        fs.existsSync(join(home,"handoff")) ? ["+codex","+codex","+claude"] : ["+claude"]);
+      return runTurn("chat", id, task, ...route, ...(auto ? ["--auto"] : []));
     }
-    if (action === "approve") return cli("approve", id, "--version", version,
+    if (action === "approve") return runTurn("approve", id, "--version", version,
+      ...(args.req.share_reports ? ["--share-reports", args.req.share_reports.join(",")] : []),
       ...(args.req.invite ? ["--invite"] : []), ...(args.req.allow_write ? ["--allow-write"] : []));
     if (action === "dismiss") return cli("dismiss", id, "--member", args.req.member, "--version", version);
     if (action === "cancel") return cli("cancel", id, "--version", version);
-    if (action === "say") return cli("say", id, task, "--version", version, ...route, ...(auto ? ["--auto"] : []));
+    if (action === "say") return runTurn("say", id, task, "--version", version, ...route, ...(auto ? ["--auto"] : []));
     throw Error("Unexpected request: " + action);
   });
   await page.addInitScript(() => { window.__TAURI__ = { core: {invoke: window.bridge} }; });
@@ -216,6 +244,10 @@ async function check(browser, en) {
   assert.equal(await page.locator(".team-input").inputValue(), request);
   await shot("route-draft");
   await page.click(".team-buttons .primary");
+  const noOverflow = async (sel) => assert(await page.locator(sel).evaluate(
+    node => node.scrollWidth <= node.clientWidth + 1), sel + " overflowed");
+  const attachments = page.locator(".team-reports[open]");
+  const chooseReports = attachments.getByRole("checkbox");
   for (let i = 1; i <= 3; i++) {
     const call = page.locator('.team-call[data-call="' + i + '"]');
     const approve = call.locator("button.primary");
@@ -223,6 +255,44 @@ async function check(browser, en) {
     assert.equal(calls().length, i * 2 - 1);
     assert((await call.innerText()).includes(tasks[i-1]));
     assert((await call.locator(".team-call-scope").innerText()).includes(roles[i]));
+    const attach = call.locator(".team-attachments button");
+    if (i === 1) {
+      assert.equal(await attach.count(), 0);
+    } else {
+      assert.match(await call.locator(".team-attachments small").innerText(), /#1/);
+      await attach.click();
+      assert.equal(await chooseReports.count(), i - 1);
+      assert.equal(await attachments.locator("input:checked").count(), 0);
+      assert.deepEqual(await attachments.locator(".team-report-body").allTextContents(), reports.slice(0,i-1));
+      assert.equal(await attachments.locator(".team-reports-task").innerText(), tasks[i-1]);
+      await chooseReports.first().check();
+      if (i === 2) {
+        // A suggestion plus an abandoned selection is not authorization.
+        await page.keyboard.press("Escape");
+        await attach.click();
+        assert.equal(await chooseReports.first().isChecked(), false);
+        await attachments.locator(".primary").click();
+      } else {
+        await chooseReports.first().uncheck();
+        await chooseReports.last().check();
+        await shot("team-reports");
+        await page.setViewportSize({width:820, height:540});
+        await page.emulateMedia({colorScheme:"dark"});
+        await noOverflow(".team-reports .desk-body");
+        await noOverflow(".team-reports > .desk-group");
+        await shot("team-reports-compact");
+        await attachments.locator(".primary").click();
+        assert.match(await attach.innerText(), /#2/);
+        await attach.click();
+        assert(await chooseReports.last().isChecked());
+        await chooseReports.first().check();
+        await page.keyboard.press("Escape");
+        assert(!(await attach.innerText()).includes("#1"));
+        await page.setViewportSize({width:1200, height:838});
+        await page.emulateMedia({colorScheme:"light"});
+      }
+    }
+    assert.equal(calls().length, i * 2 - 1);
     await approve.click();
   }
   await page.locator(".team-answer").waitFor();
@@ -231,6 +301,16 @@ async function check(browser, en) {
   assert.equal(completed.codex_error, undefined);
   assert.equal(completed.codex_origin, "copy");
   assert.deepEqual(completed.chat.events[0], {type:"user", text:request, route:agents.slice(1)});
+  assert.deepEqual(completed.chat.report_requests, {"2":[1], "3":[1]});
+  assert.deepEqual(completed.chat.shared_reports, {"3":[2]});
+  const history = page.locator('.team-call[data-call="3"]');
+  await history.locator("summary").click();
+  await history.locator(".team-attachments button").click();
+  assert.equal(await chooseReports.count(), 0);
+  assert.deepEqual(await attachments.locator(".team-report-body").allTextContents(), [reports[1]]);
+  await page.keyboard.press("Escape");
+  await history.locator("summary").click();
+  console.log(lang, "report suggestions, explicit choice, cancellation, isolated handoff and receipt passed");
   assert((await page.locator(".team-route-turn").innerText()).includes("3/3"));
   assert(!(await strip.isVisible()));
   assert.deepEqual(calls(), ["codex", "codex:2", "codex", "codex:3", "codex", "codex:4", "codex"]);
@@ -256,8 +336,6 @@ async function check(browser, en) {
   await first.locator("summary").click();
   assert.equal(await first.locator(".team-report").innerText(), reports[0]);
   assert(!(await first.locator(".team-call-preview").isVisible()));
-  const noOverflow = async (sel) => assert(await page.locator(sel).evaluate(
-    node => node.scrollWidth <= node.clientWidth + 1), sel + " overflowed");
   await noOverflow(".team-roster");
   await noOverflow(".team-chat");
   await shot("group-compact");
@@ -362,6 +440,8 @@ async function check(browser, en) {
   await guests.locator(".team-dismiss").click();
   await page.locator("dialog[open] button.primary").click();
   await guests.waitFor({state:"hidden"});
+  // Refresh can remove the old chat before restoring the saved reports.
+  await page.locator(".team-call-preview").nth(1).waitFor({state:"attached"});
   assert.equal(await page.locator(".team-call-preview").count(), 2);
   assert.deepEqual(cli("show", cli("list").jobs[0].id).chat.dismissed, ["claude:sub1"]);
   assert.equal(calls().length, 14);
@@ -457,6 +537,39 @@ async function check(browser, en) {
   await noOverflow(".team-chat");
   await shot("route-compact");
   console.log(lang, "lead-only creation, client switch, invite drafts, role search and re-use passed");
+  // Verify guest approval separately from granting write access, at minimum window size.
+  fs.writeFileSync(join(home,"handoff"), "");
+  await page.getByRole("button", {name:text("新对话","New chat"), exact:true}).click();
+  await box.fill(draft);
+  await pick.click();
+  for (const client of ["codex","codex","claude"])
+    await choose.locator('[data-invite="'+client+'"]').click();
+  await applyOrder.click();
+  await page.click(".team-buttons .primary");
+  for (const n of [1,2])
+    await page.locator('.team-guest-pending[data-call="'+n+'"] button.primary').click();
+  await page.locator('.team-guest-pending[data-call="3"] .team-attachments button').click();
+  assert.equal(await attachments.locator(".team-report-body b").count(), 0);
+  assert.equal(await attachments.locator(".team-report-body").last().textContent(), audit);
+  assert.equal(await attachments.locator("input:checked").count(), 0);
+  await chooseReports.first().press("Space");
+  assert(await attachments.locator(".primary").isEnabled());
+  await chooseReports.last().check();
+  assert(await attachments.locator(".primary").isDisabled());
+  assert.match(await attachments.locator(".desk-error").innerText(), /32 KiB/);
+  await noOverflow(".team-reports .desk-body");
+  await chooseReports.first().uncheck();
+  await attachments.locator(".primary").click();
+  assert.equal(await pending.getByRole("checkbox").isChecked(), false);
+  assert.equal(calls().length, 25);
+  await pending.locator("button.primary").click();
+  await page.locator(".team-answer").waitFor();
+  const handoff = cli("show", cli("list").jobs[0].id);
+  assert.equal(handoff.summary, "done");
+  assert.equal(handoff.chat.guests["claude:sub3"].write, false);
+  assert.deepEqual(handoff.chat.shared_reports, {"3":[2]});
+  assert.deepEqual(calls().slice(20), ["codex","codex:sub1","codex","codex:sub2","codex","claude:sub3","codex"]);
+  console.log(lang, "guest report handoff, UTF-8 limit, literal text and independent write permission passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(lang, "four-instance roster, manual approvals, shared workspace, reports and missing CLI recovery passed");

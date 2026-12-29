@@ -521,6 +521,44 @@
 .team-call[open] .team-call-preview {
   display: none;
 }
+.team-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  margin: 6px 0 12px;
+}
+.team-attachments .team-path {
+  color: var(--green);
+  font-weight: 550;
+  min-height: 28px;
+}
+.team-attachments button:hover { text-decoration: underline; }
+.team-attachment-notice { color: var(--green); font-size: 13px; }
+.team-reports .desk-body { gap: 0; }
+.team-reports-recipient, .team-report-source .desk-group {
+  color: var(--muted);
+  font-size: 13px;
+  gap: 10px;
+}
+.team-reports .badge { color: var(--ink); font-size: 14px; font-weight: 600; }
+.team-reports .team-reports-task, .team-reports .team-report-body {
+  font-size: 14px;
+  color: var(--ink);
+  margin: 6px 0 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  max-height: 22vh;
+  overflow: auto;
+}
+.team-report-source { border-top: 1px solid var(--rule); padding-top: 14px; }
+.team-report-source .desk-check { margin: 0; display: flex; gap: 10px; }
+.team-report-source small { color: var(--green); font-size: 12px; }
+.team-report-source label + .team-report-body { margin-inline-start: 25px; }
+.team-reports .team-note { margin: 0; font-size: 13px; color: var(--muted); }
+.team-reports > .desk-group { justify-content: flex-end; gap: 10px; }
+.team-reports > .desk-group small { color: var(--muted); margin-right: auto; font-size: 13px; }
 .team-resume-note {
   color: var(--muted);
   margin: 6px 0 0;

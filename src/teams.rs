@@ -163,6 +163,7 @@ enum Action {
     Approve {
         invite: bool,
         allow_write: bool,
+        share_reports: Vec<usize>,
     },
     Summarize,
     Reassign(String),
@@ -426,13 +427,17 @@ Assignments and results: {}"#,
         }
         let summary_only = matches!(action, Action::Summarize);
         self.team.check(summary_only)?;
-        if let Action::Approve {
+        let delivery = if let Action::Approve {
             invite,
             allow_write,
-        } = action
+            share_reports,
+        } = &action
         {
-            self.check_approval(invite, allow_write)?;
-        }
+            self.check_approval(*invite, *allow_write)?;
+            self.approve_reports(share_reports)?
+        } else {
+            None
+        };
         if let Action::Reassign(to) = action {
             // This transition only queues a new review. It cannot contact a
             // client, claim a native thread or dispatch a member.
@@ -494,7 +499,7 @@ Assignments and results: {}"#,
                 return self.summarize_only(&stop, native);
             }
             if self.chat.is_some() {
-                return self.converse(&stop, native);
+                return self.converse(&stop, native, delivery);
             }
             if starting {
                 self.plan(&stop)?;
@@ -575,6 +580,16 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    let share_reports: Vec<usize> = req
+        .get("share_reports")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("Invalid report sharing: expected a list of call numbers")?
+        .unwrap_or_default();
+    ensure!(
+        share_reports.is_empty() || action == "approve",
+        "Invalid report sharing: chat approval only"
+    );
     if matches!(action, "drafts" | "save-draft" | "remove-draft") {
         return drafts::run(req);
     }
@@ -812,6 +827,10 @@ pub fn run(req: &Value) -> Result<Value> {
                 "Plan changed, refresh first"
             );
             if job.chat.is_none() {
+                ensure!(
+                    share_reports.is_empty(),
+                    "Invalid report sharing: chat approval only"
+                );
                 let plan = json!({"assignments":job.assignments});
                 Plan::parse(&plan.to_string(), &job.team)?;
             }
@@ -819,6 +838,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 Action::Approve {
                     invite: req["invite"] == true,
                     allow_write: req["allow_write"] == true,
+                    share_reports,
                 },
                 false,
                 req["confirm_destination"].as_str(),

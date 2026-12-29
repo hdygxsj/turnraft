@@ -149,7 +149,7 @@ pub enum TeamCommand {
         #[arg(long)]
         confirm_destination: Option<String>,
     },
-    /// Start the exact plan displayed by show
+    /// Approve the pending assignment or plan displayed by show
     Approve {
         run: String,
         #[arg(long)]
@@ -160,6 +160,9 @@ pub enum TeamCommand {
         /// Allow the invited subagent to edit files in this chat (first approval only)
         #[arg(long, requires = "invite")]
         allow_write: bool,
+        /// Attach completed reports from this chat turn by call number (e.g. 1,2). Default: none
+        #[arg(long, value_delimiter = ',')]
+        share_reports: Vec<usize>,
         /// Confirm the reviewed destination for this exact native Codex action
         #[arg(long)]
         confirm_destination: Option<String>,
@@ -291,9 +294,11 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             version,
             invite,
             allow_write,
+            share_reports,
             confirm_destination,
         } => {
-            json!({"action":"approve","id":run,"version":version,"invite":invite,"allow_write":allow_write,"confirm_destination":confirm_destination})
+            json!({"action":"approve","id":run,"version":version,"invite":invite,
+                "allow_write":allow_write,"share_reports":share_reports,"confirm_destination":confirm_destination})
         }
         Dismiss {
             run,
