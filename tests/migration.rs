@@ -654,6 +654,89 @@ fn event_only_text_keeps_record_order_and_an_unlinked_output_cannot_break_a_pair
 }
 
 #[test]
+fn codex_search_tracks_preview_indices_when_history_arrives_late() {
+    use turnraft::desk::SearchPage;
+    for has_history in [false, true] {
+        let s = Store::new();
+        let mut rows = vec![
+            s.meta(),
+            json!({"type":"response_item","payload":{"type":"function_call_output","output":"hit before"}}),
+            event("user_message", "hit display"),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"read","arguments":"{}","call_id":"x"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"x","output":"hit result"}}),
+            event("agent_message", "hit shown"),
+        ];
+        if has_history {
+            rows.extend([
+                item("user", "hit history"),
+                item("assistant", "hit final"),
+                event("agent_message", "hit duplicate"),
+            ]);
+        }
+        let (key, _) = s.add("codex", rows);
+        let preview = s.lib.preview(&key).unwrap();
+        let mut snapshot = None;
+        for page in 1..=2 {
+            let hits = s
+                .lib
+                .search_page(
+                    "hit",
+                    None,
+                    None,
+                    SearchPage {
+                        page,
+                        page_size: 2,
+                        snapshot,
+                        kind: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(hits["counts"], json!({"user":1,"assistant":1,"result":2}));
+            assert_eq!(hits["total"], 4);
+            assert_eq!(hits["items"].as_array().unwrap().len(), 2);
+            snapshot = Some(hits["snapshot"].as_str().unwrap().to_owned());
+            for (n, hit) in hits["items"].as_array().unwrap().iter().enumerate() {
+                let positions = if has_history {
+                    [0, 2, 3, 4]
+                } else {
+                    [0, 1, 3, 4]
+                };
+                let index = positions[(page - 1) * 2 + n];
+                assert_eq!(hit["index"], index);
+                assert_eq!(hit["snippet"], preview.chat.messages[index].text);
+            }
+        }
+    }
+}
+
+#[test]
+fn codex_search_discards_provisional_hits_and_snapshot_on_late_failure() {
+    let s = Store::new();
+    s.add("codex", vec![s.meta(), item("user", "hit valid")]);
+    let (_, path) = s.add("codex", vec![s.meta(), item("user", "hit invalid")]);
+    let mut baseline = None;
+    for tail in [
+        event("thread_rolled_back", "").to_string(),
+        event("agent_message", "hit missing role").to_string(),
+        "{broken".into(),
+    ] {
+        let body = format!(
+            "{}\n{}\n{}",
+            s.meta(),
+            item("user", &format!("hit {tail}")),
+            tail
+        );
+        fs::write(&path, body).unwrap();
+        let hits = s.lib.search("hit", None, None).unwrap();
+        assert_eq!(hits["unreadable"], 1);
+        assert_eq!(hits["counts"], json!({"user":1}));
+        assert_eq!(hits["chats"], 1);
+        assert_eq!(hits["items"][0]["snippet"], "hit valid");
+        assert_eq!(&hits, baseline.get_or_insert_with(|| hits.clone()));
+    }
+}
+
+#[test]
 fn scoped_search_matches_literal_text_and_preserves_unicode_offsets() {
     let store = Store::new();
     let text = format!("{} 🌱 列表 [a.*B] {}", "İ".repeat(250), "x".repeat(300));

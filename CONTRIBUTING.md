@@ -135,6 +135,8 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 运行 `python3 scripts/bench_library.py target/release/turnraft --runs 5`。也可依次指定两个版本的 CLI 路径，共用同一批临时数据。默认生成 500 条 Codex 会话和 150 条 Cursor 会话，其中一条含 8,000 条消息。脚本验证输出后，报告列表、预览、搜索和批量预检的耗时中位数。计时包括进程启动与 JSON 输出，不包含文件生成或真实写入。比较 0.73 及以后的版本时可加 `--pages`，核实高频词按用户消息筛选后的总数和末页内容，并测量带 `--snapshot` 的翻页耗时。
 
+在 macOS 或 Linux 上运行 `python3 scripts/bench_search.py target/release/turnraft`，测量 Codex 长会话搜索的耗时中位数和进程峰值内存。默认在临时目录生成 96 MiB 工具输出，每条约 512 KiB。脚本检查零命中、只命中末条和每条输出均命中三种情况。传入多个 CLI 路径可对比包含翻页快照在内的完整结果。用 `--mib` 调整数据量，用 `--max-rss-mib` 设置峰值上限。搜索逐行解析，单条超长记录仍可能占用较多内存。
+
 检查已有副本的项目预览时，运行 `python3 scripts/bench_copies.py target/release/turnraft`。脚本会在临时主目录中创建 60 条各含 80 对工具调用的 Codex 会话，分别复制到 Claude Code 和 Qoder CLI。样例还包含一个未列出的副本和一条经中转丢失图片的会话。脚本核对预演结果、确认预演未改动复制记录，再报告多次运行的中位数。
 
 对比 0.63 及以上的两个版本时，依次传入两个程序的路径，脚本会交替运行并比较结果。默认用最后一个程序创建副本。加上 `--seed 旧版程序路径` 可检查旧版记录的兼容性。

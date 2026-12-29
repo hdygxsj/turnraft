@@ -190,8 +190,35 @@ impl<'a> Scan<'a> {
             return Ok((self.store_chat(store, id)?, None));
         }
         let f = self.file(key)?;
-        let (chat, _) = read(f.app, &f.path)?;
-        Ok((chat, fs::metadata(&f.path).ok().map(|m| m.len())))
+        let mut reader = f.app.reader();
+        let bytes = transcript_rows(&f.path, None, |v| reader.accept(v))?;
+        Ok((reader.finish()?, Some(bytes)))
+    }
+
+    pub(super) fn search_messages<T: Clone>(
+        &mut self,
+        row: &Summary,
+        mut state: T,
+        mut visit: impl FnMut(&mut T, &Message) -> Result<()>,
+    ) -> Result<T> {
+        let project = if row.app == "codex" {
+            let file = self.file(&row.key)?;
+            let (project, matches) = adapters::fold_codex(&file.path, state, visit)?;
+            state = matches;
+            project
+        } else {
+            // Other formats may need to resolve branches before visiting messages.
+            let (chat, _) = self.inspect(&row.key)?;
+            for message in &chat.messages {
+                visit(&mut state, message)?;
+            }
+            chat.project
+        };
+        ensure!(
+            project == row.project,
+            "Session project changed during search"
+        );
+        Ok(state)
     }
 
     fn store_chat(&mut self, store: &'static dyn stores::Store, id: &str) -> Result<Chat> {

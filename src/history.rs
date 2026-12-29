@@ -294,7 +294,11 @@ impl Message {
             Value::Null => return None,
             _ => output.to_string(),
         };
-        Some(Self::record(
+        Some(Self::result_text(id, text, error, ts))
+    }
+
+    pub(crate) fn result_text(id: &str, text: String, error: bool, ts: Option<i64>) -> Self {
+        Self::record(
             Detail::Result {
                 id: id.into(),
                 error,
@@ -302,7 +306,7 @@ impl Message {
             },
             text,
             ts,
-        ))
+        )
     }
 
     pub(crate) fn result_parts<'a>(

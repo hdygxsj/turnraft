@@ -1,7 +1,7 @@
 //! Native storage adapters only see the common conversation format.
 mod claude;
 mod codex;
-pub(crate) use codex::header as codex_header;
+pub(crate) use codex::{fold_codex, header as codex_header};
 mod hosted;
 mod qoder;
 

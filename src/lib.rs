@@ -611,24 +611,39 @@ fn read_observed(
     path: &Path,
     mut observe: impl FnMut(&Value, usize),
 ) -> Result<(Chat, String)> {
+    let mut reader = app.reader();
+    let mut digest = Sha256::new();
+    transcript_rows(path, Some(&mut digest), |v| {
+        observe(&v, reader.activity_turn());
+        reader.accept(v)
+    })?;
+    Ok((reader.finish()?, format!("{:x}", digest.finalize())))
+}
+
+// A visitor's state is provisional until the entire file passes validation.
+// Only requests that need a raw file version pay for hashing every byte.
+fn transcript_rows(
+    path: &Path,
+    mut digest: Option<&mut Sha256>,
+    mut accept: impl FnMut(Value) -> Result<()>,
+) -> Result<u64> {
     const LIMIT: u64 = 256 * 1024 * 1024;
     let (file, meta) = open_transcript(path)?;
     ensure!(meta.len() <= LIMIT, "Session larger than 256 MiB");
-    let mut reader = app.reader();
-    let mut digest = Sha256::new();
     let mut input = BufReader::new(&file).take(LIMIT + 1);
     let mut line = String::new();
     let mut number = 0;
     while input.read_line(&mut line)? > 0 {
         number += 1;
-        digest.update(line.as_bytes());
+        if let Some(hash) = digest.as_deref_mut() {
+            hash.update(line.as_bytes());
+        }
         if !line.trim().is_empty() {
             let v: Value = serde_json::from_str(&line).with_context(|| {
                 format!("Invalid JSON on line {number}. No partial copy was made.")
             })?;
             ensure!(v.is_object(), "Invalid session record at line {number}");
-            observe(&v, reader.activity_turn());
-            reader.accept(v)?;
+            accept(v)?;
         }
         line.clear();
     }
@@ -637,7 +652,7 @@ fn read_observed(
         input.limit() > 0 && after.len() == meta.len() && after.modified()? == meta.modified()?,
         "The source is changing. Try again when it is idle."
     );
-    Ok((reader.finish()?, format!("{:x}", digest.finalize())))
+    Ok(meta.len())
 }
 
 fn verify(source: &Chat, copy: &Chat) -> Result<()> {

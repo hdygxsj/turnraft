@@ -133,6 +133,9 @@ impl Adapter for Codex {
 struct CodexReader {
     chat: Chat,
     outcomes: outcomes::Outcomes,
+    search_only: bool,
+    history_roles: TextRoles,
+    display_roles: TextRoles,
     turnraft: bool,
     events: Vec<(usize, Message)>,
     history_turn: usize,
@@ -180,6 +183,7 @@ impl Reader for CodexReader {
                     Role::Assistant
                 };
                 if let Some(m) = visible(r, &p["message"], ts, &mut Skipped::default()) {
+                    self.display_roles.record(&m);
                     self.display_turn += usize::from(m.user_text());
                     self.events.push((self.chat.messages.len(), m));
                 }
@@ -188,10 +192,11 @@ impl Reader for CodexReader {
                 if let Some(r) = role(&p["role"]) {
                     let start = self.chat.messages.len();
                     blocks(&mut self.chat, r, &p["content"], ts);
-                    let turns = self.chat.messages[start..]
-                        .iter()
-                        .filter(|m| m.user_text())
-                        .count();
+                    let mut turns = 0;
+                    for m in &self.chat.messages[start..] {
+                        self.history_roles.record(m);
+                        turns += usize::from(m.user_text());
+                    }
                     if turns > 0 {
                         self.outcomes.flush(&mut self.chat);
                         self.history_turn += turns;
@@ -217,7 +222,7 @@ impl Reader for CodexReader {
                 };
                 let id = p.get("call_id").unwrap_or(&p["id"]);
                 let call = Message::call(&name, id, &input, ts);
-                if call.is_some() {
+                if call.is_some() && !self.search_only {
                     self.outcomes.call(id, p, self.chat.messages.len());
                 }
                 self.chat.push_tool(call);
@@ -228,24 +233,33 @@ impl Reader for CodexReader {
                 let missing = json!("");
                 let marker = v["turnraft_tool_error"].as_bool().filter(|_| self.turnraft);
                 let labelled = marker == Some(true) && strip_error_label(&mut p["output"]);
-                let mut m = Message::result(
-                    p.get("call_id")
-                        .filter(|v| v.is_string())
-                        .unwrap_or(&missing),
-                    &p["output"],
-                    p["is_error"] == true || labelled,
-                    ts,
-                    &mut self.chat.skipped,
-                );
+                // Move large text outputs directly out of the parsed row.
+                let output = p["output"].take();
+                let id = p
+                    .get("call_id")
+                    .filter(|v| v.is_string())
+                    .unwrap_or(&missing);
+                let error = p["is_error"] == true || labelled;
+                let mut m = match output {
+                    Value::String(text) => Some(Message::result_text(
+                        id.as_str().unwrap_or_default(),
+                        text,
+                        error,
+                        ts,
+                    )),
+                    _ => Message::result(id, &output, error, ts, &mut self.chat.skipped),
+                };
                 if let Some(result) = &mut m {
                     if marker == Some(false) {
                         result.origin = ToolOrigin::CodexLiteral;
                     }
-                    self.outcomes.result(
-                        p,
-                        self.chat.messages.len(),
-                        marker.is_some() || p["is_error"].is_boolean(),
-                    );
+                    if !self.search_only {
+                        self.outcomes.result(
+                            p,
+                            self.chat.messages.len(),
+                            marker.is_some() || p["is_error"].is_boolean(),
+                        );
+                    }
                 }
                 self.chat.push_tool(m);
             }
@@ -265,7 +279,7 @@ impl Reader for CodexReader {
     }
     fn finish(mut self: Box<Self>) -> Result<Chat> {
         self.outcomes.flush(&mut self.chat);
-        if !self.chat.messages.iter().any(|m| m.detail.is_none()) {
+        if self.use_display()? {
             // Event-only transcripts may have tied or missing timestamps. Insert
             // displayed text at its original position among response records.
             let mut ordered = Vec::with_capacity(self.events.len() + self.chat.messages.len());
@@ -278,23 +292,81 @@ impl Reader for CodexReader {
             }
             ordered.extend(events.map(|(_, m)| m));
             self.chat.messages = ordered;
-        } else {
-            // A partial display stream is normal, but a missing history role
-            // must not silently truncate an older event-only conversation.
-            for role in [Role::User, Role::Assistant] {
-                if self.events.iter().any(|(_, m)| m.role == role)
-                    && !self
-                        .chat
-                        .messages
-                        .iter()
-                        .any(|m| m.role == role && m.detail.is_none())
-                {
-                    bail!("Incomplete Codex history. Review the original session before copying.");
-                }
-            }
         }
         Ok(self.chat)
     }
+}
+
+#[derive(Default)]
+struct TextRoles {
+    user: bool,
+    assistant: bool,
+}
+
+impl TextRoles {
+    fn record(&mut self, m: &Message) {
+        if m.detail.is_none() {
+            match m.role {
+                Role::User => self.user = true,
+                Role::Assistant => self.assistant = true,
+            }
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.user || self.assistant
+    }
+}
+
+impl CodexReader {
+    fn use_display(&self) -> Result<bool> {
+        if !self.history_roles.any() {
+            return Ok(true);
+        }
+        // A partial display stream is normal, but a missing history role
+        // must not silently truncate an older event-only conversation.
+        ensure!(
+            (!self.display_roles.user || self.history_roles.user)
+                && (!self.display_roles.assistant || self.history_roles.assistant),
+            "Incomplete Codex history. Review the original session before copying."
+        );
+        Ok(false)
+    }
+}
+
+// The first history text, even near EOF, supersedes all display events.
+// Keep two bounded search states only while that choice remains ambiguous.
+// Outcome joins affect error flags, never searchable text, and require old indices.
+pub(crate) fn fold_codex<T: Clone>(
+    path: &Path,
+    mut history: T,
+    mut visit: impl FnMut(&mut T, &Message) -> Result<()>,
+) -> Result<(PathBuf, T)> {
+    let mut reader = CodexReader {
+        search_only: true,
+        ..Default::default()
+    };
+    let mut display = None;
+    crate::transcript_rows(path, None, |v| {
+        reader.accept(v)?;
+        if reader.history_roles.any() {
+            display = None;
+            reader.events.clear();
+        } else {
+            for (_, m) in reader.events.drain(..) {
+                visit(display.get_or_insert_with(|| history.clone()), &m)?;
+            }
+        }
+        for m in reader.chat.messages.drain(..) {
+            visit(&mut history, &m)?;
+            if let Some(state) = &mut display {
+                visit(state, &m)?;
+            }
+        }
+        Ok(())
+    })?;
+    reader.use_display()?;
+    Ok((reader.chat.project, display.unwrap_or(history)))
 }
 
 // Only undo one label emitted by this writer. A successful tool can print
