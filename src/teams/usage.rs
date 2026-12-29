@@ -93,7 +93,9 @@ impl Job {
                 Some(Event::Stopped { reason }) => match reason.as_str() {
                     "failed" | "interrupted" => true,
                     "cancelled" => {
-                        key.is_some() || (index + 2 == chat.events.len() && self.current == *to)
+                        key.is_some()
+                            || chat.parallel_assignment(index, *call)
+                            || (index + 2 == chat.events.len() && self.current == *to)
                     }
                     _ => false,
                 },

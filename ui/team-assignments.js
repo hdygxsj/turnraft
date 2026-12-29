@@ -17,6 +17,7 @@ const TeamAssignments = (() => {
     const state = declined ? "declined"
       : report ? help ? "help" : "reported"
       : pending ? invitation ? "invited" : "review"
+      : next?.type === "running" && job.state === "working" ? "working"
       : reason === "failed" ? "failed"
       : reason === "user replaced pending instructions" ? "replaced"
       : reason === "interrupted" || (!next && job.state === "interrupted") ? "interrupted"
@@ -46,6 +47,7 @@ const TeamAssignments = (() => {
       const entry = entries[pos], e = entry.event;
       if (e.type !== "delegate") continue;
       const item = {...info(job, entry), entry, pos};
+      item.parallel = !!job.chat.parallel?.[e.call];
       item.writeOnce = grants.has(e.call) && !item.pending && !item.declined && item.state !== "replaced";
       if (!members.has(e.to)) members.set(e.to, []);
       members.get(e.to).push(item);
@@ -63,12 +65,13 @@ const TeamAssignments = (() => {
 
   function filter(items, member, state, term, name = id => id) {
     const pattern = literal(term);
-    return items.filter(({entry: {event: e, role, report, help}, pending, state: status, writeOnce}) => {
+    return items.filter(({entry: {event: e, role, report, help}, pending, state: status, writeOnce, parallel}) => {
       if (member && e.to !== member) return false;
       if (state === "review" && !pending) return false;
       if (state === "reported" && !report) return false;
       if (state === "help" && !help) return false;
       if (state === "working" && status !== "working") return false;
+      if (state === "parallel" && !parallel) return false;
       if (state === "write_once" && !writeOnce) return false;
       if (state === "unfinished" && (pending || report || status === "working")) return false;
       if (term && !pattern) return "#" + e.call === term;
@@ -105,6 +108,8 @@ const TeamAssignments = (() => {
       ["help", label("help")],
       ["unfinished", txt("未完成", "Unfinished")],
     ];
+    if (items.some(item => item.parallel))
+      options.push(["parallel", txt("并行复核", "Parallel review")]);
     if (items.some(item => item.writeOnce))
       options.push(["write_once", TeamAccess.once()]);
     const scope = picker(options, saved.state, () => refresh(), {label: txt("指派状态", "Assignment status")});
@@ -189,6 +194,7 @@ const TeamAssignments = (() => {
       row.append(go);
       const scope = (pending || declined) && invitation ? invitation.role : assignmentScope(job.chat, e);
       const details = [scope];
+      if (item.parallel) details.push(txt("并行复核", "Parallel review"));
       if (requester) details.push(txt("回应求助 #", "Helping #") + requester.call);
       if (help) details.push(txt("需要", "Needs ") + help.role);
       if (e.retry_of) details.push(txt("重新指派自 #", "Retry of #") + e.retry_of);
@@ -200,7 +206,7 @@ const TeamAssignments = (() => {
         meta.title = context;
         foot.append(meta);
       }
-      if (threadId && (job.chat.events[entry.index + 1] || !teamBusy(job.state))) {
+      if (threadId && state !== "working" && (job.chat.events[entry.index + 1] || !teamBusy(job.state))) {
         const viewOnly = removed.has(e.to) || item.writeOnce;
         const caption = viewOnly ? txt("查看历史", "View history") : txt("成员会话", "Member thread");
         const thread = action(caption, "team-path assignment-thread", () => {

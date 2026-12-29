@@ -141,6 +141,8 @@ python3 scripts/package_macos.py
 
 修改[群聊复制或导出](docs/guide.md#复制或导出群聊)后，运行 `cargo test --locked -p turnraft --test team_copy` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft team_transfer`。检查 `target/team-transfer-*.png` 中的指派编号和记录序号、隐藏的凭据以及中英文布局。原生 Codex 回环还会核对两位受邀成员的报告、索引刷新和副本中的独立续聊。
 
+修改[并行复核](docs/bridge.md#并行复核)后，运行 `cargo test --locked -p turnraft --test team_parallel` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft parallel`。前者让四个临时客户端相互等待并反序返回，检查权限、取消、中断恢复和部分汇总。后者使用真实 CLI 和模拟客户端，检查中英文进度、缺失报告确认与最小窗口。用 `python3 scripts/check_codex_chat.py target/debug/turnraft` 核对真实 Codex 并发、线程隔离和汇总。模型请求由本机回环服务处理。
+
 修改[子 Agent 的单次写权限](docs/guide.md#只让子-agent-改一次文件)后，运行 `cargo test --locked -p turnraft --test team_write_once` 和 `GROUP_SCREENSHOTS=1 node scripts/run_ui.cjs --cli target/debug/turnraft write_once group_chat inbox teams`。核对 `target/write-once-*.png` 和 `target/guest-invite-*.png`。浏览器使用模拟客户端检查任务编辑、取消确认、历史筛选和同轮再次指派。原生回环使用本机 CLI，核对 Codex 沙箱、Claude Code 工具权限、OpenCode 工作区写入和后续只读行为。
 
 修改[指派记录](docs/guide.md#按成员查看指派记录)时，运行 `node --test tests/team-assignments.test.cjs` 和 `node scripts/run_ui.cjs --cli target/debug/turnraft team_assignments team_history`。核对任务状态、原线程归属、已移出成员、跨页定位，以及面板开着时的任务更新。设置 `TEAM_ASSIGNMENT_SCREENSHOTS=1` 可在临时目录保存中英文测试截图。列表在点开具体会话前不能读取私聊。

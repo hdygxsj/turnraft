@@ -18,8 +18,9 @@ function teamHistoryEntries(job) {
     const event = events[i];
     if (
       !event ||
-      event.type === "report" ||
-      (event.type === "stopped" && event.reason === "failed" && events[i - 1]?.type === "delegate")
+      event.type === "report" || event.type === "running" ||
+      (event.type === "stopped" && events[i - 1]?.type === "delegate" &&
+        (event.reason === "failed" || job.chat.parallel?.[events[i - 1].call]))
     )
       continue;
     const next = events[i + 1];

@@ -233,6 +233,13 @@ impl Destination {
         let task = match action {
             Action::FollowUp {
                 text,
+                parallel: Some(batch),
+                ..
+            } => {
+                return digest(&("parallel-v1", job, job.desktop_stamp(), text, batch, stamp));
+            }
+            Action::FollowUp {
+                text,
                 route,
                 order: Some(order),
                 ..
@@ -410,6 +417,7 @@ mod tests {
         let job = pending_job();
         let scope = |selection: Value, step: &str| {
             let action = Action::FollowUp {
+                parallel: None,
                 text: "inspect".into(),
                 team: None,
                 route: vec![step.into()],
@@ -432,12 +440,42 @@ mod tests {
     }
 
     #[test]
+    fn parallel_review_confirmation_only_covers_the_exact_message_and_targets() {
+        let job = pending_job();
+        let scope = |text: &str, targets: Value, endpoint: &str| {
+            let action = Action::FollowUp {
+                parallel: bridge::Parallel::parse(&json!({"action":"say","parallel":targets}))
+                    .unwrap(),
+                text: text.into(),
+                team: None,
+                route: vec![],
+                order: None,
+                auto_invite: Default::default(),
+            };
+            Destination::scope(&job, &action, false, endpoint).unwrap()
+        };
+        let selected = json!(["codex:2", "+codex", "+claude"]);
+        let token = scope("review", selected.clone(), "a");
+        assert_ne!(token, scope("edit", selected.clone(), "a"));
+        assert_ne!(token, scope("review", selected, "b"));
+        for changed in [
+            json!([]),
+            json!(["codex:2", "+codex"]),
+            json!(["codex:2", "+codex", "+codex"]),
+            json!(["+codex", "codex:2", "+claude"]),
+        ] {
+            assert_ne!(token, scope("review", changed, "a"));
+        }
+    }
+
+    #[test]
     fn each_message_binds_the_full_invitation_list_including_duplicates() {
         let job = pending_job();
         let scope = |text: &str, clients: Value| {
             let auto_invite =
                 bridge::AutoInvite::parse(&json!({"action":"say","auto_invite":clients})).unwrap();
             let action = Action::FollowUp {
+                parallel: None,
                 text: text.into(),
                 team: None,
                 route: vec![],

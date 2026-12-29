@@ -231,8 +231,8 @@ const TeamRoute = (() => {
         (row?.querySelector('[data-move="' + move + '"]:enabled') || row?.querySelector("button:enabled") ||
           choices.find(c => !c.option.disabled)?.option || apply).focus();
       }
-      const syncModes = slots > 0 && available.length && autoInvite
-        ? TeamAutoInvite.install(d, team, box, available, slots, autoInvite) : null;
+      const syncModes = available.length && autoInvite
+        ? TeamAutoInvite.install(d, team, box, available, slots, autoInvite, candidates([]).choices.filter(c => !invited(c.id))) : null;
       function draw() {
         saved.refresh();
         status.textContent = txt("指派顺序", "Assignment order") + " · " + route.length + " / " + limit;

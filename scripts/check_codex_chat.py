@@ -42,7 +42,13 @@ class Model(http.server.BaseHTTPRequestHandler):
         ports.append(self.server.server_port)
         credentials.append(self.headers.get("Authorization"))
         requests.append(req)
+        self.respond(req)
+
+    def respond(self, req):
         text = replies.pop(0) if replies else "Native reply"
+        self.deliver(text)
+
+    def deliver(self, text):
         if text is MODEL_ERROR:
             # Non-retryable failure after the native worker has opened a turn.
             self.send_response(400)
@@ -1296,6 +1302,16 @@ def native_saved_order():
 native_saved_order()
 
 
+def check_sandbox(thread_id, expected, turns):
+    path, = (codex / "sessions").rglob(f"rollout-*-{thread_id}.jsonl")
+    contexts = [row["payload"] for row in map(json.loads, path.read_text().splitlines())
+                if row["type"] == "turn_context"]
+    assert len(contexts) == turns
+    for ctx in contexts:
+        assert ctx["cwd"] == str(work) and ctx["approval_policy"] == "never"
+        assert ctx["sandbox_policy"]["type"] == expected
+
+
 def native_write_once():
     # Exercise the same guest on four independent Codex threads. Check the
     # sandbox Codex actually used, not just the permission recorded by Turnraft.
@@ -1306,15 +1322,6 @@ def native_write_once():
     replies.append(invite("Cartographer", tasks[0]))
     job = run("chat", group["id"], "Review the chart", "--route", "+codex,@1,@1,@1")
     job_id, lead = job["id"], job["codex"]["id"]
-
-    def sandbox(thread_id, expected, turns):
-        path, = (codex / "sessions").rglob(f"rollout-*-{thread_id}.jsonl")
-        contexts = [row["payload"] for row in map(json.loads, path.read_text().splitlines())
-                    if row["type"] == "turn_context"]
-        assert len(contexts) == turns
-        for ctx in contexts:
-            assert ctx["cwd"] == str(work) and ctx["approval_policy"] == "never"
-            assert ctx["sandbox_policy"]["type"] == expected
 
     for n, task in enumerate(tasks, 1):
         assert job["state"] == "review" and job["codex"]["id"] == lead
@@ -1337,9 +1344,9 @@ def native_write_once():
         assert len(requests) == before + 2 * n + 1 and not replies
     threads = chat["codex_threads"]
     assert job["state"] == "done" and len({lead, *threads.values()}) == 5
-    sandbox(lead, "read-only", 5)
+    check_sandbox(lead, "read-only", 5)
     for n in (1, 2, 3, 4):
-        sandbox(threads[str(n)], "workspace-write" if n in (1, 3) else "read-only", 1)
+        check_sandbox(threads[str(n)], "workspace-write" if n in (1, 3) else "read-only", 1)
 
     # A fresh read-only assignment can be resumed. Its approval must not
     # reopen either one-time writer, even though all calls share a guest ID.
@@ -1356,7 +1363,7 @@ def native_write_once():
     replies.append("Private check complete")
     result = run("member-say", job_id, "--call", "2", *follow)
     assert result["thread_id"] == threads["2"] and not result["write"] and result["total"] == 1
-    sandbox(threads["2"], "read-only", 2)
+    check_sandbox(threads["2"], "read-only", 2)
     assert run("show", job_id) == job and len(requests) == before + 10 and not replies
 
     # Simulate a crash between turn/start and saving a report. Use the
@@ -1407,6 +1414,145 @@ def native_write_once():
 
 
 native_write_once()
+
+
+class ParallelModel(Model):
+    def respond(self, req):
+        # Lead and private turns still use the ordinary reply queue. Match
+        # simultaneous workers by task, never by the order sockets arrive.
+        user = next(item for item in reversed(req["input"]) if item.get("role") == "user")
+        task = user["content"][0]["text"]
+        if task not in self.server.tasks:
+            return super().respond(req)
+        index, report = self.server.tasks[task]
+        try:
+            self.server.ready.wait()
+        except threading.BrokenBarrierError:
+            return self.deliver(MODEL_ERROR)
+        # Reply in reverse order. A sequential implementation cannot even
+        # reach this point: no model response starts until all workers arrive.
+        finished = self.server.finished
+        if index + 1 < len(finished) and not finished[index + 1].wait(5):
+            return self.deliver(MODEL_ERROR)
+        self.server.sent.append(task)
+        self.deliver(report if report is not None else MODEL_ERROR)
+        finished[index].set()
+
+
+def native_parallel(server):
+    group = run("create", "signals", "--workspace", str(work), "--lead", "codex",
+                "--members", "codex:2", "--write", "codex,codex:2")
+    before = len(requests)
+    expected = []
+    batches = {}
+    prompt = "Review independent signals"
+    first = [
+        ("codex:sub1", "Inspect the east bell", "East bell OK"),
+        ("codex:2", "Verify the lighthouse", "Lighthouse checked"),
+        ("codex:sub2", "Inspect the west horn", "West horn OK"),
+    ]
+    second = [
+        ("codex:sub2", "Locate the red buoy", "Red buoy located"),
+        ("codex:2", "Locate the blue buoy", None),
+    ]
+
+    def dispatch(args, message, targets, calls, start, summary=None):
+        offset = len(requests)
+        assignments = []
+        reports = []
+        expected.append(dict(type="user", text=message))
+        for n, (target, (member, task, report)) in enumerate(zip(targets, calls, strict=True), start):
+            item = dict(to=target, task=task)
+            if target.startswith("+"):
+                item["role"] = f"Reviewer {n}"
+            assignments.append(item)
+            batches[str(n)] = start
+            expected.append(dict(type="delegate", call=n, to=member, task=task))
+            if report is None:
+                expected.append(dict(type="stopped", reason="failed"))
+            else:
+                reports.append({"type": "report", "call": n, "from": member, "text": report})
+                expected.append(reports[-1])
+        server.tasks = {task: (i, report) for i, (_, task, report) in enumerate(calls)}
+        server.ready = threading.Barrier(len(calls), timeout=6)
+        server.finished = [threading.Event() for _ in calls]
+        server.sent = []
+        replies.append(json.dumps(dict(protocol="turnraft/v1", type="parallel", assignments=assignments)))
+        if summary:
+            replies.append(summary)
+            expected.append(dict(type="reply", text=summary))
+        attempt = command(*args, message, "--parallel", ",".join(targets))
+        assert server.sent == list(reversed(server.tasks)), (server.sent, attempt.stderr[:400])
+        assert len(requests) == offset + 1 + len(calls) + bool(summary) and not replies
+        roster, = current_context("turnraft_team", offset)
+        assert roster["parallel"] == targets and not any(m["write"] for m in roster["members"])
+        for idx in range(offset + 1, offset + 1 + len(calls)):
+            assignment, = current_context("turnraft_assignment", idx)
+            member, task, _ = calls[assignment["call"] - start]
+            body = str(requests[idx]["input"])
+            assert assignment["to"] == member and task in body
+            assert message not in body and prompt not in body
+            assert all(other not in body for _, other, _ in first + second if other != task)
+            assert all(report not in body for _, _, report in first + second if report)
+        assert (attempt.returncode == 0) == bool(summary), attempt.stderr[:400]
+        result = json.loads(attempt.stdout)
+        chat = result["chat"]
+        assert chat["events"] == expected, chat["events"]
+        assert chat["parallel"] == batches
+        assert chat["codex_permissions"] == dict.fromkeys(batches, False)
+        assert all(not scope["write"] for scope in chat["assignment_scopes"].values())
+        if summary:
+            assert result["state"] == "done" and result["summary"] == summary
+            assert current_context("turnraft_reports") == [reports]
+        return result
+
+    done = dispatch(["chat", group["id"]], prompt, ["+codex", "codex:2", "+codex"],
+                    first, 1, "All signals reviewed")
+    job_id, lead = done["id"], done["codex"]["id"]
+    assert set(done["chat"]["guests"]) == {"codex:sub1", "codex:sub2"}
+    assert all(not g["write"] for g in done["chat"]["guests"].values())
+    failed = dispatch(["say", job_id, "--version", done["version"]], "Check the buoys",
+                      ["codex:sub2", "codex:2"], second, 4)
+    assert failed["state"] == "failed" and failed["codex"]["id"] == lead
+    assert failed["summary_reports"] == 1 and failed["summary_missing_call"] == 5
+    summarize = ["summarize", job_id, "--version", failed["version"]]
+    assert command(*summarize).returncode and len(requests) == before + 8
+    replies.append("Only the red buoy was checked")
+    recovered = run(*summarize, "--skip-call", "5")
+    assert recovered["codex"]["id"] == lead and recovered["state"] == "done"
+    assert recovered["chat"]["codex_threads"] == failed["chat"]["codex_threads"]
+    assert len(requests) == before + 9 and not replies
+    material, = current_context("turnraft_reports")
+    assert [r["call"] for r in material["reports"]] == [4]
+    check_native_threads(recovered, prompt, first + second, lead_turns=4)
+    threads = recovered["chat"]["codex_threads"]
+    check_sandbox(lead, "read-only", 4)
+    for thread in threads.values():
+        check_sandbox(thread, "read-only", 1)
+
+    # Even a normally writable fixed member resumes this assignment read-only.
+    page = run("member-history", job_id, "--call", "2", "--review-settings")
+    assert page["thread_id"] == threads["2"] and not page["write"]
+    replies.append("Private lighthouse reply")
+    answer = run("member-say", job_id, "--call", "2", "Inspect the light privately",
+                 "--version", page["member_version"], "--confirm-settings")
+    assert answer["thread_id"] == threads["2"] and answer["total"] == 1
+    body = str(requests[-1]["input"])
+    assert first[1][2] in body and first[0][2] not in body and first[2][2] not in body
+    check_sandbox(threads["2"], "read-only", 2)
+    assert run("show", job_id) == recovered and not replies
+    assert ports[before:] == [server.server_port] * 10 and credentials[before:] == [None] * 10
+    print("Native Codex workers overlapped, preserved report order and summarized a partial batch without replay")
+
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ParallelModel) as parallel_model:
+    threading.Thread(target=parallel_model.serve_forever, args=(0.05,), daemon=True).start()
+    try:
+        settings.write_text(original.replace(str(srv.server_port), str(parallel_model.server_port)))
+        native_parallel(parallel_model)
+    finally:
+        settings.write_text(original)
+        parallel_model.shutdown()
 
 
 def native_auto_invites():

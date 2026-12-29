@@ -150,9 +150,13 @@ impl Job {
                     TeamRecord::User,
                     Message::plain(Role::User, text.clone(), None),
                 ),
-                Event::Reply { text, skipped_call } => {
+                Event::Reply {
+                    text,
+                    skipped_call,
+                    skipped_calls,
+                } => {
                     let mut label = format!("Lead {}", self.team.lead);
-                    if let Some(n) = skipped_call {
+                    for n in skipped_call.iter().chain(skipped_calls) {
                         label.push_str(&format!(" · skipped #{n}"));
                     }
                     (
@@ -182,6 +186,7 @@ impl Job {
                         }
                         Some(Event::Stopped { reason }) if reason == "cancelled" => {
                             (index + 2 == events.len() && self.current == *to)
+                                || chat.parallel_assignment(index, *call)
                                 || chat.codex_threads.contains_key(call)
                                 || chat.claude_threads.contains_key(call)
                                 || chat.opencode_threads.contains_key(call)

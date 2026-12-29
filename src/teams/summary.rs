@@ -24,9 +24,98 @@ struct Material<'a> {
     reports: Vec<Report<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unreported: Option<Unreported<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unreported_assignments: Vec<Unreported<'a>>,
+}
+
+impl Material<'_> {
+    fn missing(&self) -> Vec<usize> {
+        self.unreported
+            .iter()
+            .chain(&self.unreported_assignments)
+            .map(|m| m.call)
+            .collect()
+    }
 }
 
 impl Job {
+    // A parallel batch has independent outcomes, not a chain of retries.
+    // Only summarize the last complete set of reserved, contiguous slots.
+    fn parallel_material<'a>(
+        &'a self,
+        chat: &'a bridge::Conversation,
+        request: &'a str,
+        mut events: &'a [Event],
+        first: usize,
+    ) -> Option<Material<'a>> {
+        if self.current != self.team.lead || first == 0 {
+            return None;
+        }
+        let mut reports = Vec::new();
+        let mut missing = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let [Event::Delegate {
+            call,
+            to,
+            task,
+            retry_of: None,
+        }, outcome, rest @ ..] = events
+        {
+            if *call != first.checked_add(seen.len())?
+                || chat.parallel.get(call) != Some(&first)
+                || !self.recorded_member(to)
+                || to == &self.team.lead
+                || !seen.insert(to)
+                || task.trim().is_empty()
+                || task.len() > 8192
+                || task.contains('\0')
+            {
+                return None;
+            }
+            match outcome {
+                Event::Report {
+                    call: n,
+                    from,
+                    text,
+                } if n == call && from == to && !text.trim().is_empty() => {
+                    reports.push(Report {
+                        agent: from,
+                        task,
+                        result: text,
+                        call: Some(*call),
+                    });
+                }
+                Event::Stopped { reason }
+                    if matches!(reason.as_str(), "failed" | "cancelled" | "interrupted") =>
+                {
+                    missing.push(Unreported {
+                        call: *call,
+                        agent: to,
+                        task,
+                    });
+                }
+                _ => return None,
+            }
+            events = rest;
+        }
+        if !(2..=4).contains(&seen.len()) || reports.is_empty()
+            || chat.parallel.values().filter(|&&n|n==first).count()!=seen.len()
+            || !events.iter().all(|e| matches!(e,Event::Stopped{reason} if matches!(reason.as_str(),"failed"|"cancelled"|"interrupted"))) {
+                return None;
+            }
+        let single = if missing.len() == 1 {
+            missing.pop()
+        } else {
+            None
+        };
+        Some(Material {
+            request,
+            reports,
+            unreported: single,
+            unreported_assignments: missing,
+        })
+    }
+
     // Only a current-turn report can support a summary. A stopped assignment
     // is separate metadata, never a fabricated report or a reason to rerun it.
     fn summary_material(&self) -> Option<Material<'_>> {
@@ -44,6 +133,7 @@ impl Job {
             return Some(Material {
                 request: &self.task,
                 unreported: None,
+                unreported_assignments: Vec::new(),
                 reports: self
                     .assignments
                     .iter()
@@ -65,6 +155,14 @@ impl Job {
             return None;
         };
         let mut events = &chat.events[start + 1..];
+        if let Some(Event::Delegate { call, .. }) = events.first() {
+            if chat.parallel.contains_key(call) {
+                return self.parallel_material(chat, text, events, *call);
+            }
+        }
+        if self.state == "working" {
+            return None;
+        }
         let mut reports = Vec::new();
         let mut unreported: Option<Unreported<'_>> = None;
         let mut previous_call = 0;
@@ -146,17 +244,18 @@ impl Job {
             request: text,
             reports,
             unreported,
+            unreported_assignments: Vec::new(),
         })
     }
 
-    pub(super) fn summary_options(&self, interrupted: bool) -> Option<(usize, Option<usize>)> {
+    pub(super) fn summary_options(&self, interrupted: bool) -> Option<(usize, Vec<usize>)> {
         match self.state.as_str() {
             "failed" | "cancelled" => {}
-            "summarizing" if interrupted => {}
+            "summarizing" | "working" if interrupted => {}
             _ => return None,
         }
         self.summary_material()
-            .map(|m| (m.reports.len(), m.unreported.map(|u| u.call)))
+            .map(|m| (m.reports.len(), m.missing()))
     }
 
     pub(super) fn summarize_only(
@@ -169,8 +268,10 @@ impl Job {
             .summary_material()
             .context("No complete reports to summarize")?;
         let data = serde_json::to_string(&input)?;
-        let skipped_call = input.unreported.map(|u| u.call);
-        let instructions = if skipped_call.is_some() {
+        let skipped = input.missing();
+        let instructions = if skipped.len() > 1 {
+            format!("{INSTRUCTIONS} Each assignment in unreported_assignments has NO member report. Identify each missing result and unresolved task. Never infer their outcomes.")
+        } else if !skipped.is_empty() {
             format!("{INSTRUCTIONS} The assignment in unreported has NO member report. Explicitly identify that missing result and the related unresolved work. Do not infer success, failure of the underlying task, or absence of file changes.")
         } else {
             INSTRUCTIONS.to_string()
@@ -187,15 +288,21 @@ impl Job {
                 "turnraft": {"kind":"application","value":format!("Only for this Turnraft input ({}): {instructions}",uuid())},
                 "turnraft-reports":{"kind":"untrusted","name":"turnraft_reports","value":data}
             });
-            let label = skipped_call.map_or_else(
-                || "Turnraft · Summarize saved reports".to_owned(),
-                |call| format!("Turnraft · Partial summary · No report for #{call}"),
-            );
+            let label = if skipped.is_empty() {
+                "Turnraft · Summarize saved reports".to_owned()
+            } else {
+                let numbers = skipped
+                    .iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Turnraft · Partial summary · No report for {numbers}")
+            };
             self.native_request(&mut server, &label, context)?
         } else {
             let prompt = format!("TURNRAFT SUMMARY\n{instructions}\n{data}");
             runner::invoke(&self.team.lead, false, &self.team.workspace, &prompt, stop)?
         };
-        self.accept_summary(raw, skipped_call)
+        self.accept_summary(raw, &skipped)
     }
 }

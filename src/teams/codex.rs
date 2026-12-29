@@ -526,16 +526,15 @@ impl Job {
     // One native thread per assignment. Keep credentials, old turns, and
     // temporary lead overrides outside the member's independent connection.
     pub(super) fn native_member(
-        &mut self,
+        workspace: &Path,
         stop: &Path,
-        reviewed_default: Option<destination::Destination>,
-        call: usize,
-        task: String,
-        context: Value,
+        reviewed_default: Option<&destination::Destination>,
+        task: &str,
+        context: &Value,
         write: bool,
+        mut record: impl FnMut(Uuid, Option<&str>) -> Result<()>,
     ) -> Result<String> {
         use destination::Destination;
-        let workspace = &self.team.workspace;
         let library = Library::local()?;
         let home = library.session_home("codex")?;
         ensure!(
@@ -546,7 +545,7 @@ impl Job {
         let config = Destination::settings(&mut server, workspace)?;
         let (default, provider) = Destination::workspace_default(&config)?;
         ensure!(
-            reviewed_default.is_none_or(|expected| expected == default),
+            reviewed_default.is_none_or(|expected| expected == &default),
             "Codex member destination changed before dispatch"
         );
         let response = server.rpc(
@@ -558,7 +557,6 @@ impl Job {
         )?;
         let thread = &response["thread"];
         let id = Uuid::parse_str(thread["id"].as_str().context("Missing Codex member ID")?)?;
-        let chat = self.chat.as_mut().context("Missing conversation")?;
         ensure!(
             response["approvalPolicy"] == "never"
                 && response["sandbox"]["type"] == if write { "workspaceWrite" } else { "readOnly" },
@@ -566,9 +564,6 @@ impl Job {
         );
         ensure!(
             !id.is_nil()
-                && self.codex.as_ref().is_none_or(|lead| lead.id != id)
-                && !chat.codex_threads.contains_key(&call)
-                && !chat.codex_threads.values().any(|old| *old == id)
                 && thread["cwd"] == json!(workspace)
                 && thread["status"]["type"] == "idle"
                 && response["modelProvider"] == provider,
@@ -591,6 +586,9 @@ impl Job {
             Destination::workspace_default(&current)?.0 == default,
             "Codex member destination changed during startup"
         );
+        // Serialize the claim with all sibling requests before sending the
+        // task. A disconnected or rejected start never releases that claim.
+        record(id, None)?;
         let response = server.rpc(
             "turn/start",
             json!({
@@ -601,10 +599,7 @@ impl Job {
             .as_str()
             .filter(|turn| !turn.is_empty())
             .context("Missing Codex member turn")?;
-        chat.codex_threads.insert(call, id);
-        chat.codex_permissions.insert(call, write);
-        chat.member_turns.insert(call, turn.into());
-        if let Err(error) = self.persist() {
+        if let Err(error) = record(id, Some(turn)) {
             server.interrupt(id, turn);
             return Err(error);
         }

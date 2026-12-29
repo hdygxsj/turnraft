@@ -231,7 +231,7 @@ mod tests {
         })
         .unwrap();
         job.state = "failed".into();
-        assert_eq!(job.summary_options(false), Some((1, None)));
+        assert_eq!(job.summary_options(false), Some((1, vec![])));
         job.chat
             .as_mut()
             .unwrap()

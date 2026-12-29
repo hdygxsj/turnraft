@@ -72,7 +72,7 @@ pub(in crate::teams) fn bind_opencode(
     let snapshot = read(
         workspace,
         link,
-        &job.current,
+        job.assignment(call)?.0,
         Some((prompt, report)),
         None,
         &Stops::new(),

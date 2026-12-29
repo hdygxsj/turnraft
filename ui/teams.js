@@ -704,14 +704,14 @@ function dismissGuest(job, id) {
   d.bar.querySelector(".secondary").focus();
 }
 
-function guestRoster(job, memberBadge) {
+function guestRoster(job, memberBadge, access) {
   const section = el("div", "team-guests");
   section.setAttribute("aria-label", txt("本次对话的子 Agent", "Subagents in this chat"));
   section.setAttribute("role", "group");
   for (const [id, scope] of Object.entries(job.chat.guests)) {
     const item = group(
       memberBadge(id),
-      el("small", "", scope.role + (scope.write ? txt(" · 可写", " · Write") : txt(" · 只读", " · Read only"))),
+      el("small", "", scope.role + " · " + access(id, scope.write)),
     );
     if (!teamBusy(job.state) && job.state !== "review") {
       const remove = button(txt("移出", "Remove"), () => dismissGuest(job, id));
@@ -732,6 +732,22 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   path.prepend(icon("folder"));
   path.title = t("copyPath");
   const lineup = el("div", "team-roster");
+  const chat = job?.chat;
+  const last = chat?.events?.findLastIndex(e => e.type === "user") ?? -1;
+  const parallel = new Set();
+  if (last >= 0 && chat.parallel) {
+    for (const event of chat.events.slice(last + 1)) {
+      if (event.type === "delegate" && chat.parallel[event.call]) parallel.add(event.to);
+    }
+    if (parallel.size) parallel.add(team.lead);
+  }
+  const access = (id, write) => {
+    if (!write) return txt("只读", "Read only");
+    if (!parallel.has(id)) return txt("可写", "Write");
+    return teamBusy(job.state)
+      ? txt("本轮只读", "Read only this turn")
+      : txt("默认可写", "Write by default");
+  };
   for (const a of [team.lead, ...team.members]) {
     const item = group(
       memberBadge(a),
@@ -741,9 +757,7 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
         [
           a === team.lead ? txt("主 Agent", "Lead") : "",
           team.roles?.[a],
-          team.writers.includes(a)
-            ? txt("可写", "Write")
-            : txt("只读", "Read only"),
+          access(a, team.writers.includes(a)),
         ]
           .filter(Boolean)
           .join(" · "),
@@ -766,11 +780,11 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   if (job) appendTeamCheck(meta, job, teamCodexRows(job));
   root.append(heading(team.name, actions), meta, lineup);
   if (job?.chat?.guests && Object.keys(job.chat.guests).length)
-    root.append(guestRoster(job, memberBadge));
+    root.append(guestRoster(job, memberBadge, access));
   return root;
 }
 
-function reviewDestination(review, action, {route, auto_invite, share_reports, task_override, write_once, allow_write} = {}) {
+function reviewDestination(review, action, {route, auto_invite, parallel, share_reports, task_override, write_once, allow_write} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -861,6 +875,7 @@ function reviewDestination(review, action, {route, auto_invite, share_reports, t
   if (approving && (write_once || allow_write))
     x.body.append(el("p", "team-attachment-notice", TeamAccess.review(write_once ? "once" : "chat")));
   if (route?.length) x.body.append(TeamRoute.summary(route));
+  if (parallel?.length) x.body.append(TeamAutoInvite.parallelSummary(parallel));
   if (auto_invite?.length) x.body.append(TeamAutoInvite.summary(auto_invite));
   if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
   if (task_override) {
@@ -1001,6 +1016,9 @@ async function launchTeam(action, options, team) {
       feedback(txt("无法附带这些报告，请刷新后重新选择。", "Refresh and select available reports again."));
     } else if (String(err).includes("Invalid write once:")) {
       feedback(txt("这次写入授权已不可用。请刷新后核对子 Agent 和任务。", "This write grant is unavailable. Refresh and check the subagent and task."));
+    } else if (String(err).includes("Invalid parallel review:")) {
+      feedback(txt("复核成员或可用名额已变化。请刷新并重新选择，草稿已保留。",
+        "Reviewers or available seats changed. Refresh and select again. Your draft is still here."));
     } else if (String(err).includes("Invalid auto invite:")) {
       feedback(txt(
         "可用客户端或名额已变化，请刷新后重新选择。草稿已保留。",
@@ -1099,9 +1117,9 @@ function composer(team, job = null, clients = [], note = null) {
     "Auto-approve fixed members only. Uncheck to allow new read-only helpers from the invitation menu.",
   );
   const routing = TeamRoute.create(team, job, clients, box, {
-    automatic, send: clients => send(job ? "say" : "chat", clients),
+    automatic, send: (clients, parallel) => send(job ? "say" : "chat", clients, parallel),
   });
-  const send = async (action, helpers = []) => {
+  const send = async (action, helpers = [], parallel = false) => {
     const task = box.value.trim();
     if (!task || box.readOnly || routing.refresh()) return;
     const route = [...box.teamRoute];
@@ -1117,7 +1135,7 @@ function composer(team, job = null, clients = [], note = null) {
             : { id: team.id, team }),
           task,
           ...(route.length ? {route} : {}),
-          ...(helpers.length ? {auto_invite: helpers} : {}),
+          ...(helpers.length ? parallel ? {parallel: helpers} : {auto_invite: helpers} : {}),
           auto: !route.length && automatic.checked,
         },
         team,
@@ -1360,11 +1378,11 @@ function summaryRecovery(job, team) {
   const status = zh
     ? "已保存 " + count + " 份成员报告"
     : count + (count === 1 ? " member report saved" : " member reports saved");
-  const missing = job.summary_missing_call
-    ? job.chat?.events.findLast((e) => e.type === "delegate" && e.call === job.summary_missing_call)
-    : null;
-  if (job.summary_missing_call && !missing) return null;
-  const label = missing
+  const calls = job.summary_missing_calls || (job.summary_missing_call ? [job.summary_missing_call] : []);
+  const missing = calls.map(n => job.chat?.events.findLast(e => e.type === "delegate" && e.call === n));
+  if (missing.some(e => !e)) return null;
+  const numbers = calls.map(n => "#" + n).join(zh ? "、" : ", ");
+  const label = missing.length
     ? txt("汇总已有报告", "Summarize available reports")
     : txt("仅重新汇总", "Retry summary only");
   const retry = button(label, () => {
@@ -1382,16 +1400,16 @@ function summaryRecovery(job, team) {
     const original = el("div", "team-summary-request");
     original.append(el("strong", "", txt("本轮请求", "Request")), el("p", "", request));
     x.body.append(original);
-    if (missing) {
+    for (const task of missing) {
       const block = el("section", "team-unreported");
       block.append(
-        group(instanceBadge(missing.to), el("strong", "", "#" + missing.call +
+        group(instanceBadge(task.to), el("strong", "", "#" + task.call +
           txt(" · 未收到报告", " · No report"))),
-        el("p", "team-text", missing.task),
-        el("p", "", txt(
+        el("p", "team-text", task.task),
+        ...(missing.length > 1 ? [] : [el("p", "", txt(
           "文件可能已改动。主 Agent 会看到这项任务未交回报告。汇总成功后，本轮结束。",
           "Files may have changed. The lead will receive this task marked as unreported. A successful summary ends this turn.",
-        )),
+        ))]),
       );
       x.body.append(block);
     }
@@ -1412,15 +1430,16 @@ function summaryRecovery(job, team) {
           "The lead will receive your request and the reports. Model charges may apply.",
         );
     x.bar.before(el("p", "caution", warning));
-    const confirm = missing
-      ? txt("跳过 #" + missing.call + " 并汇总", "Skip #" + missing.call + " and summarize")
+    const confirm = missing.length
+      ? txt("跳过 " + numbers + " 并汇总", "Skip " + numbers + " and summarize")
       : txt("确认汇总", "Summarize");
     x.actions(confirm, async () => {
       x.close();
       if (toolPage !== "teams" || teamPage.run !== job.id) return;
       try {
         const options = { id: job.id, version: job.version };
-        if (missing) options.skip_call = missing.call;
+        if (calls.length === 1) options.skip_call = calls[0];
+        if (calls.length > 1) options.skip_calls = calls;
         await launchTeam("summarize", options, team);
       } catch (err) {
         feedback(String(err));
@@ -1468,7 +1487,11 @@ function teamFailure(job) {
     "This chat already has four subagents": txt("本次对话已有四个子 Agent。请先移出一位。", "This chat has four subagents. Remove one to make room."),
     "Enter a short subagent role, up to 120 characters": txt("请让主 Agent 用 120 字以内的一行文字说明分工。", "Ask the lead for a single-line role of up to 120 characters."),
   };
-  const guidance = job.error.startsWith("Invalid help reference:")
+  const guidance = job.error.startsWith("Parallel review mismatch:")
+    ? txt("主 Agent 的分工与所选成员不符，未启动复核。", "The proposed tasks did not match your selection. No reviewers started.")
+    : job.error.startsWith("Parallel assignments failed:")
+    ? txt("部分复核任务未完成。展开指派可查看已收到的报告。", "Some reviews did not finish. Expand the assignments to see available reports.")
+    : job.error.startsWith("Invalid help reference:")
     ? txt("这次指派没有对应的有效求助，已停止。请核对最近一份成员报告，选择其他成员协助。", "This assignment did not match a valid help request. Check the latest report and choose a different helper.")
     : job.error.startsWith("Invalid report sharing:")
     ? txt("主 Agent 请求的报告不可用，已停止指派。请检查本轮报告。", "The lead requested an unavailable report. Review this turn before continuing.")
@@ -1593,11 +1616,13 @@ function renderConversation(job, team, clients) {
         batch.append(turn);
       } else batch.append(line);
     }
-    if (e.type === "reply" && e.skipped_call)
+    if (e.type === "reply" && (e.skipped_call || e.skipped_calls?.length)) {
+      const numbers = (e.skipped_calls || [e.skipped_call]).map(n => "#" + n).join(zh ? "、" : ", ");
       batch.append(el("small", "team-partial", txt(
-        "部分汇总 · 未收到指派 #" + e.skipped_call + " 的报告",
-        "Partial summary · No report for assignment #" + e.skipped_call,
+        "部分汇总 · 未收到指派 " + numbers + " 的报告",
+        "Partial summary · No report for " + numbers,
       )));
+    }
     if (e.type === "reply")
       batch.append(
         instanceBadge(job.team.lead),
@@ -1617,6 +1642,15 @@ function renderConversation(job, team, clients) {
       );
     if (e.type !== "delegate") return;
     const next = events[i + 1];
+    if (job.chat.parallel?.[e.call] === e.call) {
+      const parallel = el("div", "team-parallel-progress");
+      const calls = events.slice(i, i + 8).filter(v => v.type === "delegate" && job.chat.parallel[v.call] === e.call);
+      const completed = calls.filter((_, j) => events[i + 2 * j + 1]?.type === "report").length;
+      parallel.append(el("strong", "", txt("并行复核", "Parallel review")),
+        el("span", "", txt("全员只读", "Read only")),
+        el("span", "", txt("已返回 ", "Reported ") + completed + " / " + calls.length));
+      batch.append(parallel);
+    }
     const {pending, invitation, threadId, declined, state} = TeamAssignments.info(job, entry);
     const isGuest = !!invitation || !!job.chat.guests?.[e.to];
     const detail = el("details", "team-call");
@@ -1670,7 +1704,7 @@ function renderConversation(job, team, clients) {
       )));
     }
     if (threadId) {
-      detail.append(memberThreadLinks(job, e.call, threadId, e.to, !!next || !live));
+      detail.append(memberThreadLinks(job, e.call, threadId, e.to, state !== "working" && (!!next || !live)));
     }
     if (pending && e.retry_of) {
       detail.append(

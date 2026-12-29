@@ -126,6 +126,9 @@ pub enum TeamCommand {
         /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
+        /// Have the lead split one read-only review across 2–4 targets at once, e.g. +codex,+claude,codex:2
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite"])]
+        parallel: Vec<String>,
         /// Allow fixed-member delegations without review for this message
         #[arg(long)]
         auto: bool,
@@ -146,6 +149,9 @@ pub enum TeamCommand {
         /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
+        /// Have the lead split one read-only review across 2–4 targets at once, e.g. +codex,+claude,codex:2
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite"])]
+        parallel: Vec<String>,
         #[arg(long)]
         version: String,
         /// Confirm the reviewed destination for this exact native Codex action
@@ -241,9 +247,9 @@ pub enum TeamCommand {
         run: String,
         #[arg(long)]
         version: String,
-        /// Acknowledge the exact stopped assignment with no report (see summary_missing_call)
-        #[arg(long)]
-        skip_call: Option<usize>,
+        /// Acknowledge all missing reports in order, e.g. --skip-call 2,4
+        #[arg(long, value_delimiter = ',')]
+        skip_call: Vec<usize>,
         /// Confirm the reviewed destination for this summary only
         #[arg(long)]
         confirm_destination: Option<String>,
@@ -404,9 +410,10 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             auto,
             route,
             auto_invite,
+            parallel,
         } => saved.attach(
             json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route,
-                    "auto_invite":auto_invite}),
+                    "auto_invite":auto_invite,"parallel":parallel}),
         ),
         Say {
             run,
@@ -416,11 +423,12 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             auto,
             route,
             auto_invite,
+            parallel,
             use_current_team,
             confirm_destination,
         } => {
             let mut req = json!({"action":"say","id":run,"task":message,"version":version,
-                                 "auto":auto,"route":route,"auto_invite":auto_invite});
+                                 "auto":auto,"route":route,"auto_invite":auto_invite,"parallel":parallel});
             req["confirm_destination"] = json!(confirm_destination);
             if use_current_team {
                 let job = teams::run(&json!({"action":"show","id":run}))?;
@@ -505,7 +513,13 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             skip_call,
             confirm_destination,
         } => {
-            json!({"action":"summarize","id":run,"version":version,"skip_call":skip_call,"confirm_destination":confirm_destination})
+            let mut req = json!({"action":"summarize","id":run,"version":version,"confirm_destination":confirm_destination});
+            match &skip_call[..] {
+                [] => {}
+                [n] => req["skip_call"] = json!(n),
+                _ => req["skip_calls"] = json!(skip_call),
+            }
+            req
         }
         Approve {
             run,

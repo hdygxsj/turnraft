@@ -283,7 +283,7 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 ## Multi-agent chat
 
-**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. Each chat can have up to four additional subagents at a time, for a total of eight agents. The lead assigns tasks in sequence and summarizes the reports. Each user message allows up to four assignments, including the first task for each new helper. By default, each member receives its own assignment and can see changes in the shared workspace.
+**Start with just the lead.** In **Teams → New team**, choose a workspace and a lead. Add up to three permanent teammates now or later. Each chat can have up to four additional subagents at a time, for a total of eight agents. The lead assigns tasks in a shared workspace and summarizes the reports. Each user message allows up to four assignments, including the first task for each new helper. By default, each member receives its own assignment and can see changes in the shared workspace.
 
 **Ask the lead to invite multiple subagents.** Even with just a Codex lead, you can split the review across several helpers.
 
@@ -298,6 +298,18 @@ turnraft teams chat TEAM_ID "Ask for separate reviews of refund retries and coup
 ```
 
 The example allows up to two new Codex instances and one Claude Code instance, in any order. The same option works with `teams say`. Existing members, follow-up assignments and suggested report attachments still require review. Use `--auto-invite` on its own, without `--route` or `--auto`. The lead keeps its existing permissions. Providers may receive tasks and files and charge for usage.
+
+### Run a parallel review
+
+Select the add-person icon and choose [Parallel review](docs/parallel-en.png). Pick two to four existing members or new subagents. You can invite several instances of the same client. Write one request and select **Start parallel review**. This authorizes one read-only assignment per reviewer for this message only. The lead can answer directly or split the work into independent tasks. Check the recipients first. Providers may receive tasks and files and charge separately.
+
+```sh
+turnraft teams chat TEAM_ID "Review retry handling, coupon stacking and stock updates. Which tests are missing?" --parallel +codex,+claude,+codex
+```
+
+Use a member ID such as `codex:2` in place of `+codex` to select an existing member. Each reviewer gets its own task. The lead and all reviewers run read-only for this turn, even when the team normally allows edits. All participants share the same directory. Client permissions, project settings and hooks still apply.
+
+[See reports arrive](docs/parallel-running-en.png) in their original slots. Select **Assignments → Parallel review** to find them later. If a reviewer fails, the others can finish. Select **Summarize available reports** and confirm which reports are missing. In the CLI, use the current version from `teams show` and acknowledge every missing call in order, for example `turnraft teams summarize RUN_ID --version VERSION --skip-call 2,4`. Only the lead runs again. No reviewer is retried automatically. For dependent steps or edits, use **Set order**.
 
 ### Let a subagent edit files for one task
 

@@ -122,13 +122,16 @@ impl Job {
     pub(in crate::teams) fn failed_assignment(&self) -> Option<Failure<'_>> {
         let chat = self.chat.as_ref()?;
         let failed = failure(&chat.events)?;
+        if chat.parallel.contains_key(&failed.call) {
+            return None;
+        }
         // A failed read-only partial summary appends another stop. The
         // original member is still eligible until a lead reply is accepted.
         let eligible = if failed.summary_attempted {
             self.current == self.team.lead
                 && self
                     .summary_options(false)
-                    .is_some_and(|(_, missing)| missing == Some(failed.call))
+                    .is_some_and(|(_, missing)| missing == [failed.call])
         } else {
             self.state == "failed" && self.current == failed.member
         };

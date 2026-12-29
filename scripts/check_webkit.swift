@@ -318,6 +318,19 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   limitDialog.querySelector("button.secondary").click();
   require(!limitDialog.open && !auto.checked && draft.value === "Check again" && !draft.teamRoute.length,
     "Cancel retained permission");
+  inviteMenu.click();
+  const parallel = document.querySelector(".team-recipients[open]");
+  parallel.querySelector(".team-parallel-mode").click();
+  const start = parallel.querySelector("button.primary");
+  const reviewer = parallel.querySelector(".team-parallel-member");
+  reviewer.click();
+  require(start.disabled && reviewer.getAttribute("aria-pressed")==="true", "Need two reviewers");
+  parallel.querySelector("[data-client=codex] [data-step='1']").click();
+  require(!start.disabled && start.getBoundingClientRect().bottom <= innerHeight &&
+    parallel.scrollWidth <= parallel.clientWidth + 1, "Parallel review clipping");
+  parallel.querySelector("button.secondary").click();
+  require(!parallel.open && draft.value==="Check again" && !draft.teamRoute.length && !auto.checked,
+    "Parallel permission survived cancellation");
   // At minimum size the order library opens inside another modal. Verify
   // hit testing, including a long unbroken name and a four-step order.
   const reachable = button => {

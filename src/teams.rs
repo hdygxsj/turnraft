@@ -174,6 +174,7 @@ enum Action {
     Start {
         route: Vec<String>,
         auto_invite: bridge::AutoInvite,
+        parallel: Option<bridge::Parallel>,
         order: Option<orders::Selection>,
     },
     Approve {
@@ -190,6 +191,7 @@ enum Action {
         team: Option<Value>,
         route: Vec<String>,
         auto_invite: bridge::AutoInvite,
+        parallel: Option<bridge::Parallel>,
         order: Option<orders::Selection>,
     },
 }
@@ -309,12 +311,35 @@ impl Job {
         let interrupted = self.interrupted();
         if let Some((count, missing)) = self.summary_options(interrupted) {
             data["summary_reports"] = json!(count);
-            if let Some(call) = missing {
-                data["summary_missing_call"] = json!(call);
+            match &missing[..] {
+                [] => {}
+                [call] => data["summary_missing_call"] = json!(call),
+                _ => data["summary_missing_calls"] = json!(missing),
             }
         }
         if interrupted {
             data["state"] = json!("interrupted");
+        } else if self.state == "working" && self.current == self.team.lead {
+            // Only while the run lock is held. On disk an unfinished slot
+            // stays interrupted, so a crash cannot leave a phantom worker.
+            if let Some(events) = data["chat"]["events"].as_array_mut() {
+                for i in (1..events.len()).rev() {
+                    if events[i]["type"] == "user" {
+                        break;
+                    }
+                    if events[i]["type"] == "stopped"
+                        && events[i]["reason"] == "interrupted"
+                        && events[i - 1]["type"] == "delegate"
+                        && events[i - 1]["call"].as_u64().is_some_and(|n| {
+                            self.chat
+                                .as_ref()
+                                .is_some_and(|c| c.parallel.contains_key(&(n as usize)))
+                        })
+                    {
+                        events[i] = json!({"type":"running","call":events[i-1]["call"]});
+                    }
+                }
+            }
         }
         Ok(data)
     }
@@ -446,11 +471,13 @@ Assignments and results: {}"#,
         if let Action::Start {
             route,
             auto_invite,
+            parallel,
             order,
         }
         | Action::FollowUp {
             route,
             auto_invite,
+            parallel,
             order,
             ..
         } = &mut action
@@ -460,14 +487,27 @@ Assignments and results: {}"#,
             if let Some(order) = order {
                 *route = order.expand(&self.team)?;
             }
+            if let Some(batch) = parallel {
+                batch.check(&self)?;
+            }
             auto_invite.check(&self)?;
             self.check_route(route)?;
         }
         let summary_only = matches!(action, Action::Summarize);
+        let parallel_read = matches!(
+            action,
+            Action::Start {
+                parallel: Some(_),
+                ..
+            } | Action::FollowUp {
+                parallel: Some(_),
+                ..
+            }
+        );
         // Replacing an offline member must not depend on that member's CLI.
         // The lead and every other fixed instance still need to be available.
         self.team
-            .check_clients(summary_only, self.replaced_member(&action))?;
+            .check_clients(summary_only || parallel_read, self.replaced_member(&action))?;
         let (delivery, grant) = if let Action::Approve {
             invite,
             allow_write,
@@ -517,7 +557,7 @@ Assignments and results: {}"#,
                 );
                 self.sync_codex()?;
             }
-            self.open_native(&mut server, home, route, summary_only)?;
+            self.open_native(&mut server, home, route, summary_only || parallel_read)?;
             // A desktop turn can finish between our first read and the native
             // writer claim. Recheck before saving a draft or running any member.
             if linked {
@@ -538,24 +578,31 @@ Assignments and results: {}"#,
         } else {
             None
         };
+        let mut parallel = None;
         let mut permissions = bridge::AutoInvite::default();
         if self.chat.is_some() || summary_only {
             let now = chrono::Utc::now().timestamp_millis();
             self.updated = Some(now.max(self.updated.unwrap_or(self.created).saturating_add(1)));
             match action {
                 Action::Start {
-                    route, auto_invite, ..
+                    route,
+                    auto_invite,
+                    parallel: batch,
+                    ..
                 } => {
                     self.send(self.task.clone(), auto, route)?;
+                    parallel = batch;
                     permissions = auto_invite;
                 }
                 Action::FollowUp {
                     text,
                     route,
                     auto_invite,
+                    parallel: batch,
                     ..
                 } => {
                     self.send(text, auto, route)?;
+                    parallel = batch;
                     permissions = auto_invite;
                 }
                 Action::Approve {
@@ -577,6 +624,9 @@ Assignments and results: {}"#,
                 return self.summarize_only(&stop, native);
             }
             if self.chat.is_some() {
+                if let Some(batch) = parallel {
+                    return self.run_parallel(&stop, native, batch);
+                }
                 return self.converse(
                     &stop,
                     native,
@@ -594,6 +644,9 @@ Assignments and results: {}"#,
             }
             Ok(())
         })();
+        // Each parallel worker already recorded its own outcome. A separate
+        // stop would misidentify a failed review as a failed lead summary.
+        let member_batch = parallel_read && self.state == "working";
         if stop.exists() || runner::stopped() {
             self.state = "cancelled".into();
             let _ = fs::remove_file(stop);
@@ -601,7 +654,7 @@ Assignments and results: {}"#,
             self.state = "failed".into();
             self.error = format!("{e:#}");
         }
-        if matches!(self.state.as_str(), "cancelled" | "failed") {
+        if !member_batch && matches!(self.state.as_str(), "cancelled" | "failed") {
             self.mark_stopped();
         }
         self.save_result()?;
@@ -665,6 +718,7 @@ pub fn run(req: &Value) -> Result<Value> {
         Ok(text.into())
     };
     let action = param("action")?;
+    let parallel = bridge::Parallel::parse(req)?;
     let write_once = bridge::read_write_once(req)?;
     if action == "search" {
         return search::run(req);
@@ -768,6 +822,7 @@ pub fn run(req: &Value) -> Result<Value> {
                 Action::Start {
                     route: targets,
                     auto_invite,
+                    parallel,
                     order,
                 },
                 req["auto"] == true,
@@ -885,6 +940,7 @@ pub fn run(req: &Value) -> Result<Value> {
                     team: req.get("team").cloned(),
                     route: targets,
                     auto_invite,
+                    parallel,
                     order,
                 },
                 req["auto"] == true,
@@ -908,8 +964,11 @@ pub fn run(req: &Value) -> Result<Value> {
                 .summary_options(job.interrupted())
                 .context("No saved reports awaiting summary. Refresh first.")?;
             // This check runs before launching even a native app-server.
-            ensure!(req["skip_call"] == json!(missing),
-                "Review summary_missing_call and pass exactly that number with --skip-call only for an incomplete turn.");
+            ensure!(match &missing[..] {
+                [] => req["skip_call"].is_null() && req["skip_calls"].is_null(),
+                [call] => req["skip_call"] == json!(call) && req["skip_calls"].is_null(),
+                _ => req["skip_call"].is_null() && req["skip_calls"] == json!(missing),
+            }, "Review summary_missing_call or summary_missing_calls and pass exactly the missing numbers with --skip-call.");
             if job.chat.is_none() {
                 Plan::parse(
                     &json!({"assignments":job.assignments}).to_string(),
