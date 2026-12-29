@@ -125,7 +125,7 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 - [切换和恢复 API 配置](docs/guide.md#api-配置)，可按项目[预览 Codex 列表变化](docs/guide.md#切换前查看-codex-会话)，支持在[保留 MCP 和权限改动](docs/guide.md#保留外部改动)的同时恢复 API 字段。
 - [查看快照恢复对模型和 MCP 的影响](docs/backup-restore-zh.png)、[撤回恢复或清理快照](docs/guide.md#查看与清理快照)。
 - [按应用接收本地回复提醒](docs/guide.md#消息与预算)，也可[接入其他应用和快捷指令](docs/guide.md#接入其他应用)，按来源选择提醒方式。
-- [定制桌宠](docs/guide.md#桌宠工作室)，陪它[接星星](docs/guide.md#接星星)，通过[每日心愿和挂饰](docs/guide.md#每日心愿和挂饰)收集成长纪念，活动完成后可从消息中心回到对应角色。
+- [定制桌宠](docs/guide.md#桌宠工作室)，打开[寻宝手册](docs/guide.md#寻宝和玩具箱)，让它自己[把玩收藏](docs/find-play-preview.gif)，也可以陪它[接星星](docs/guide.md#接星星)。通过[每日心愿和挂饰](docs/guide.md#每日心愿和挂饰)收集成长纪念，活动完成后可从消息中心回到对应角色。
 
 ### 搜索、用量与工具配置
 

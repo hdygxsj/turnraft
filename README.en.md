@@ -261,6 +261,12 @@ New sources start in **Inbox only**. After the first message, choose **Allow ale
 
 In **Pets → Care**, play the daily favorite, then feed, bathe or play a different game. Collect a finished activity to complete the set in any order. Free games and a lesson are enough. Open **Stamps** to see the last seven days and wear a charm. Each pet unlocks charms at 1, 3 and 7 stamped days, with no streak requirement. Finished activities prompt you once, even after a restart. Rewards require collection. Low-needs alerts are optional and limited to once per local day for the selected desktop pet.
 
+Open the [Field journal](docs/oddities-en.png) in the room or garden. Each pet has 18 toys to find and play with. Let the floating pet finish an idle game or click **Explore** for the beach pair. Play together for a garden pair. Collect an activity reward for a harbor pair. Each route adds one pair per local day, with no repeats for the first three finds. No streak or token spend is required.
+
+Pets [take out toys on their own](docs/find-play-preview.gif). To take over, click, drag or toss the toy. You can also open the floating pet’s context menu and choose **Toys**, or select **Play** in the journal. Each interaction has a distinct effect. Arrow keys toss, Enter or Space activates, and Esc puts the toy away. Play costs nothing and awards no extra XP. Finish or cancel an activity before taking out a toy.
+
+A single assistant reply bubble opens the corresponding conversation at the last readable reply. Only that notification is marked read. Batched and local script messages still open the inbox.
+
 Open [Catch stars](docs/star-catch-en.png) in the pet room or garden. Click the lit lane or press 1, 2 or 3. Catch six of nine stars to complete today's favorite game once. Each pet has separate timed and untimed records. Leaving the window pauses the round.
 
 ## Privacy

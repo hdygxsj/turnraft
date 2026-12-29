@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200" viewBox="0 0 600 200">
+  <title>Turnraft · The cove in morning light</title>
+  <defs>
+    <linearGradient id="sky" x1=".2" x2=".8" y2=".2">
+      <stop stop-color="#fff9e8"/><stop offset=".55" stop-color="#e4f7ee"/><stop offset="1" stop-color="#acedf7"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#6bcad7"/><stop offset=".48" stop-color="#79e2d3"/><stop offset="1" stop-color="#c8f4e2"/>
+    </linearGradient>
+    <linearGradient id="beach" x2="0" y2="1">
+      <stop stop-color="#ffe5b4"/><stop offset="1" stop-color="#fff1c9"/>
+    </linearGradient>
+    <linearGradient id="mist" x2="1" y2="0">
+      <stop stop-color="#fffaf0" stop-opacity=".94"/>
+      <stop offset=".53" stop-color="#fffaf0" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#fffaf0" stop-opacity="0"/>
+    </linearGradient>
+    <path id="gull" fill="none" stroke="#37606c" stroke-width="2.2" d="M-10 0Q-4-2 0 4Q3-2 10-1"/>
+    <path id="pine" stroke="#397865" stroke-width="1.6" fill="#68b99a" d="M-9 0L-4-11H-7L0-26L8-12H5L10-1Z"/>
+    <path id="gleam" fill="#fffef0" stroke="none" d="M0-6Q1-1 4 0Q1 1 0 6Q-1 1-4 0Q-1-1 0-6"/>
+    <g id="tower" stroke="#234851" stroke-width="2.6">
+      <path fill="#fff8e7" d="M-13 4H13L21 65H-21Z"/>
+      <path fill="#ee795a" d="M-15 20H15L17 37H-17Z"/>
+      <path fill="#2d6576" stroke="none" opacity=".17" d="M6 6H12L20 63H10Z"/>
+      <path stroke="#ffe0b8" d="M-10 25L-11 32"/>
+      <path fill="#387583" d="M-5 62V51Q0 43 5 51V62Z"/>
+      <path stroke="#fff8e7" stroke-width="1.8" d="M1 55h.1"/>
+      <path fill="#fff2c7" d="M-14-16H14V1H-14Z"/>
+      <path fill="#ffb338" d="M-7-1v-9q7-10 14 0v9Z"/>
+      <path stroke="#fff4a4" d="M-2-7q1-2 3-2"/>
+      <path d="M0-25V-34L13-30L0-27Z" fill="#ee795a"/>
+      <path fill="#f06d57" d="M-19-16Q1-40 19-16Z"/>
+      <path stroke="#ffbe7e" d="M-10-20L-5-23"/>
+      <path fill="#508594" d="M-19 0H19V6H-19Z"/>
+      <path stroke="#284e5a" stroke-width="1.6" d="M-19-1V-6H19V0M-11-5V0M0-5V0M11-5V0"/>
+    </g>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <rect width="600" height="200" fill="url(#sky)"/>
+    <circle cx="416" cy="52" r="34" fill="#fff2a3" opacity=".35"/>
+    <circle cx="416" cy="52" r="26" fill="#ffde76" stroke="#fff8c9" stroke-width="3"/>
+    <path fill="#fffeef" d="M320 73Q323 61 341 61C345 42 370 42 374 60C389 49 396 61 398 65Q413 63 418 73ZM534 45Q539 32 554 33C557 9 591 8 595 27L600 24V45Z"/>
+    <path stroke="#fffff5" fill="none" stroke-width="3" d="M311 80h19m54 0h19m122-29h16m28 0h17"/>
+    <use href="#gull" transform="translate(453 29) rotate(-10)"/>
+    <use href="#gull" transform="translate(465 43) scale(.63) rotate(7)"/>
+    <use href="#gull" transform="translate(371 30) scale(.71) rotate(-13)"/>
+    <path fill="#b1dcd6" d="M109 121Q188 96 234 99C296 101 301 60 350 90Q388 108 402 111Q411 104 432 94C471 71 513 84 535 66C561 49 577 66 600 55V123Z"/>
+    <path fill="#7dc8be" d="M206 119C256 114 278 85 308 102Q331 111 353 110L388 120ZM404 118Q418 106 437 108C479 85 519 114 564 86L600 70V124Z"/>
+    <path fill="url(#water)" d="M0 117H600V200H0Z"/>
+    <path stroke="#ffface" stroke-width="3" d="M395 119h41m-34 6h19m-27 5h13"/>
+    <g id="point">
+      <path fill="#4b9785" d="M435 126Q450 109 497 101L550 105Q571 88 600 83V133Z"/>
+      <use href="#pine" transform="translate(566 106) scale(1.3)"/>
+      <use href="#pine" transform="translate(586 104) scale(1.65)"/>
+      <use href="#pine" transform="translate(469 114) scale(.8)"/>
+      <use href="#tower" transform="translate(505 46)"/>
+      <g stroke="#395c5f" stroke-width="2">
+        <path fill="#ffedbb" d="M531 107V94L543 84L557 94V109Z"/>
+        <path fill="#ec7651" d="M527 94L541 80L561 94Z"/>
+        <path fill="#458b8d" d="M538 106V99H544V106"/>
+        <path fill="#76c684" d="M445 124Q453 106 471 108Q479 95 491 105Q510 99 523 106Q537 103 552 109Q563 92 574 101Q585 85 608 96V132Z"/>
+        <path fill="#6c9093" d="M429 132L435 122L447 119L458 110L482 114L505 110L522 114L539 110Q556 111 561 120L588 118L609 127V140Z"/>
+        <path fill="#a9bc9d" d="M445 130L459 111L469 123L482 114L493 132L501 120L515 129L529 117L542 128L554 118L567 138Z"/>
+      </g>
+      <path stroke="#d2e777" stroke-width="3" d="M474 109l6-3m15 2 5-2m24 4 6-1m33 2 4-4m15-3 4-4"/>
+      <path fill="#9de4d1" d="M415 131Q440 129 465 131Q499 126 536 133L600 135V151Q577 136 543 140Q514 146 495 141L461 139Z"/>
+      <path stroke="#faffec" stroke-width="3" fill="none" d="M417 132Q436 129 464 132M488 131Q540 136 565 134M555 139H589"/>
+    </g>
+    <path stroke="#f5fff8" stroke-width="2.5" fill="none" d="M120 129h50m101 0h40m14 6h18m-24 8h8m49 8h28m19-10h22m10 0h13m29 8h15m6 2h14m16 5h10m10-5h26m-293 8h24m5-5h9m97 3h25"/>
+    <path stroke="#41b1c0" stroke-width="2" d="M286 135h20m44 10h38m58-8h27m30-1h17m47 11h14"/>
+    <g id="skiff" transform="translate(366 139)" stroke="#345663" stroke-width="2">
+      <path d="M-3-36V2" stroke-width="2.5"/>
+      <path fill="#f26d51" d="M-3-36L10-33L-3-30Z"/>
+      <path fill="#fffbea" d="M-8-27L-24-5H-8ZM1-27V-6L19-4Q15-19 1-27Z"/>
+      <path stroke="#ffd673" d="M4-20L10-11"/>
+      <path fill="#f28c56" d="M-25-1Q-5 2 23-1L15 7L-16 6Z"/>
+      <path fill="none" stroke="#fffaf0" stroke-width="3" d="M-29 6q8 3 14 0t14 0t14 0l9 1"/>
+    </g>
+    <use href="#gleam" x="407" y="139"/><use href="#gleam" x="337" y="123"/>
+    <use href="#gleam" x="475" y="147"/><use href="#gleam" x="551" y="145"/>
+    <path fill="#fffced" d="M0 135Q68 119 141 140T278 159Q340 174 395 158T503 159Q557 165 600 151V200H0Z"/>
+    <path fill="url(#beach)" d="M0 146Q83 130 140 147T276 166Q326 180 401 163Q459 154 497 166T600 157V200H0Z"/>
+    <g stroke="#e6b777" stroke-width="3.2" fill="none">
+      <path d="M355 183l4-1m5 1h.2m66-13h6m30 16h9m7-1h.3m28-3 6 1m7 3h1m39-10h4m18 12h8"/>
+    </g>
+    <path fill="#ff9f76" stroke="#c67546" stroke-width="1.6" d="M400 175L405 181L412 180L407 186L410 192L402 188L395 193L397 185L391 181L399 181Z"/>
+    <path fill="#fff6d7" stroke="#c98d63" stroke-width="1.6" d="M535 190Q527 184 532 180Q534 175 540 178Q545 177 546 183Q548 185 542 190Z"/>
+    <path stroke="#eeaa8a" stroke-width="1.5" d="M535 182l2 5m3 0 1-5"/>
+    <rect width="393" height="200" fill="url(#mist)"/>
+  </g>
+</svg>

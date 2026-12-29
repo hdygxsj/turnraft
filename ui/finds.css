@@ -1,0 +1,118 @@
+[data-find="crab"],
+[data-find="cone"],
+[data-find="boat"] {
+  --fx: 50%;
+}
+[data-find="starfish"],
+[data-find="ladybug"],
+[data-find="lighthouse"] {
+  --fx: 100%;
+}
+[data-find="daisy"],
+[data-find="cone"],
+[data-find="ladybug"] {
+  --fy: 50%;
+}
+[data-find="bottle"],
+[data-find="boat"],
+[data-find="lighthouse"] {
+  --fy: 100%;
+}
+.find-art,
+#pet-charm[data-find]:not([data-find=""])::before {
+  display: block;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  pointer-events: none;
+  background: var(--find-sheet, url(habitat/finds.svg)) var(--fx, 0%) var(--fy, 0%) / 300% 300%
+    no-repeat;
+}
+.find-art[hidden],
+.pet-stage:not([data-place="home"]) .pet-character .find-art {
+  display: none;
+}
+#pet-charm[data-find]:not([data-find=""])::before,
+.pet-character .find-art {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 6%;
+  z-index: 3;
+  filter: drop-shadow(0 2px 2px #55301438);
+}
+#pet-charm[data-find]:not([data-find=""])::before {
+  left: 23px;
+  bottom: 5px;
+  width: 30px;
+  height: 30px;
+}
+body.pinned #pet-charm::before,
+body:has(#pet-menu:not([hidden])) #pet-charm::before,
+body.pinned .floating-find,
+body:has(#pet-menu:not([hidden])) .floating-find {
+  display: none !important;
+}
+.floating-find {
+  position: absolute;
+  left: 15px;
+  bottom: 57px;
+  z-index: 5;
+  filter: drop-shadow(0 2px 2px #57341138);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .floating-find,
+  .find-pop .find-art {
+    animation: discover 0.7s ease-out both;
+  }
+  @keyframes discover {
+    0% {
+      opacity: 0;
+      transform: translateY(22px) scale(0.4) rotate(-20deg);
+    }
+    50% {
+      opacity: 1;
+      transform: translateY(-6px) scale(1.12) rotate(10deg);
+    }
+    80% {
+      transform: translateY(1px) scale(0.94) rotate(-4deg);
+    }
+    100% {
+      transform: none;
+    }
+  }
+}
+
+:is(
+  [data-find="nuke"],
+  [data-find="hole"],
+  [data-find="ufo"],
+  [data-find="duck"],
+  [data-find="ghost"],
+  [data-find="clock"],
+  [data-find="egg"],
+  [data-find="glove"],
+  [data-find="toast"]
+) {
+  --find-sheet: url(habitat/oddities.svg);
+}
+[data-find="hole"],
+[data-find="ghost"],
+[data-find="glove"] {
+  --fx: 50%;
+}
+[data-find="ufo"],
+[data-find="clock"],
+[data-find="toast"] {
+  --fx: 100%;
+}
+[data-find="duck"],
+[data-find="ghost"],
+[data-find="clock"] {
+  --fy: 50%;
+}
+[data-find="egg"],
+[data-find="glove"],
+[data-find="toast"] {
+  --fy: 100%;
+}

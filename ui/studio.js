@@ -26,7 +26,11 @@ setInterval(() => {
   if (preferences.pet && ["notch", "badge"].includes(petPlacement()))
     native("align", petPlacement()).catch(() => {});
 }, 3000);
-function petNotice(text, state, route) {
+function petNotice(text, state, route, reply) {
+  route =
+    petReplyRoute(
+      preferences.pet && petPlacement() !== "menu" ? reply : null,
+    ) || route;
   if (!preferences.pet) return;
   clearTimeout(idleTray);
   if (petPlacement() !== "menu")
@@ -44,6 +48,7 @@ async function applyPet(
   tray = preferences.petTray,
 ) {
   const old = { ...preferences };
+  petReplyRoute(null);
   Object.assign(preferences, {
     pet: on,
     petId: id,
@@ -455,6 +460,44 @@ async function showStudio(request) {
       ...Pastimes.care,
     };
     let stopEffect, previewTimer, lastGame, previewLeg;
+    // Studio previews share the floating pet's toys but cannot earn new finds.
+    const handled = new Set();
+    let toyTurn = true;
+    const tryToy = (key, auto) => {
+      const book = ledger();
+      if (
+        desktop ||
+        !PetCare.ownsFind(book, item.id, key) ||
+        book.routines?.[item.id]?.task
+      )
+        return false;
+      clearTimeout(previewTimer);
+      previewLeg?.cancel();
+      stopEffect?.();
+      stage.dataset.action = "play";
+      for (const b of motion.children) b.setAttribute("aria-pressed", "false");
+      for (const b of box.querySelectorAll("[data-game]"))
+        b.classList.remove("playing");
+      stopEffect = playFind(character, key, {
+        auto,
+        react: (pose) => sprite.play(pose),
+        done: () => {
+          if (character.isConnected) play("idle");
+        },
+      });
+      handled.add(key);
+      toyTurn = false;
+      return true;
+    };
+    stage.addEventListener("take-out", (event) => {
+      if (!tryToy(event.detail, false)) return;
+      if (
+        preferences.pet &&
+        item.id === installedPet() &&
+        petPlacement() !== "menu"
+      )
+        native("play-find", event.detail).catch(() => {});
+    });
     const play = (key, timeout) => {
       clearTimeout(previewTimer);
       previewLeg?.cancel();
@@ -513,7 +556,35 @@ async function showStudio(request) {
         previewTimer = setTimeout(
           () => {
             if (!character.isConnected || document.hidden) return;
-            const pool = PetCare.activities(ledger(), item.id).filter(
+            const book = ledger();
+            if (
+              !desktop &&
+              toyTurn &&
+              !book.routines?.[item.id]?.task &&
+              !document.querySelector("dialog[open]")
+            ) {
+              const items = PetCare.journal(book, item.id).items;
+              const options = Object.keys(items)
+                .filter((k) => PetCare.ownsFind(book, item.id, k))
+                .sort(
+                  (a, b) =>
+                    Number(PetCare.isSpecial(b)) -
+                      Number(PetCare.isSpecial(a)) ||
+                    items[b].first - items[a].first,
+                );
+              if (options.length) {
+                if (options.every((k) => handled.has(k))) handled.clear();
+                if (
+                  tryToy(
+                    options.find((k) => !handled.has(k)),
+                    true,
+                  )
+                )
+                  return;
+              }
+            }
+            toyTurn = true;
+            const pool = PetCare.activities(book, item.id).filter(
               (k) => k !== lastGame,
             );
             lastGame = pool[Math.floor(Math.random() * pool.length)];
@@ -599,11 +670,16 @@ async function showStudio(request) {
         );
     }
     const profile = el("div", "pet-profile");
-    const { box, attributes, message } = carePanel(item, (key, timeout) => {
-      play(key, timeout);
-      if (!document.hidden) stage.scrollIntoView({ block: "nearest" });
-    },stage);
-    stage.append(message, starButton(item, stage));
+    const { box, attributes, message } = carePanel(
+      item,
+      (key, timeout) => {
+        play(key, timeout);
+        if (!document.hidden) stage.scrollIntoView({ block: "nearest" });
+      },
+      stage,
+    );
+    stage.append(message, journalButton(item, stage), starButton(item, stage));
+    refreshFinds(stage, ledger(), item.id);
     profile.append(stage, attributes);
     const line = group(el("strong", "", txt("动作预览", "Preview")), motion);
     line.classList.add("pet-preview-line");

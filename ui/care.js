@@ -167,13 +167,23 @@ const PetCare = (() => {
       pets: { ...book.pets, [id]: pet },
     };
     const after = progress(pet);
-    return {
-      earnedXP,
-      levelUp: after.level > before.level ? after.level : null,
-      ...recordWish(next, id, pet, game, false),
-      book: next,
-      gain,
-    };
+    const wish = recordWish(next, id, pet, game, false);
+    const levelUp = after.level > before.level ? after.level : null;
+    const find = remember(
+      next,
+      id,
+      pet.at,
+      {
+        kind: item,
+        game,
+        earnedXP,
+        levelUp,
+        cost,
+        stamped: wish.stamped,
+      },
+      item === "play" ? "garden" : null,
+    );
+    return { earnedXP, levelUp, ...wish, book: next, gain, find };
   }
   function buy(book, toy) {
     if (!Object.hasOwn(toys, toy)) throw Error("Unknown toy");
@@ -422,15 +432,32 @@ const PetCare = (() => {
       next.wages = { day: life.day, amount: life.paid + job.pay };
     }
     const level = progress(pet).level;
+    const levelUp = level > before.level ? level : null;
+    const wish = recordWish(next, id, pet, null, true);
+    const find = remember(
+      next,
+      id,
+      life.at,
+      {
+        kind: "routine",
+        key,
+        earnedXP,
+        levelUp,
+        pay: job.pay,
+        stamped: wish.stamped,
+      },
+      "pier",
+    );
     return {
-      ...recordWish(next, id, pet, null, true),
+      ...wish,
+      find,
       book: next,
       count,
       earnedXP,
       mood,
       change,
       pay: job.pay || 0,
-      levelUp: level > before.level ? level : null,
+      levelUp,
     };
   }
   // A wish uses free games only, independent of the daily XP allowance.
@@ -490,6 +517,111 @@ const PetCare = (() => {
       throw Error("Locked charm");
     return { ...book, wishes: { ...book.wishes, [id]: { ...entry, charm } } };
   }
+  // Each pet keeps its own bounded history. This lives in the same ledger as
+  // the care action, so a single storage write commits both or neither.
+  const trails = {
+    beach: ["shell", "crab", "starfish"],
+    garden: ["daisy", "cone", "ladybug"],
+    pier: ["bottle", "boat", "lighthouse"],
+  };
+  const oddities = [
+    "nuke",
+    "hole",
+    "ufo",
+    "duck",
+    "ghost",
+    "clock",
+    "egg",
+    "glove",
+    "toast",
+  ];
+  const isSpecial = (key) => oddities.includes(key);
+  const regular = Object.values(trails).flat();
+  // Each route brings back a different column of the oddities sheet.
+  function oddityFor(key) {
+    const i = regular.indexOf(key);
+    if (i >= 0) return oddities[(i % 3) * 3 + Math.floor(i / 3)];
+  }
+  function ownsFind(book, id, key) {
+    return (
+      (isSpecial(key) || regular.includes(key)) &&
+      !!book.journals?.[id]?.items?.[key]
+    );
+  }
+  const journalLimit = 40;
+  function journal(book, id, now = Date.now()) {
+    const saved = book.journals?.[id] || {};
+    const date = day(now);
+    return {
+      items: saved.items || {},
+      pinned: saved.pinned || "",
+      recent: saved.recent || [],
+      unread: saved.unread || false,
+      today: saved.date >= date ? saved.today : {},
+    };
+  }
+  function canScout(book, id, now = Date.now()) {
+    return (
+      !(book.journals?.[id]?.date > day(now)) &&
+      !journal(book, id, now).today.beach &&
+      !book.routines?.[id]?.task
+    );
+  }
+  function saveJournal(book, id, updated) {
+    book.journals = { ...book.journals, [id]: updated };
+  }
+  // Called on a newly allocated book only. Rotate through each location's
+  // three items before awarding any repeats. Turning the clock back cannot
+  // unlock a second daily reward.
+  function remember(next, id, at, event, trail) {
+    const previous = next.journals?.[id] || {};
+    const date = day(at);
+    const entry = journal(next, id, at);
+    let find;
+    if (trail && !entry.today[trail] && !(previous.date > date)) {
+      const pool = trails[trail];
+      const count = pool.reduce(
+        (sum, k) => sum + (entry.items[k]?.count || 0),
+        0,
+      );
+      find = pool[count % pool.length];
+      entry.items = { ...entry.items };
+      for (const item of [find, oddityFor(find)]) {
+        const prior = entry.items[item];
+        entry.items[item] = {
+          first: prior?.first ?? at,
+          count: (prior?.count || 0) + 1,
+        };
+      }
+      entry.today = { ...entry.today, [trail]: find };
+      entry.unread = true;
+    }
+    const recent = [
+      { ...event, at, find, oddity: oddityFor(find) },
+      ...entry.recent,
+    ].slice(0, journalLimit);
+    saveJournal(next, id, {
+      ...entry,
+      date: previous.date > date ? previous.date : date,
+      recent,
+    });
+    return find;
+  }
+  function scout(book, id, now = Date.now()) {
+    if (!canScout(book, id, now)) return { book };
+    const next = { ...book };
+    const find = remember(next, id, now, { kind: "scout" }, "beach");
+    return find ? { book: next, find } : { book };
+  }
+  function setPinned(book, id, pinned) {
+    const saved = book.journals?.[id];
+    if (pinned !== "" && !ownsFind(book, id, pinned))
+      throw Error("Find not collected");
+    if (!saved) return book;
+    const next = { ...book };
+    saveJournal(next, id, { ...saved, pinned, unread: false });
+    return next;
+  }
   // A completed round can fill today's favorite play slot once. Both
   // modes share the same daily wish, bond and experience limits.
   const starCount = 9,
@@ -517,6 +649,7 @@ const PetCare = (() => {
           [id]: { ...records, [mode]: score },
         },
       };
+      remember(reward.book, id, now, { kind: "record", mode, score });
     }
     return { ...reward, game, score, improved };
   }
@@ -545,6 +678,16 @@ const PetCare = (() => {
     return { book: next, events };
   }
   return {
+    trails,
+    oddities,
+    oddityFor,
+    isSpecial,
+    ownsFind,
+    journalLimit,
+    journal,
+    canScout,
+    scout,
+    setPinned,
     starCount,
     starGoal,
     catchStars,

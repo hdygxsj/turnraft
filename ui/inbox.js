@@ -29,7 +29,7 @@ function inboxVisible(m) {
     inSection(m)
   );
 }
-function publishNotices(items) {
+function publishNotices(items, fromReplyPoll = false) {
   if (!items.length) return true;
   const time = Date.now();
   const fresh = items.map((m) => ({ time, ...m, unread: !inboxVisible(m) }));
@@ -57,7 +57,12 @@ function publishNotices(items) {
           : txt(" 条桌宠提醒", " pet updates"));
   const route =
     audible.length === 1 && audible[0].petId === installedPet() ? "attributes" : "focus";
-  petNotice(text, kind === "warn" ? "error" : kind === "reply" ? "reply" : "success", route);
+  petNotice(
+    text,
+    kind === "warn" ? "error" : kind === "reply" ? "reply" : "success",
+    route,
+    fromReplyPoll && audible.length === 1 ? delivery : null,
+  );
   if (preferences.notify === "all" || (preferences.notify === "errors" && kind === "warn"))
     native("notify", text).catch((e) => feedback(String(e)));
   return true;
@@ -117,7 +122,12 @@ async function poll() {
     }
     // A user can toggle a source while another group is still being scanned.
     const active = new Set(agents.filter((app) => initial.get(app) === replyCursor.get(app)));
-    if (publishNotices(items.filter((m) => active.has(m.key.split(":")[0])))) {
+    if (
+      publishNotices(
+        items.filter((m) => active.has(m.key.split(":")[0])),
+        true,
+      )
+    ) {
       for (const [app, since] of cursors) if (active.has(app)) replyCursor.set(app, since);
       for (const [key, time] of seen) if (active.has(key.split(":")[0])) replyTimes.set(key, time);
       for (const [key, time] of replyTimes) {
@@ -426,38 +436,91 @@ function initPetReminders() {
   }
 }
 
+// Only the current bubble has a ticket. Never send a session key, title,
+// project or body to the floating window, and never persist its ticket.
+let petReplyTicket = null;
+function petReplyRoute(item) {
+  petReplyTicket = null;
+  if (!item || item.kind !== "reply" || item.localApp || !item.key) return;
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const project = state.catalog.find((row) => row.key === item.key)?.project;
+  const ticket = { token, item, project, start: Date.now() };
+  petReplyTicket = ticket;
+  setTimeout(() => {
+    if (petReplyTicket === ticket) petReplyTicket = null;
+  }, 15000);
+  return "reply:" + token;
+}
+window.openPetReply = async (token) => {
+  const ticket = petReplyTicket;
+  if (!ticket || token !== ticket.token) return;
+  petReplyTicket = null;
+  const { item, start, project } = ticket;
+  const live = () =>
+    preferences.pet &&
+    petPlacement() !== "menu" &&
+    alerts.includes(item) &&
+    Date.now() >= start &&
+    Date.now() - start < 15000;
+  const opened = await openNoticeSession(item.key, null, live, project);
+  if (!opened) return;
+  if (item.unread && persistAlerts(alerts.map((m) => (m === item ? { ...m, unread: false } : m))))
+    updateAvatar().catch(() => {});
+  $("stream").focus({ preventScroll: true });
+  native("reveal-reader").catch(() => feedback(txt("无法显示主窗口", "Cannot show Turnraft")));
+};
+
 // A stale inbox entry must not trigger projectList's default first-session fallback.
-async function openNoticeSession(key, button) {
-  const request = toolRequest;
+let noticeRequest = 0;
+async function openNoticeSession(key, button, live = () => true, project) {
+  const request = toolRequest,
+    epoch = state.epoch;
+  if (!live() || state.busy || document.querySelector("dialog[open]")) return;
+  const serial = ++noticeRequest;
   const current = () =>
     request === toolRequest &&
-    button.isConnected &&
+    epoch === state.epoch &&
+    serial === noticeRequest &&
+    (button ? button.isConnected : live()) &&
     !state.busy &&
     !document.querySelector("dialog[open]");
   let catalog, plan;
+  const matches = (row) =>
+    row.key === key &&
+    row.app === key.split(":")[0] &&
+    (project === undefined || project === row.project);
   try {
     catalog = await invoke("sessions");
     if (!current()) return;
-    if (catalog.sessions.some((row) => row.key === key)) plan = await invoke("preview", { key });
+    const candidates = catalog.sessions.filter((row) => row.key === key);
+    if (candidates.length === 1 && matches(candidates[0])) plan = await invoke("preview", { key });
   } catch {
     plan = null;
   }
   if (!current()) return;
-  const matches = (row) =>
-    row.key === key && row.project === plan?.chat.project && row.app === key.split(":")[0];
-  if (plan?.key !== key || !catalog.sessions.some(matches)) {
+  if (
+    plan?.key !== key ||
+    !Array.isArray(plan.chat?.messages) ||
+    !catalog.sessions.some((row) => matches(row) && row.project === plan.chat.project)
+  ) {
+    const error = txt("原会话已移动或无法读取。", "The original chat has moved or cannot be read.");
+    if (!button) {
+      feedback(error);
+      if (!petReplyTicket) petNotice(error, "error", "focus");
+      return;
+    }
     const desc = button.closest(".desk-row").querySelector(".desk-desc");
     if (!desc.querySelector("[role=alert]")) {
-      const stale = el(
-        "span",
-        "problem",
-        txt("原会话已移动或无法读取。", "The original chat has moved or cannot be read."),
-      );
+      const stale = el("span", "problem", error);
       stale.setAttribute("role", "alert");
       desc.append(stale);
     }
     return;
   }
+  readerFind.close();
+  searchResults.clear();
   setTool(null);
   ++state.scan;
   ++state.epoch;
@@ -471,7 +534,19 @@ async function openNoticeSession(key, button) {
   refreshLibrary();
   state.key = key;
   state.plan = plan;
-  renderReader(state.rows.find(matches), plan);
+  // The first page of a long conversation may not contain the new reply.
+  let jump = -1;
+  if (!button) {
+    for (let i = plan.chat.messages.length - 1; i >= 0; i--) {
+      const message = plan.chat.messages[i];
+      if (message.role === "assistant" && !message.detail) {
+        jump = i;
+        break;
+      }
+    }
+  }
+  renderReader(state.rows.find(matches), plan, jump);
   renderList(key);
   $("list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  return true;
 }

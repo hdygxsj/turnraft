@@ -103,7 +103,7 @@ def build(prepared=False):
         ]:
             source = ROOT / doc
             files.add(source)
-            for ref in re.findall(r"\]\(([^)\s]+\.png)\)", source.read_text()):
+            for ref in re.findall(r"\]\(([^)\s]+\.(?:png|gif))\)", source.read_text()):
                 files.add(source.parent / ref)
         kit = ROOT / "skills/turnraft-pet"
         files.update(

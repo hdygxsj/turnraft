@@ -8,7 +8,13 @@
     <link rel="stylesheet" href="pastimes.css" />
     <script defer src="pastimes.js"></script>
     <link rel="stylesheet" href="wishes.css" />
+    <link rel="stylesheet" href="finds.css" />
+    <link rel="stylesheet" href="find-fx.css" />
+    <link rel="stylesheet" href="find-play.css" />
+    <script defer src="find-fx.js"></script>
+    <script defer src="find-play.js"></script>
     <script defer src="care.js"></script>
+    <script defer src="float-find.js"></script>
     <script defer src="pet.js"></script>
   </head>
   <body>
@@ -82,6 +88,19 @@
       <button data-key="wash"></button><button data-key="play"></button>
       <button data-key="place"></button><button data-key="other"></button>
       <button id="jump" hidden></button>
+      <button id="toys" aria-controls="toy-box" hidden></button>
+      <section id="toy-box" hidden>
+        <div class="toy-tabs">
+          <button id="toy-return">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button id="toy-odd"></button>
+          <button id="toy-usual"></button>
+        </div>
+        <div id="toy-grid"></div>
+      </section>
     </section>
   </body>
 </html>

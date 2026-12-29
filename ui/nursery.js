@@ -306,14 +306,14 @@ function carePanel(item, play, stage) {
   box.addEventListener("care-result", (event) => showResult(event.detail));
   function showResult(result) {
     message.textContent = result.text;
-    play(result.state, result.state === "reply" ? 2300 : undefined);
+    play(result.state, ["reply", "success"].includes(result.state) ? 2300 : undefined);
     clearTimeout(reset);
     reset = setTimeout(
       () => {
         if (!box.isConnected) return;
         message.textContent = "";
       },
-      result.state === "reply" ? 2300 : Pastimes.duration(result.state),
+      ["reply", "success"].includes(result.state) ? 2300 : Pastimes.duration(result.state),
     );
   }
   for (const [key, labels] of Object.entries(careItems)) {
@@ -354,6 +354,7 @@ function carePanel(item, play, stage) {
     const growth = PetCare.progress(pet);
     attributes.update(pet, growth);
     wishes.draw(book, Date.now());
+    refreshFinds(stage, book, id);
     balance.textContent =
       txt("积分 ", "Points ") + PetCare.balance(book).toLocaleString();
     const today = book.day === PetCare.day(Date.now());

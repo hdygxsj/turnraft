@@ -219,12 +219,30 @@ pub async fn desktop(
     let text = text.unwrap_or_default();
     match action.as_str(){
         "focus"=>focus(&app,"inbox"),
+        // The main window owns the actual conversation reference. Do not
+        // focus it until the reader is ready (focus also marks the inbox read).
+        "open-reply" if window.label()=="pet" && text.len()==32 &&
+            text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))=>{
+            let main=app.get_webview_window("main").ok_or("Main window unavailable")?;
+            main.eval(format!("window.openPetReply?.({})",json!(text))).map_err(|e|e.to_string())?;
+        }
+        "reveal-reader" if window.label()=="main"=>focus(&app,""),
         "attributes" if window.label()=="pet"=>focus(&app,"pet-attributes"),
         "drag" if window.label()=="pet"=>{
             let next=if text=="floor" {"floor"} else {"stay"};
             super::stroll::mode(next);
             if let Some(main)=app.get_webview_window("main"){let _=main.eval(format!("window.petDetached?.({})",json!(next)));}
             return super::stroll::drag(&window,next=="floor").await;
+        },
+        "play-find" if window.label()=="main"=>{
+            if let Some(pet)=app.get_webview_window("pet"){
+                pet.eval(format!("window.takeOutFind?.({})",json!(text))).map_err(|e|e.to_string())?;
+            }
+        },
+        "scout" if window.label()=="pet"=>{
+            if let Some(main)=app.get_webview_window("main"){
+                main.eval(format!("window.scoutPet?.({})",json!(text))).map_err(|e|e.to_string())?;
+            }
         },
         "quick" if window.label()=="pet"=>{
             let handler=match text.as_str() {

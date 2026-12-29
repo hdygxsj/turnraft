@@ -169,6 +169,8 @@ npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 node scripts/run_ui.cjs
 ```
 
+用 `node --test tests/journal.test.cjs tests/pet-behavior.test.cjs` 检查跨天收集、角色隔离、自主玩耍、学习和打断。用 `node scripts/run_ui.cjs --cli target/release/turnraft journal toybox pet_reply` 检查 18 件玩具、浮窗玩具箱、成长记录、拖放、跨页定位和单条已读。使用内置角色、合成会话和隔离浏览器，亮色中文与紧凑深色英文都应通过。手测时还需检查开着桌宠收到单条回复，点击气泡后是否只读这一条，并确认失效会话不会打开其他会话。
+
 用 `cargo test --test notices` 检查命令行消息的排队、权限和并发写入。运行 `node scripts/run_ui.cjs --cli target/release/turnraft app_alerts star_catch`，在临时主目录和模拟桌面桥中检查来源偏好、免打扰、回执丢失、存储失败和小游戏。用 `node --test tests/star-catch.test.cjs` 检查成绩和奖励。macOS 手测时用临时账号开启后台运行，关窗后发一条测试消息，检查重新打开后只有一条未读消息，再从菜单栏退出。
 
 用 `node scripts/run_ui.cjs --cli target/release/turnraft pet_inbox` 检查应用消息、免打扰、活动到期后重载、集章和气泡跳转。浏览器使用内置角色和模拟通知桥，截图写入 `target/`。用 `cargo test --lib desk::replies` 检查临时数据库和 JSONL，用 `node --test tests/wishes.test.cjs` 检查按日进度与去重。

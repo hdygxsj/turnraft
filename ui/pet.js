@@ -2,7 +2,10 @@
 const pet = document.getElementById("sail"),
   bubble = document.getElementById("bubble"),
   cat = pet.querySelector("svg"),
-  menu = document.getElementById("pet-menu");
+  menu = document.getElementById("pet-menu"),
+  toys = document.getElementById("toys"),
+  toyBox = document.getElementById("toy-box"),
+  toyGrid = document.getElementById("toy-grid");
 const send = (action, text = "") =>
   window.__TAURI__.core.invoke("desktop", { action, text });
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -11,6 +14,7 @@ let hide,
   player,
   timer,
   mode,
+  petId,
   active = false,
   walking = false,
   generation = 0;
@@ -32,14 +36,17 @@ function idle() {
 }
 let clearFun,
   activityTimer,
+  taskEnd,
   previous = "",
   heading = -1,
   walkNext = false;
 function stopPlay() {
   clearTimeout(activityTimer);
+  taskEnd = undefined;
   if (clearFun) {
-    clearFun();
+    const stop = clearFun;
     clearFun = null;
+    stop();
     idle();
   }
 }
@@ -113,7 +120,7 @@ async function movePet(request, check = false) {
     });
     if (token !== trip) return;
     perched = !!result?.perched;
-    if (result?.watchFloor) watchFloor = true;
+    if (!result?.unavailable) watchFloor = !!result?.watchFloor;
     liftFrames = result?.lifted ? 5 : Math.max(0, liftFrames - 1);
     if (result?.lifted && !clearFun && !document.body.dataset.mood) idle();
     if (result?.unavailable) {
@@ -165,50 +172,139 @@ function halt() {
     watchSupport();
   }
 }
-function available() {
+function available(allowReduced = false) {
   return (
     active &&
-    !reduced.matches &&
+    (allowReduced || !reduced.matches) &&
     !dragging &&
     !origin &&
     menu.hidden &&
     !document.body.dataset.mood
   );
 }
-function playHere(key) {
+function showingPet(id) {
+  const prefs = JSON.parse(localStorage.getItem("desk-options") || "{}");
+  return prefs.pet && prefs.petMode !== "menu" && (prefs.petId || "cat") === id;
+}
+// Keep the rotation local to the floating pet. Handling a keepsake never
+// spends points, records a game or awards another find.
+let findTurn = true;
+const findHistory = [];
+function nextFind(book) {
+  if (book.routines?.[petId]?.task) return;
+  const items = PetCare.journal(book, petId).items;
+  // Unseen finds sort first (-1), then the least recently displayed.
+  return Object.keys(items)
+    .filter((key) => PetCare.ownsFind(book, petId, key))
+    .sort(
+      (a, b) =>
+        findHistory.indexOf(a) - findHistory.indexOf(b) ||
+        Number(PetCare.isSpecial(b)) - Number(PetCare.isSpecial(a)) ||
+        items[b].first - items[a].first,
+    )[0];
+}
+function showFind(key, auto) {
+  let cancel;
+  const stop = () => cancel?.();
+  clearFun = stop;
+  try {
+    cancel = playFind(pet, key, {
+      auto,
+      react: (pose) => {
+        if (clearFun === stop) player?.play(pose);
+      },
+      done: () => {
+        if (clearFun !== stop) return;
+        clearFun = null;
+        idle();
+        schedule();
+      },
+    });
+  } catch (error) {
+    console.warn(String(error));
+  }
+  if (typeof cancel !== "function") {
+    if (clearFun === stop) clearFun = null;
+    return false;
+  }
+  if (clearFun === stop) clearTimeout(timer);
+  return true;
+}
+window.takeOutFind = (key) => {
+  if (
+    typeof playFind !== "function" ||
+    typeof key !== "string" ||
+    !available(true) ||
+    moving ||
+    clearFun ||
+    !showingPet(petId)
+  )
+    return false;
+  const book = PetCare.read();
+  if (book.routines?.[petId]?.task || !PetCare.ownsFind(book, petId, key))
+    return false;
+  return showFind(key, false);
+};
+function playHere(key, { end, scoutId } = {}) {
   previous = key;
+  taskEnd = end;
   clearFun = Pastimes.show(pet, key);
   player?.play(Pastimes.poses[key]);
   pet.setAttribute(
     "aria-label",
     "Turnraft · " + Pastimes.names[key][cn() ? 0 : 1],
   );
-  activityTimer = setTimeout(() => {
-    stopPlay();
-    schedule();
-  }, Pastimes.duration(key));
+  activityTimer = setTimeout(
+    () => {
+      stopPlay();
+      schedule();
+      // Only uninterrupted autonomous games can find a souvenir. The main
+      // window owns the ledger and checks the current pet and daily limit again.
+      if (!scoutId || !available()) return;
+      if (showingPet(scoutId) && PetCare.canScout(PetCare.read(), scoutId))
+        send("scout", scoutId).catch(() => {});
+    },
+    end ? Math.max(0, end - Date.now()) : Pastimes.duration(key),
+  );
+}
+function resumeTask(book, expected) {
+  const prop = PetCare.occupation(book, petId);
+  if (!prop || (expected && prop !== expected)) return false;
+  const end = book.routines[petId].task.end;
+  if (end !== taskEnd || previous !== prop) {
+    halt();
+    playHere(prop, { end });
+  }
+  return true;
 }
 const mobile = () => mode === "free" || mode === "floor";
 function schedule(soon = false) {
   clearTimeout(timer);
   if (!available() || walking || clearFun) return;
+  if (!document.body.dataset.air && resumeTask(PetCare.read())) return;
   timer = setTimeout(
     async () => {
-      if (!available()) return;
+      if (!available() || clearFun) return;
       if (moving) {
         schedule(true);
         return;
       }
       const book = PetCare.read();
-      const prefs = JSON.parse(localStorage.getItem("desk-options") || "{}");
-      const id = prefs.petId || "cat";
-      const task = PetCare.occupation(book, id);
-      if (task) {
-        playHere(task);
-        return;
-      }
+      const id = petId;
+      if (resumeTask(book)) return;
       if (!mobile() || !walkNext || pet.matches(":hover")) {
         walkNext = true;
+        if (findTurn && typeof playFind === "function" && showingPet(id)) {
+          const key = nextFind(book);
+          if (key && showFind(key, true)) {
+            const index = findHistory.indexOf(key);
+            if (index >= 0) findHistory.splice(index, 1);
+            findHistory.push(key);
+            findTurn = false;
+            return;
+          }
+        }
+        findTurn = true;
         const pool = PetCare.activities(book, id);
         const status = PetCare.status(book, id, Date.now());
         if (status.food < 30) pool.push("nap", "book");
@@ -218,6 +314,7 @@ function schedule(soon = false) {
           !previous
             ? "ball"
             : choices[Math.floor(Math.random() * choices.length)],
+          { scoutId: id },
         );
         return;
       }
@@ -284,13 +381,22 @@ window.speak = (value) => {
       message = JSON.parse(value);
     } catch {}
   }
-  const route = ["focus", "attributes"].includes(message.route)
-    ? message.route
-    : null;
+  const ticket =
+    typeof message.route === "string"
+      ? /^reply:([0-9a-f]{32})$/.exec(message.route)?.[1]
+      : null;
+  const route = ticket
+    ? "open-reply"
+    : ["focus", "attributes"].includes(message.route)
+      ? message.route
+      : null;
   bubble.setAttribute("role", route ? "button" : "status");
   bubble.tabIndex = route ? 0 : -1;
-  bubble.title =
-    route === "attributes"
+  bubble.title = ticket
+    ? cn()
+      ? "查看会话"
+      : "Open chat"
+    : route === "attributes"
       ? cn()
         ? "查看桌宠"
         : "Visit pet"
@@ -299,12 +405,21 @@ window.speak = (value) => {
           ? "查看消息"
           : "Open inbox"
         : "";
-  bubble.onclick = route ? () => send(route) : null;
+  bubble.setAttribute(
+    "aria-label",
+    [message.text, bubble.title].filter(Boolean).join(" · "),
+  );
+  const activate = () => {
+    if (bubble.hidden) return;
+    if (ticket) bubble.hidden = true;
+    send(route, ticket || "").catch(() => {});
+  };
+  bubble.onclick = route ? activate : null;
   bubble.onkeydown = route
     ? (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          send(route);
+          activate();
         }
       }
     : null;
@@ -315,7 +430,7 @@ window.speak = (value) => {
     clearTimeout(hide);
     delete document.body.dataset.mood;
     bubble.hidden = !message.text;
-    playHere(message.state);
+    if (!resumeTask(PetCare.read(), message.state)) playHere(message.state);
     hide = setTimeout(() => {
       bubble.hidden = true;
     }, 2600);
@@ -330,24 +445,43 @@ window.pausePet = () => {
   halt();
   clearTimeout(hide);
   origin = null;
-  menu.hidden = bubble.hidden = true;
+  toyBox.hidden = menu.hidden = bubble.hidden = true;
   delete document.body.dataset.mood;
   player?.stop();
 };
-function wearCharm() {
-  const id =
-    JSON.parse(localStorage.getItem("desk-options") || "{}").petId || "cat";
-  document
-    .getElementById("pet-charm")
-    .setAttribute("data-charm", PetCare.wishes(PetCare.read(), id).charm);
+function wearCharm(book = PetCare.read()) {
+  const charm = document.getElementById("pet-charm");
+  charm.setAttribute("data-charm", PetCare.wishes(book, petId).charm);
+  charm.setAttribute("data-find", PetCare.journal(book, petId).pinned || "");
 }
 window.addEventListener("storage", (e) => {
-  if (active && e.key === PetCare.key) wearCharm();
+  if (!active || e.key !== PetCare.key) return;
+  const book = PetCare.read();
+  wearCharm(book);
+  if (!menu.hidden) renderMenu(book);
+  // A care update or a different pet's activity must not interrupt a bath.
+  const before = e.oldValue && JSON.parse(e.oldValue)?.routines?.[petId]?.task;
+  const after = book.routines?.[petId]?.task;
+  if (
+    before?.start === after?.start &&
+    before?.key === after?.key &&
+    before?.end === after?.end
+  )
+    return;
+  if ((taskEnd && taskEnd !== after?.end) || (reduced.matches && after))
+    stopPlay();
+  if (available() && !document.body.dataset.air && !resumeTask(book))
+    schedule(true);
 });
 window.refreshPet = async () => {
   window.pausePet();
   const epoch = generation;
   const prefs = JSON.parse(localStorage.getItem("desk-options") || "{}");
+  if (petId !== (prefs.petId || "cat")) {
+    petId = prefs.petId || "cat";
+    findTurn = true;
+    findHistory.length = 0;
+  }
   mode = prefs.petMode || "floor";
   heading = -1;
   walkNext = mode === "floor";
@@ -357,9 +491,7 @@ window.refreshPet = async () => {
   pet.title = cn()
     ? "向上或斜着甩出，停稳松手自然落下，贴近窗边可滑下，Shift 拖动固定，右键喂养或跳上窗沿"
     : "Flick to toss · Pause to drop · Drag beside an edge to slide · Shift-drag to pin · Right-click for care or jump";
-  active = true;
   try {
-    wearCharm();
     const next =
       prefs.petId && prefs.petId !== "cat"
         ? await spritePlayer(prefs.petId)
@@ -370,10 +502,17 @@ window.refreshPet = async () => {
     }
     player = next;
     pet.replaceChildren(player?.canvas || cat);
+    active = true;
+    wearCharm();
     idle();
     schedule(true);
+    // A pet that is already studying may not walk for several minutes.
+    // Probe the floor independently, then follow the native watchFloor flag.
+    watchFloor = mode === "floor";
+    watchSupport();
   } catch {
     if (epoch === generation) {
+      active = true;
       player = null;
       pet.replaceChildren(cat);
       window.speak(cn() ? "角色不可用，请重新选择" : "Reselect your pet");
@@ -382,23 +521,86 @@ window.refreshPet = async () => {
 };
 function closeMenu() {
   if (menu.hidden) return;
-  menu.hidden = true;
+  toyBox.hidden = menu.hidden = true;
   schedule(true);
 }
 function openMenu(e) {
   e.preventDefault();
   origin = null;
-  halt();
+  if (!taskEnd) halt();
+  toyBox.hidden = true;
+  renderMenu(PetCare.read());
+  menu.hidden = false;
+}
+let oddPage = true;
+function renderToyBox(book) {
+  const keys =
+    typeof playFind === "function" && typeof findLabels !== "undefined"
+      ? Object.keys(findLabels).filter((k) => PetCare.ownsFind(book, petId, k))
+      : [];
+  toys.hidden = !keys.length;
+  toys.disabled = !!book.routines?.[petId]?.task;
+  toys.textContent = cn() ? "玩具箱" : "Toys";
+  toys.title = toys.disabled
+    ? cn()
+      ? "活动结束并领取后可玩"
+      : "Collect the activity reward first"
+    : toys.textContent;
+  if (toys.disabled || toys.hidden) toyBox.hidden = true;
+  if (toyBox.hidden) return;
+  const onPage = (k) => PetCare.isSpecial(k) === oddPage;
+  if (!keys.some(onPage)) oddPage = !oddPage;
+  toyBox.setAttribute("aria-label", toys.textContent);
+  document
+    .getElementById("toy-return")
+    .setAttribute("aria-label", cn() ? "返回" : "Back");
+  for (const [id, odd, label] of [
+    ["toy-odd", true, cn() ? "奇物" : "Oddities"],
+    ["toy-usual", false, cn() ? "收藏" : "Finds"],
+  ]) {
+    const tab = document.getElementById(id);
+    tab.textContent = label;
+    tab.disabled = !keys.some((k) => PetCare.isSpecial(k) === odd);
+    tab.setAttribute("aria-pressed", String(oddPage === odd));
+    tab.onclick = () => {
+      oddPage = odd;
+      renderToyBox(PetCare.read());
+    };
+  }
+  toyGrid.replaceChildren();
+  for (const key of keys.filter(onPage)) {
+    const b = document.createElement("button");
+    b.title = findLabels[key][cn() ? 0 : 1];
+    b.setAttribute("aria-label", b.title);
+    const art = document.createElement("i");
+    art.className = "find-art";
+    art.dataset.find = key;
+    b.append(art);
+    b.onclick = () => {
+      if (menu.hidden || toyBox.hidden || !b.isConnected) return;
+      closeMenu();
+      window.takeOutFind(key);
+    };
+    toyGrid.append(b);
+  }
+}
+toys.onclick = () => {
+  if (menu.hidden || toys.disabled || toys.hidden) return;
+  oddPage = true;
+  toyBox.hidden = false;
+  renderToyBox(PetCare.read());
+  toyGrid.querySelector("button")?.focus();
+};
+document.getElementById("toy-return").onclick = () => {
+  toyBox.hidden = true;
+  toys.focus();
+};
+function renderMenu(wallet) {
   const primary = mobile() ? "stay" : "floor";
   const secondary = mode === "free" ? "floor" : "free";
-  const wallet = PetCare.read();
   document.getElementById("wallet").textContent =
     (cn() ? "积分 " : "Points ") + PetCare.balance(wallet).toLocaleString();
-  const current = PetCare.status(
-    wallet,
-    JSON.parse(localStorage.getItem("desk-options") || "{}").petId || "cat",
-    Date.now(),
-  );
+  const current = PetCare.status(wallet, petId, Date.now());
   const levelButton = document.getElementById("level");
   const growth = PetCare.progress(current);
   levelButton.textContent =
@@ -430,14 +632,18 @@ function openMenu(e) {
     };
   }
   const jump = document.getElementById("jump");
+  renderToyBox(wallet);
   jump.hidden = mode !== "floor";
-  jump.textContent = cn() ? "跳上窗沿" : "Jump onto a window";
+  jump.textContent = cn()
+    ? "跳上窗沿"
+    : toys.hidden
+      ? "Jump onto a window"
+      : "Jump up";
   jump.onclick = () => {
     closeMenu();
     halt();
     movePet({ op: "jump" });
   };
-  menu.hidden = false;
 }
 pet.oncontextmenu = openMenu;
 menu.oncontextmenu = (e) => e.preventDefault();

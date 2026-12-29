@@ -1,0 +1,160 @@
+/* The SVG view box shares the toy's centre and scale. Parent code owns travel. */
+svg.tr-find-fx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  forced-color-adjust: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  filter: drop-shadow(0 1px 1px #34204f35);
+}
+
+/* Reduced motion gets the settled illustration, including the optional details. */
+@media (prefers-reduced-motion: no-preference) {
+  svg.tr-find-fx { animation: tr-fx-scene 1.75s ease-out both; }
+  .tr-find-fx [class^="tr-fx-"] {
+    transform-box: view-box;
+    transform-origin: 0 0;
+    animation-duration: 1.12s;
+    animation-fill-mode: both;
+    animation-timing-function: ease-in-out;
+  }
+  .tr-find-fx .tr-fx-d1 { animation-delay: .13s; }
+  .tr-find-fx .tr-fx-d2 { animation-delay: .26s; }
+  .tr-find-fx .tr-fx-glint { animation-name: tr-fx-glint; }
+  .tr-find-fx .tr-fx-float { animation-name: tr-fx-float; }
+  .tr-find-fx .tr-fx-pop { animation-name: tr-fx-pop; }
+  .tr-find-fx .tr-fx-bloom { animation-name: tr-fx-bloom; }
+  .tr-find-fx .tr-fx-ripple { animation-name: tr-fx-ripple; animation-duration: 1.48s; }
+  .tr-find-fx .tr-fx-fall { animation-name: tr-fx-fall; animation-duration: 1.45s; }
+  .tr-find-fx .tr-fx-snap { animation-name: tr-fx-snap; }
+  .tr-find-fx .tr-fx-spin { animation-name: tr-fx-spin; animation-duration: 1.75s; }
+  .tr-find-fx .tr-fx-grow { animation-name: tr-fx-grow; }
+  .tr-find-fx .tr-fx-trail { animation-name: tr-fx-trail; animation-duration: 1.75s; }
+  .tr-find-fx .tr-fx-drift { animation-name: tr-fx-drift; animation-duration: 1.48s; }
+  .tr-find-fx .tr-fx-sweep { animation-name: tr-fx-sweep; animation-duration: 1.75s; }
+  .tr-find-fx .tr-fx-vortex { animation-name: tr-fx-vortex; animation-duration: 1.75s; }
+  .tr-find-fx .tr-fx-pull { animation-name: tr-fx-pull; animation-duration: 1.38s; }
+  .tr-find-fx .tr-fx-lift { animation-name: tr-fx-lift; }
+  .tr-find-fx .tr-fx-bob { animation-name: tr-fx-bob; }
+  .tr-find-fx .tr-fx-chime { animation-name: tr-fx-chime; }
+  .tr-find-fx .tr-fx-rock { animation-name: tr-fx-rock; }
+  .tr-find-fx .tr-fx-punch { animation-name: tr-fx-punch; }
+}
+
+@keyframes tr-fx-scene {
+  from, to { opacity: 0; }
+  10%, 78% { opacity: 1; }
+}
+@keyframes tr-fx-glint {
+  from { transform: scale(.1) rotate(-54deg); opacity: 0; }
+  48% { transform: scale(1.18) rotate(8deg); opacity: 1; }
+  to { transform: scale(.85) rotate(35deg); }
+}
+@keyframes tr-fx-float {
+  from { transform: translate(0, 37px) scale(.3); opacity: 0; }
+  38% { transform: translate(-6px, 3px) scale(1.04); opacity: 1; }
+  72% { transform: translate(6px, -6px) rotate(6deg); }
+  to { transform: translate(-3px, -16px) rotate(-5deg); }
+}
+@keyframes tr-fx-pop {
+  from { transform: translateY(64px) scale(.23) rotate(-12deg); }
+  36% { transform: translateY(-16px) scale(1.05) rotate(8deg); }
+  61% { transform: translateY(3px) rotate(-5deg); }
+  80% { transform: translateY(-3px); }
+  to { transform: none; }
+}
+@keyframes tr-fx-bloom {
+  from { transform: scale(.15) rotate(-26deg); }
+  38% { transform: scale(1.11) rotate(6deg); }
+  75% { transform: scale(.93) rotate(-5deg); }
+  to { transform: none; }
+}
+@keyframes tr-fx-ripple {
+  from { transform: scale(.28); opacity: .25; }
+  38% { transform: scale(.9, 1); opacity: 1; }
+  to { transform: scale(1.3, .68); opacity: 0; }
+}
+@keyframes tr-fx-fall {
+  from { transform: translate(-42px, 61px) rotate(-55deg) scale(.1); opacity: 0; }
+  30% { transform: translate(0, -18px) rotate(6deg); opacity: 1; }
+  65% { transform: translate(12px, 1px) rotate(58deg); }
+  to { transform: translate(-8px, 79px) rotate(170deg); }
+}
+@keyframes tr-fx-snap {
+  from, 50% { transform: scale(.23); opacity: 0; }
+  24%, 78% { transform: scale(1.08); opacity: 1; }
+  to { transform: scale(.87); opacity: .73; }
+}
+@keyframes tr-fx-spin {
+  from { transform: rotate(-50deg) scale(.55); }
+  37% { transform: rotate(35deg) scale(1); }
+  to { transform: rotate(137deg) scale(.9); }
+}
+@keyframes tr-fx-grow {
+  from { transform: scale(.68, .08); }
+  35% { transform: scale(.97, 1.08); }
+  56% { transform: scale(1.03, .95); }
+  84%, to { transform: none; }
+}
+@keyframes tr-fx-trail {
+  to { stroke-dashoffset: -90; }
+}
+@keyframes tr-fx-drift {
+  from { transform: translate(-19px, 6px); }
+  32% { transform: translate(-7px, -4px); }
+  63% { transform: translate(3px, 5px); }
+  to { transform: translate(17px, -7px); }
+}
+@keyframes tr-fx-sweep {
+  from { transform: rotate(-20deg) scaleX(.38); }
+  33% { transform: rotate(13deg); }
+  75% { transform: rotate(-18deg); }
+  to { transform: rotate(2deg) scaleX(.82); }
+}
+@keyframes tr-fx-vortex {
+  from { transform: scale(.6) rotate(0); }
+  37% { transform: scale(1.05) rotate(173deg); }
+  to { transform: scale(.72) rotate(442deg); }
+}
+@keyframes tr-fx-pull {
+  from { transform: rotate(0deg) scale(.8); opacity: 0; }
+  24% { transform: rotate(42deg) scale(1.05); opacity: 1; }
+  74% { transform: rotate(205deg) scale(.61); opacity: 1; }
+  to { transform: rotate(295deg) scale(.08); opacity: 0; }
+}
+@keyframes tr-fx-lift {
+  from { transform: translateY(6px); opacity: 0; }
+  30% { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-30px) scale(.54); opacity: .6; }
+}
+@keyframes tr-fx-bob {
+  from { transform: translate(-23px, 13px) rotate(-10deg); }
+  29% { transform: translate(0, -12px) rotate(8deg); }
+  55% { transform: translateY(5px) rotate(4deg); }
+  80% { transform: translateY(-6px) rotate(-7deg); }
+  to { transform: none; }
+}
+@keyframes tr-fx-chime {
+  from { transform: translateX(-23px) scale(.35); opacity: 0; }
+  34% { transform: translateX(4px) scale(1.06); opacity: 1; }
+  60% { transform: translateX(-9px) scale(.87); opacity: .65; }
+  to { transform: translateX(4px); opacity: 1; }
+}
+@keyframes tr-fx-rock {
+  from, 40%, 81% { transform: rotate(-20deg); }
+  20%, 61% { transform: rotate(20deg); }
+  to { transform: rotate(0); }
+}
+@keyframes tr-fx-punch {
+  from { transform: translateY(40px) scale(.08); }
+  20% { transform: translateY(-12px) scale(1.14, 1.02); }
+  36% { transform: translateY(2px) scale(.87, 1.03) rotate(-6deg); }
+  55% { transform: scale(1.03) rotate(4deg); }
+  to { transform: none; }
+}
