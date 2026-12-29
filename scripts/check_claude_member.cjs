@@ -35,8 +35,9 @@ function fixture() {
     console.log(JSON.stringify({ protocol: "turnraft/v1", ...response }));
     return;
   }
-  const sessionId = process.argv[process.argv.indexOf("--session-id") + 1];
-  const dir = process.env.HOME + "/.claude/projects/bookstore";
+  const resume = process.argv.includes("--resume");
+  const sessionId = process.argv[process.argv.indexOf(resume ? "--resume" : "--session-id") + 1];
+  const dir = process.env.HOME + "/.claude/projects/" + process.cwd().replace(/[^a-zA-Z0-9]/g, "-");
   const report = en
     ? "All 12 tests passed."
     : "先应用会员折扣，再扣减优惠券。12 项测试通过。";
@@ -61,6 +62,20 @@ function fixture() {
       message: { role: "assistant", content: report, stop_reason: "end_turn" },
     },
   ];
+  if (resume) {
+    const path = dir + "/" + sessionId + ".jsonl";
+    const option = flag => process.argv[process.argv.indexOf(flag) + 1];
+    if (!process.argv.includes("--strict-mcp-config") || !process.argv.includes("--disable-slash-commands") ||
+        option("--tools") !== (en ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep") ||
+        option("--permission-mode") !== (en ? "acceptEdits" : "dontAsk") ||
+        option("--output-format") !== "json" || process.argv.includes(prompt)) process.exit(1);
+    rows[0].parentUuid = JSON.parse(fs.readFileSync(path, "utf8").trim().split("\n").at(-1)).uuid;
+    const result = en ? "The remaining credit expires." : "未抵扣的部分会失效，可以补一条边界测试。";
+    rows[1].message.content = result;
+    fs.appendFileSync(path, rows.map(r => JSON.stringify(r) + "\n").join(""));
+    console.log(JSON.stringify({type:"result",subtype:"success",session_id:sessionId,is_error:false,result}));
+    return;
+  }
   const fail = process.env.TEST_FAILURE === "1";
   if (fail) {
     const last = rows.at(-1);
@@ -89,6 +104,13 @@ async function check(browser, en, failed) {
     "#!" + process.execPath + "\n(" + fixture.toString() + ")();\n",
     { mode: 0o700 },
   );
+  const settings = join(project, ".claude/settings.json");
+  fs.mkdirSync(join(project, ".claude"));
+  const config = (suffix) => JSON.stringify({ model: "sonnet", env: {
+    ANTHROPIC_BASE_URL: "https://demo.example/" + suffix + "?api_key=private-key",
+    ANTHROPIC_AUTH_TOKEN: "private-token",
+  }});
+  fs.writeFileSync(settings, config("route-one"));
   function cli(...args) {
     const out = spawnSync(binary, ["teams", ...args], {
       cwd: project,
@@ -101,6 +123,7 @@ async function check(browser, en, failed) {
         TEST_FAILURE: failed ? "1" : "0",
       },
     });
+    if (args[0] === "member-say" && out.status) throw Error(out.stderr);
     assert.equal(
       out.status,
       failed && args[0] === "chat" ? 1 : 0,
@@ -148,6 +171,11 @@ async function check(browser, en, failed) {
     const { action, id, call } = args.req;
     if (action === "list") return cli("list");
     if (action === "show") return cli("show", id);
+    if (action === "member-say") {
+      const {task, version, after_stop, confirm_settings} = args.req;
+      return cli(action, id, "--call", String(call), task, "--version", version,
+        ...(after_stop ? ["--after-stop"] : []), ...(confirm_settings ? ["--confirm-settings"] : []));
+    }
     assert.equal(action, "member-history");
     return cli(action, id, "--call", String(call));
   });
@@ -198,7 +226,43 @@ async function check(browser, en, failed) {
       workspace: "/work/bookstore",
       write,
     });
-  const path = join(home, ".claude/projects/bookstore", session + ".jsonl");
+  const path = join(home, ".claude/projects", project.replace(/[^a-zA-Z0-9]/g, "-"), session + ".jsonl");
+  const lead = page.locator(".team-chat .team-input");
+  const note = en ? "Preserve my draft" : "保留主对话草稿";
+  await lead.fill(note);
+  await links.locator(".member-followups").click();
+  const panel = page.locator(".member-history[open]");
+  const box = panel.locator(".member-input");
+  const send = panel.locator(".member-compose .primary");
+  const review = page.locator(".member-confirm[open]");
+  const task = en ? "What happens to the remaining credit?" : "没抵扣完的金额怎么处理？";
+  await box.fill(task);
+  await send.click();
+  await review.waitFor();
+  assert.equal(await review.locator(".member-stop-note").count(), Number(failed));
+  assert.deepEqual(await review.locator(".member-route dd").allTextContents(), ["sonnet", "https://demo.example"]);
+  assert.doesNotMatch(await review.innerText(), /route-one|private-key|private-token/);
+  const untouched = fs.readFileSync(path, "utf8");
+  fs.writeFileSync(settings, config("route-two"));
+  await review.locator(".primary").click();
+  await panel.locator(".desk-error").filter({hasText: en ? "Nothing sent" : "本次未发送"}).waitFor();
+  assert.equal(await box.inputValue(), task);
+  assert.equal(fs.readFileSync(path, "utf8"), untouched);
+  await send.click();
+  await review.waitFor();
+  assert(await review.locator(".desk-body").evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+  if (process.env.MEMBER_SCREENSHOTS && failed)
+    await page.screenshot({path: resolve("target/claude-confirm-" + (en ? "en" : "zh") + ".png"), animations: "disabled"});
+  await review.locator(".primary").click();
+  await panel.locator(".member-turn .team-answer").waitFor();
+  assert.equal(await box.inputValue(), "");
+  assert.equal(await lead.inputValue(), note);
+  if (process.env.MEMBER_SCREENSHOTS && !failed)
+    await page.screenshot({path: resolve("target/claude-member-" + (en ? "en" : "zh") + ".png"), animations: "disabled"});
+  assert.equal(cli("member-history", job.id, "--call", "1").member_destination.state, "same");
+  assert.deepEqual(cli("show", job.id), job);
+  assert(await panel.evaluate(d => [d,...d.querySelectorAll(".desk-body,.member-nav,.member-compose")].every(n => n.scrollWidth <= n.clientWidth+1) && d.getBoundingClientRect().bottom <= innerHeight));
+  await page.keyboard.press("Escape");
   const original = fs.readFileSync(path, "utf8");
   const reply = en
     ? "It stays at zero."
@@ -233,9 +297,9 @@ async function check(browser, en, failed) {
       path: resolve("target/claude-followups-" + (en ? "en" : "zh") + ".png"),
       animations: "disabled",
     });
-  await dialog.locator(".member-quote").click();
+  await dialog.locator(".member-quote").last().click();
   const draft = await page.locator(".team-chat .team-input").inputValue();
-  assert(draft.includes("Claude Code 2") && draft.endsWith("> " + reply));
+  assert(draft.includes(note) && draft.includes("Claude Code 2") && draft.endsWith("> " + reply));
   assert.deepEqual(cli("show", job.id), job);
   assert.deepEqual(errors, []);
   await page.close();

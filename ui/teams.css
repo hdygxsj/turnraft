@@ -632,34 +632,34 @@
   .team-summary-review > .desk-group { margin-top: 12px; }
 }
 
-.opencode-member[open] {
+.direct-member[open] {
   height: min(570px, 86vh);
 }
-.opencode-member .desk-body {
+.direct-member .desk-body {
   flex: 1;
   gap: 10px;
 }
-.opencode-member > .desk-group {
+.direct-member > .desk-group {
   position: absolute;
   top: 14px;
   right: 22px;
   margin: 0;
 }
-.opencode-member h2 { padding-right: 90px; }
-.opencode-member .member-nav { flex-wrap: wrap; }
-.opencode-member .member-status { text-align: right; min-width: 90px; }
-.opencode-member .original-report p { margin: 4px 0 14px; }
-.opencode-member .desk-error:not(:empty) { margin-top: 10px; }
-.opencode-member .member-input { background: transparent; }
-.opencode-member .member-compose {
+.direct-member h2 { padding-right: 90px; }
+.direct-member .member-nav { flex-wrap: wrap; }
+.direct-member .member-status { text-align: right; min-width: 90px; }
+.direct-member .original-report p { margin: 4px 0 14px; }
+.direct-member .desk-error:not(:empty) { margin-top: 10px; }
+.direct-member .member-input { background: transparent; }
+.direct-member .member-compose {
   margin: 0;
   padding: 8px 12px;
 }
-.opencode-member .member-input {
+.direct-member .member-input {
   height: 62px;
   resize: none;
 }
-.opencode-member .team-buttons {
+.direct-member .team-buttons {
   margin-top: 4px;
 }
 .member-confirm .member-route {
@@ -689,19 +689,23 @@
   margin: 0;
 }
 @media (max-height: 640px) {
-  .opencode-member[open] {
+  .member-confirm .desk-body { gap: 8px; }
+  .member-confirm .desk-row { padding-block: 6px; }
+  .member-confirm .member-settings-note,
+  .member-confirm .member-stop-note { padding: 6px 10px; }
+  .direct-member[open] {
     max-height: 96vh;
     height: 96vh;
     padding-block: 16px;
   }
-  .opencode-member h2,
-  .opencode-member .member-nav {
+  .direct-member h2,
+  .direct-member .member-nav {
     margin-bottom: 0;
   }
-  .opencode-member .member-input {
+  .direct-member .member-input {
     height: 46px;
     min-height: 46px;
   }
-  .opencode-member > .desk-group { top: 10px; }
-  .opencode-member h2 { margin-bottom: 10px; }
+  .direct-member > .desk-group { top: 10px; }
+  .direct-member h2 { margin-bottom: 10px; }
 }

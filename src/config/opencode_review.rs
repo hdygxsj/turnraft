@@ -5,40 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: &str = "Cannot verify OpenCode settings";
 
-// A shared lease spans the final two checks and the actual client request.
-// Native writes through Turnraft fail promptly instead of blocking the UI.
-fn lease(directory: &Path, write: bool) -> Result<File> {
-    private_dir(directory)?;
-    let path = directory.join("opencode-use.lock");
-    ensure!(!path.is_symlink(), INVALID);
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    if write {
-        file.try_lock()
-            .context("An OpenCode member is using the settings")?;
-    } else {
-        file.try_lock_shared()
-            .context("OpenCode settings are being changed. Refresh first.")?;
-    }
-    Ok(file)
-}
-
-pub(crate) fn read_guard() -> Result<File> {
-    lease(&dirs::home_dir().context(INVALID)?.join(".turnraft"), false)
-}
-
-pub(super) fn write_guard(config: &Config) -> Result<File> {
-    let mut dir = config.storage.parent().context(INVALID)?;
-    if dir.ends_with(".turnraft/files") {
-        dir = dir.parent().context(INVALID)?;
-    }
-    lease(dir, true)
-}
-
 // Include candidate filenames even when absent. A second file can override
 // the first without changing it. Do not infer precedence across CLI versions.
 fn paths(home: &Path, workspace: &Path, v2: bool) -> Result<BTreeSet<PathBuf>> {
@@ -407,28 +373,5 @@ mod tests {
             review.hint(Some(&("fake@host".into(), "x".into())), false),
             json!({})
         );
-    }
-
-    #[test]
-    fn readers_share_a_nonblocking_guard_with_native_settings_writers() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(".turnraft");
-        let a = lease(&dir, false).unwrap();
-        let b = lease(&dir, false).unwrap();
-        let mut config = Config {
-            layers: vec![],
-            app: "opencode".to_string(),
-            path: home.path().join("opencode.json"),
-            storage: dir.join("opencode.json"),
-        };
-        assert!(write_guard(&config).is_err());
-        drop(a);
-        config.storage = dir.join("files/project.json");
-        assert!(write_guard(&config).is_err());
-        drop(b);
-        let exclusive = write_guard(&config).unwrap();
-        assert!(lease(&dir, false).is_err());
-        drop(exclusive);
-        assert!(lease(&dir, false).is_ok());
     }
 }

@@ -1655,7 +1655,10 @@ fn claude_member_history_is_local_and_rejects_changes_to_the_chain() {
         .join(format!("{session}.jsonl"));
     let mut body = fs::read_to_string(&path).unwrap();
     let query = ["member-history", job["id"].as_str().unwrap(), "--call", "1"];
-    assert_eq!(f.call(&query)["total"], 0);
+    let misplaced = f.call(&query);
+    assert_eq!(misplaced["total"], 0);
+    assert_eq!(misplaced["project_folder"], "misplaced");
+    assert!(misplaced.get("member_version").is_none());
     let mut parent = "10000000-0000-4000-8000-000000000002".to_owned();
     for i in 1..=13 {
         for (kind, content, stop) in [

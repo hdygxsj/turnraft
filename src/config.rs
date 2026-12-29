@@ -1,5 +1,8 @@
 //! Per-agent local profiles. Only public fields cross the outgoing IPC boundary.
+pub(crate) mod claude_review;
 pub(crate) mod codex_resume;
+pub(crate) mod member_use;
+
 pub(crate) mod codex_terminal;
 mod impact;
 mod opencode;

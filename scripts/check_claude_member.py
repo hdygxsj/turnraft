@@ -80,6 +80,9 @@ class Server(http.server.BaseHTTPRequestHandler):
                 release.wait(20)
                 return
             reply = "member result"
+        elif "private refund" in body:
+            context = str(req["messages"])
+            reply = "refund verified" if "tax result" in context and "local fixture value" in context else "context lost"
         elif "check tax" in body and "member result" in str(req["messages"]):
             reply = "tax result"
         else:
@@ -181,7 +184,7 @@ with (
                 and not result.stdout
                 and "tax result" not in result.stderr
             )
-            return
+            return result.stderr
         assert result.returncode == 0, (result.stdout[:1500], result.stderr[:300])
         return json.loads(result.stdout)
 
@@ -234,6 +237,28 @@ with (
         dict(type="user", text="check tax"),
         dict(type="reply", text="tax result"),
     ]
+    assert follow["member_destination"]["state"] == "unknown", follow.keys()
+    assert follow["member_destination"]["origin"] == env["ANTHROPIC_BASE_URL"]
+    send = ("member-say", run, "--call", "1", "private refund", "--version", follow["member_version"])
+    teams(*send, fail=True)
+    sent = teams(*send, "--confirm-settings")
+    assert sent["thread_id"] == session and sent["member_destination"]["state"] == "same"
+    assert sent["turns"][-1]["messages"] == [
+        dict(type="user", text="private refund"),
+        dict(type="reply", text="refund verified"),
+    ], sent["turns"][-1]
+    teams(*send, "--confirm-settings", fail=True)
+    assert sent == teams(*query)
+    older = teams(*query, "--before", "2")
+    assert len(older["turns"]) == 1 and "member_version" not in older
+    roster = home / ".turnraft" / "teams" / (team["id"] + ".team")
+    saved = roster.read_text()
+    roster.write_text(json.dumps(dict(json.loads(saved), members=["codex"], writers=[])))
+    revoked = teams(*query)
+    assert revoked["turns"] == sent["turns"] and "member_version" not in revoked
+    teams(*send[:-1], sent["member_version"], "--confirm-settings", fail=True)
+    roster.write_text(saved)
+    assert sent == teams(*query)
     assert job == teams("show", run)
     (path,) = config.rglob(session + ".jsonl")
     original = path.read_text()
@@ -243,7 +268,7 @@ with (
     path.write_text(original)
     teams("say", run, "finish", "--version", job["version"])
     assert len(leads) == 3 and all(
-        term not in leads[-1] for term in ["check tax", "tax result", session]
+        term not in leads[-1] for term in ["check tax", "tax result", "private refund", "refund verified", session]
     )
     print(
         "Claude Code member session, resume, local history, origin checks and lead isolation passed"
@@ -285,13 +310,16 @@ with (
         query = ("member-history", run, "--call", str(call))
         empty = teams(*query)
         assert empty["total"] == 0 and not empty["busy"]
-        cmd = [*result.args[:-1], session]
         if outcome == "failed":
             # Interrupt a subsequent native follow-up while the model is busy.
             waiting.clear()
             release.clear()
+            hold = (
+                "member-say", run, "--call", str(call), "hold this follow-up",
+                "--version", empty["member_version"], "--after-stop", "--confirm-settings",
+            )
             with sp.Popen(
-                [*cmd, "hold this follow-up"],
+                [binary, "teams", *hold],
                 cwd=work,
                 env=env,
                 stdin=sp.DEVNULL,
@@ -310,8 +338,10 @@ with (
                         raise AssertionError(
                             "Claude did not publish the pending user row"
                         )
+                    assert "Another team" in teams(*hold, fail=True)
                     client.send_signal(signal.SIGINT)
-                    client.communicate(timeout=10)
+                    stdout, stderr = client.communicate(timeout=10)
+                    assert client.returncode and not stdout and b"hold this follow-up" not in stderr
                 finally:
                     release.set()
                     if client.poll() is None:
@@ -319,19 +349,14 @@ with (
             stopped = teams(*query)
             assert not stopped["busy"] and stopped["turns"][0]["aborted"]
             assert not stopped["turns"][0]["messages"]
-        resumed = sp.run(
-            cmd,
-            input="resume interrupted work",
-            cwd=work,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert resumed.returncode == 0 and resumed.stdout.strip() == "continued", (
-            resumed
-        )
+        pending = teams(*query)
+        assert pending["after_stop"] and "member_version" in pending, pending.keys()
+        resume = ("member-say", run, "--call", str(call), "resume interrupted work",
+                  "--version", pending["member_version"], "--confirm-settings")
+        teams(*resume, fail=True)
+        resumed = teams(*resume, "--after-stop")
         history = teams(*query)
+        assert not history["after_stop"] and history == resumed
         assert not history["busy"] and history["thread_id"] == session
         assert history["total"] == (2 if outcome == "failed" else 1)
         assert history["turns"][-1]["messages"] == [

@@ -153,7 +153,7 @@ python3 scripts/check_new_qoder.py target/release/turnraft \
 
 `python3 scripts/check_codex_project.py target/release/turnraft` 用本机 Codex CLI 验证 115 条会话的分页、指定 ID 刷新、重复检查、嵌套项目排除和文件字节不变。`NATIVE_CODEX_LIST=1 node scripts/check_codex_batch.cjs target/release/turnraft` 验证桌面端批量流程。省略环境变量可用模拟客户端验证乱序分页、游标重复和部分读取失败。单条与批量脚本均模拟 macOS 打开请求，覆盖状态变化和请求参数，不会将测试链接发送到桌面应用。
 
-已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用本地回环模型，验证两个 Claude 实例的指派、文件读取、原生续聊、记录校验和主对话隔离。还会模拟 API 失败、重派后取消和中止追问，检查两个原始 ID、历史隔离与中止标记。界面测试中的 macOS 终端调用由桩函数接收。
+已安装 Claude Code 时，可运行 `python3 scripts/check_claude_member.py target/release/turnraft`。测试在临时工作区使用真实 CLI 和本机模拟模型，验证两个 Claude 实例的指派、文件读取、原生续聊、应用内单独追问和主对话隔离。还会模拟 API 失败、取消和中断，核对原会话 ID、版本过期、并发发送与权限撤销。运行 `node scripts/run_ui.cjs --cli target/release/turnraft claude_member` 可检查中英文界面与配置变更拦截。界面测试使用合成会话和模拟客户端，终端入口由桩函数接收。
 
 在 macOS 上运行 `swift scripts/check_webkit.swift`，用系统 WKWebView 在 820 × 540 的离屏窗口中检查导航、长会话首尾跳转、⌘ F、嵌套工具记录滚动、Markdown 高亮、搜索类型筛选、跨页跳转后的焦点恢复，以及协作报告的定位和节选引用。脚本使用内存中的模拟会话与临时 WebKit 存储，不读取本机的会话目录。如需生成查找截图，可运行 `READER_SCREENSHOTS=1 node scripts/check_reader.cjs target/release/turnraft`。
 

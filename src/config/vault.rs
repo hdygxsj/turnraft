@@ -162,10 +162,11 @@ pub(super) fn apply(
     reason: &str,
 ) -> Result<()> {
     // Keep previews, unrelated agents and profile editing available while a
-    // member is running. Only native OpenCode settings replacements contend.
-    let _settings = (c.app == "opencode" && c.path.extension().is_none_or(|s| s != "md"))
-        .then(|| opencode_review::write_guard(c))
-        .transpose()?;
+    // member is running. Only native settings replacements for that agent contend.
+    let _settings = (matches!(c.app.as_str(), "opencode" | "claude")
+        && c.path.extension().is_none_or(|s| s != "md"))
+    .then(|| member_use::write_guard(c))
+    .transpose()?;
     let before = digest(old.as_deref());
     capture(c, state, old, reason)?;
     state.pending = Some(Pending {

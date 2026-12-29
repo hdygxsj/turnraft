@@ -55,12 +55,12 @@ pub enum TeamCommand {
     },
     /// Review assignments, progress or the final answer
     Show { run: String },
-    /// Send one private follow-up to an OpenCode member using the reviewed member_version
+    /// Send one private follow-up to a Claude Code or OpenCode member using the reviewed member_version
     MemberSay {
         /// Acknowledge the interrupted request is still in the model's context
         #[arg(long)]
         after_stop: bool,
-        /// Accept the reviewed OpenCode settings when changed or previously unknown
+        /// Accept the reviewed client settings when changed or previously unknown
         #[arg(long)]
         confirm_settings: bool,
         run: String,

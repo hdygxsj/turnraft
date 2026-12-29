@@ -277,11 +277,15 @@ Use **Check Codex list** at the top of a run to check its Codex threads together
 
 Run `turnraft teams codex-check RUN_ID` for a JSON object keyed by thread ID. Each result includes the recorded agent and call number (null for the lead). Use repeated `--only codex:UUID` options to narrow the selection. Add `--refresh` to request a metadata refresh for unindexed threads in that selection.
 
-For a Claude Code member, Turnraft checks the local session after the CLI exits. A failed or cancelled assignment can still have a verified session. On macOS, **Continue in Terminal** opens that session with the assignment’s tool settings. Review the workspace and the provider in your terminal before sending a message. If the CLI did not save a verifiable record, the link is unavailable. Reports already received remain available. After a failure, **Reassign** starts a separate task once approved. Check the workspace for partial edits first.
+For a Claude Code member, expand the assignment and select [Chat with member](docs/claude-member-en.png). Turnraft resumes the verified native session with the original tool permissions, even after a failed or cancelled assignment if Claude saved a complete request. Check for partial edits first. **Reassign** starts a separate task after approval. On macOS you can also choose **Continue in Terminal**.
+
+[Review the provider and model](docs/claude-confirm-en.png) before sending. Claude Code may send the conversation to your current provider and incur charges. The displayed settings are hints. Hooks and client settings can affect routing. The lead can see shared files but receives no automatic copy of your follow-up. If the member leaves the team or loses required write access, you can still read verified history.
+
+For the CLI, run `turnraft teams member-history RUN_ID --call 1`. Use the latest `member_version` in `turnraft teams member-say RUN_ID --call 1 "Your question" --version MEMBER_VERSION --confirm-settings`. This sends immediately. Confirm settings on first use and whenever they change. When `after_stop` is true, check the interrupted request and add `--after-stop` to send a new message. The examples below use synthetic data.
 
 ![Opening a retained Claude Code session after a simulated model error](docs/claude-recovery-en.png)
 
-**View follow-ups** reads up to ten recent turns from a linked Codex or Claude Code member session. **Quote in draft** appends one reply to the lead draft and clears auto-approval. Check the text before sending it. Neither action contacts a model or modifies the original report.
+**View follow-ups** for Codex and **Chat with member** for Claude Code and OpenCode show the ten most recent follow-ups. **Quote in draft** appends one reply to the lead draft and clears auto-approval. Check the text before sending it. Neither action contacts a model or modifies the original report.
 
 ![Reading later member turns with a synthetic thread](docs/team-followups-en.png)
 

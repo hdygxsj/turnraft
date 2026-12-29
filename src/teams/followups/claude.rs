@@ -2,6 +2,17 @@
 //! Only expose complete exchanges following the verified assignment boundary.
 use super::{bridge::ClaudeLink, *};
 
+use crate::config::claude_review::Review;
+
+#[derive(Default)]
+struct Snapshot {
+    page: Page,
+    history: Sha256,
+    questions: usize,
+    assignment: Option<Value>,
+    report: Option<String>,
+}
+
 const INVALID: &str = "Cannot verify the Claude Code member session";
 
 // Older completed assignments use the digest through the first final reply.
@@ -21,8 +32,8 @@ pub(in crate::teams) fn bind_claude(
     prompt: &str,
     report: Option<&str>,
 ) -> Result<String> {
-    let (file, meta) = open_member("claude", id)?;
-    let (origin, page) = read(
+    let (file, meta, _) = open_member("claude", id)?;
+    let (origin, snapshot) = read(
         &file,
         &meta,
         workspace,
@@ -33,17 +44,20 @@ pub(in crate::teams) fn bind_claude(
             None => Boundary::BindStopped { prompt },
         },
     )?;
-    ensure!(page.total == 0 && !page.busy, INVALID);
+    ensure!(snapshot.page.total == 0 && !snapshot.page.busy, INVALID);
     Ok(origin)
 }
 
 pub(super) fn history(
-    workspace: &Path,
+    job: &Job,
+    call: usize,
+    member: &str,
     link: &ClaudeLink,
     expected: &str,
     before: Option<usize>,
-) -> Result<Page> {
-    let (file, meta) = open_member("claude", link.id)?;
+) -> Result<Value> {
+    let workspace = &job.team.workspace;
+    let (file, meta, path) = open_member("claude", link.id)?;
     let boundary = match expected.strip_prefix("stopped:") {
         Some(value) => {
             let (id, _) = value.split_once(':').context(INVALID)?;
@@ -53,9 +67,132 @@ pub(super) fn history(
         }
         None => Boundary::ReadReport,
     };
-    let (origin, page) = read(&file, &meta, workspace, link, before, boundary)?;
+    let (origin, snapshot) = read(&file, &meta, workspace, link, before, boundary)?;
     ensure!(origin == expected, INVALID);
-    Ok(page)
+    let page = &snapshot.page;
+    let stopped = expected.starts_with("stopped:");
+    let after_stop = page.turns.back().map_or(stopped, |turn| turn.aborted);
+    let mut result = json!({
+        "call":call, "member":member, "thread_id":link.id, "write":link.write,
+        "turns":page.turns, "total":page.total, "busy":page.busy,
+        "before":page.turns.front().map(|t|t.number).filter(|&n|n>1),
+        "after_stop":after_stop,
+    });
+    if before.is_some() || page.busy || job.running() {
+        return Ok(result);
+    }
+    // Old links authenticate the first exchange but don't bind the job event.
+    // Verify the recorded protocol envelope before offering an in-app send.
+    let events = &job.chat.as_ref().context(INVALID)?.events;
+    let Some((task, outcome)) = events.windows(2).find_map(|pair| match pair {
+        [Event::Delegate { call: n, task, .. }, next] if *n == call => Some((task, next)),
+        _ => None,
+    }) else {
+        return Ok(result);
+    };
+    let expected_event = match outcome {
+        Event::Report {
+            call: n,
+            from,
+            text,
+        } => {
+            !stopped
+                && *n == call
+                && from == member
+                && snapshot.report.as_deref() == Some(text.trim())
+        }
+        Event::Stopped { .. } => stopped,
+        _ => false,
+    };
+    let Some(request) = snapshot.assignment else {
+        return Ok(result);
+    };
+    if !expected_event
+        || request["protocol"] != "turnraft/v1"
+        || request["type"] != "delegate"
+        || request["call"] != call
+        || request["task"] != *task
+        || request["to"] != member
+    {
+        return Ok(result);
+    }
+    let Ok(team) = read_team(&job.team.id) else {
+        return Ok(result);
+    };
+    if team.workspace != *workspace
+        || !team.members.iter().any(|m| m == member)
+        || (link.write && !team.writers.iter().any(|m| m == member))
+    {
+        return Ok(result);
+    }
+    let library = Library::local()?;
+    let home = library.session_home("claude")?;
+    let Some(folder) = crate::adapter("claude")?.project_folder(home, workspace) else {
+        return Ok(result);
+    };
+    if home
+        .join("projects")
+        .join(folder)
+        .join(format!("{}.jsonl", link.id))
+        != path
+    {
+        result["project_folder"] = json!("misplaced");
+        return Ok(result);
+    }
+    let Ok(settings) = Review::capture(workspace) else {
+        result["member_destination"] = json!({"state":"unreadable"});
+        return Ok(result);
+    };
+    let revision = digest(&(link, settings.stamp))?;
+    let state = match load::<String>(&destination_file(job, call)?) {
+        Ok(old) if old == revision => "same",
+        Ok(_) => "changed",
+        Err(_) => "unknown",
+    };
+    let history = format!("{:x}", snapshot.history.finalize());
+    result["member_destination"] =
+        json!({"state":state,"configured_model":settings.model,"origin":settings.origin});
+    result["member_version"] = json!(digest(&(
+        "claude-member-v1",
+        &job.id,
+        call,
+        member,
+        link,
+        &team,
+        &history,
+        expected,
+        after_stop,
+        &revision,
+        state
+    ))?);
+    result["history_revision"] = json!(history);
+    result["history_bytes"] = json!(meta.len());
+    result["questions"] = json!(snapshot.questions);
+    result["settings_revision"] = json!(revision);
+    Ok(result)
+}
+
+// On resuming an interrupted question, Claude can insert a synthetic
+// completion before the next user message. Compare exact byte prefixes,
+// including non-message rows, rather than guessing the previous boundary.
+pub(super) fn verified_append(before: &Value, after: &Value) -> Result<bool> {
+    let id = Uuid::parse_str(before["thread_id"].as_str().context(INVALID)?)?;
+    let (mut file, meta, _) = open_member("claude", id)?;
+    let prior = before["history_bytes"].as_u64().context(INVALID)?;
+    ensure!(
+        prior < meta.len()
+            && after["history_bytes"] == meta.len()
+            && after["questions"].as_u64() == before["questions"].as_u64().map(|n| n + 1),
+        INVALID
+    );
+    let mut hash = Sha256::new();
+    std::io::copy(&mut (&mut file).take(prior), &mut hash)?;
+    ensure!(
+        before["history_revision"] == format!("{:x}", hash.clone().finalize()),
+        INVALID
+    );
+    std::io::copy(&mut file.take(meta.len() - prior), &mut hash)?;
+    Ok(after["history_revision"] == format!("{:x}", hash.finalize()))
 }
 
 fn stopped_digest(id: Uuid, hash: &Sha256) -> String {
@@ -113,9 +250,10 @@ fn read(
     link: &ClaudeLink,
     before: Option<usize>,
     boundary: Boundary<'_>,
-) -> Result<(String, Page)> {
+) -> Result<(String, Snapshot)> {
     let mut reader = BufReader::new(file.take(meta.len()));
-    let mut page = Page::default();
+    let mut snapshot = Snapshot::default();
+    let page = &mut snapshot.page;
     let mut hash = Sha256::new();
     hash.update([u8::from(link.write)]);
     let mut origin = None;
@@ -132,6 +270,7 @@ fn read(
         if reader.read_line(&mut line)? == 0 {
             break;
         }
+        snapshot.history.update(line.as_bytes());
         if !line.ends_with('\n') {
             page.busy = true;
             break;
@@ -166,6 +305,18 @@ fn read(
             INVALID
         );
         last = Some(uuid);
+        if kind == "user" {
+            if origin.is_none() && snapshot.assignment.is_none() {
+                if let Some(text) = user_text(&row) {
+                    snapshot.assignment = text
+                        .lines()
+                        .last()
+                        .and_then(|raw| serde_json::from_str(raw).ok());
+                }
+            } else if origin.is_some() && user_text(&row).is_some() {
+                snapshot.questions += 1;
+            }
+        }
         if origin.is_none() {
             hash.update(line.as_bytes());
             match boundary {
@@ -195,7 +346,7 @@ fn read(
         {
             ensure!(origin.is_some(), INVALID);
             if pending.take().is_some() {
-                interrupted(&mut page, before);
+                interrupted(page, before);
             }
             continue;
         }
@@ -228,6 +379,7 @@ fn read(
             if let Boundary::BindReport { report, .. } = boundary {
                 ensure!(report == reply.trim(), INVALID);
             }
+            snapshot.report = Some(reply.trim().to_owned());
             origin = Some(format!("{:x}", hash.clone().finalize()));
             continue;
         }
@@ -251,8 +403,8 @@ fn read(
         origin = Some(stopped_digest(last.context(INVALID)?, &hash));
     }
     if closed_prompt && !page.busy && pending.take().is_some() {
-        interrupted(&mut page, before);
+        interrupted(page, before);
     }
     page.busy |= pending.is_some();
-    Ok((origin.context(INVALID)?, page))
+    Ok((origin.context(INVALID)?, snapshot))
 }

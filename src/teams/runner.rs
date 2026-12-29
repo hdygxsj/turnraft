@@ -244,6 +244,45 @@ impl std::fmt::Display for StoppedMember {
 }
 impl std::error::Error for StoppedMember {}
 
+pub(super) fn resume_claude(
+    workspace: &Path,
+    write: bool,
+    id: &str,
+    prompt: &str,
+    stop: &Path,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+    let (exe, path) = locate("claude")?;
+    let mut cmd = base(&exe, &path);
+    cmd.args([
+        "--print",
+        "--output-format",
+        "json",
+        "--disable-slash-commands",
+    ])
+    .args(tool_args("claude", write))
+    .args(["--resume", id]);
+    verify()?;
+    let raw = run(cmd, "claude", workspace, stop, Some(prompt), true)?;
+    let result: Value =
+        serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("Invalid Claude Code response"))?;
+    ensure!(
+        result["type"] == "result"
+            && result["subtype"] == "success"
+            && result["is_error"] == false
+            && result["session_id"] == id,
+        "Claude Code follow-up not verified"
+    );
+    Ok(answer(
+        "claude",
+        result["result"]
+            .as_str()
+            .context("Missing Claude Code reply")?
+            .to_owned(),
+    )?
+    .text)
+}
+
 pub(super) fn resume_opencode(
     workspace: &Path,
     write: bool,
@@ -370,6 +409,9 @@ fn run(
     );
     if !status.success() {
         ensure!(!probe, "OpenCode version check failed");
+        if agent == "claude" && cmd.get_args().any(|arg| arg == "--resume") {
+            bail!("Claude Code follow-up failed ({status}). Check the member history before retrying.");
+        }
         if agent == "opencode" {
             // A non-zero exit can dump request data, tool results or inline
             // configuration. Do not persist raw diagnostics in team history.

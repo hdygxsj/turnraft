@@ -9,6 +9,7 @@ use std::{
 
 mod claude;
 mod opencode;
+mod send;
 pub(super) use claude::bind_claude;
 pub(super) use opencode::bind_opencode;
 
@@ -25,6 +26,12 @@ struct Turn {
     omitted: usize,
 }
 
+// Keep the comparison separate from the lead version and the native
+// assignment fingerprint. Older jobs have no baseline and require review.
+fn destination_file(job: &Job, call: usize) -> Result<PathBuf> {
+    file(&job.id, &format!("member-{call}.destination"))
+}
+
 impl Job {
     pub(super) fn member_history(&self, call: usize, before: Option<usize>) -> Result<Value> {
         let chat = self.chat.as_ref().context("Not a conversation")?;
@@ -38,6 +45,14 @@ impl Job {
                 _ => None,
             })
             .context("No assignment for this call")?;
+        ensure!(
+            chat.events
+                .iter()
+                .filter(|event| matches!(event,Event::Delegate{call:n,..} if *n==call))
+                .count()
+                == 1,
+            "Ambiguous assignment"
+        );
         let origin = chat.member_turns.get(&call).map(String::as_str);
         if let Some(link) = chat.opencode_threads.get(&call) {
             ensure!(
@@ -48,12 +63,6 @@ impl Job {
                         .opencode_threads
                         .values()
                         .filter(|item| item.id == link.id)
-                        .count()
-                        == 1
-                    && chat
-                        .events
-                        .iter()
-                        .filter(|e| matches!(e,Event::Delegate{call:n,..} if *n==call))
                         .count()
                         == 1,
                 "Ambiguous OpenCode member thread"
@@ -84,7 +93,7 @@ impl Job {
                             == 1,
                     "Ambiguous Codex member thread"
                 );
-                let (file, meta) = open_member("codex", id)?;
+                let (file, meta, _) = open_member("codex", id)?;
                 (
                     id,
                     read_page(&file, &meta, &self.team.workspace, id, origin, task, before)?,
@@ -101,15 +110,14 @@ impl Job {
                             == 1,
                     "Ambiguous Claude Code member thread"
                 );
-                (
-                    link.id,
-                    claude::history(
-                        &self.team.workspace,
-                        link,
-                        origin.context("Missing assignment fingerprint")?,
-                        before,
-                    )?,
-                )
+                return claude::history(
+                    self,
+                    call,
+                    member,
+                    link,
+                    origin.context("Missing assignment fingerprint")?,
+                    before,
+                );
             }
             _ => bail!("No native member session for this call"),
         };
@@ -182,7 +190,7 @@ pub fn claude_resume(
     Ok(args)
 }
 
-fn open_member(agent: &str, id: Uuid) -> Result<(File, fs::Metadata)> {
+fn open_member(agent: &str, id: Uuid) -> Result<(File, fs::Metadata, PathBuf)> {
     let lib = Library::local()?;
     let key = format!("{agent}:{id}");
     let mut files = lib
@@ -198,7 +206,7 @@ fn open_member(agent: &str, id: Uuid) -> Result<(File, fs::Metadata)> {
         meta.len() <= 256 * 1024 * 1024,
         "Member session exceeds 256 MiB"
     );
-    Ok((file, meta))
+    Ok((file, meta, source.path))
 }
 
 #[derive(Default)]
