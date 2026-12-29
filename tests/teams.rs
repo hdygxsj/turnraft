@@ -2376,3 +2376,109 @@ fn relative_client_profiles_stop_dispatch_before_any_client_starts() {
         assert!(!f.home.join("log").exists());
     }
 }
+
+#[test]
+fn local_drafts_keep_new_lead_and_member_text_separate_and_never_run_an_agent() {
+    use std::io::Write;
+    let (f, run, _, _) = followup_fixture();
+    let before = f.call(&["show", &run]);
+    let team = before["team"]["id"].as_str().unwrap();
+    let log = fs::read(f.home.join("log")).unwrap();
+    let dir = f.home.join(".turnraft/teams/drafts");
+    assert_eq!(f.call(&["drafts"])["drafts"].as_array().unwrap().len(), 0);
+    assert!(!dir.exists());
+    let store = |args: &[&str], text: &str, ok: bool| {
+        let mut child = f
+            .cmd()
+            .args(["save-draft", team])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private "));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private "));
+        if ok {
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        } else {
+            Value::Null
+        }
+    };
+    let a = store(&[], "private new", true);
+    let b = store(&["--run", &run], "private lead", true);
+    let member = ["--run", &run, "--call", "1"];
+    let c = store(&member, "private member\n第二行", true);
+    assert_eq!(c["target"]["member"], "codex:2");
+    assert_eq!(c["target"]["thread"], before["chat"]["codex_threads"]["1"]);
+    assert!(b["target"]["call"].is_null() && a["target"]["run"].is_null());
+    assert_ne!(a["id"], b["id"]);
+    assert_ne!(b["id"], c["id"]);
+    let meta = f.call(&["drafts"]);
+    assert_eq!(meta["drafts"].as_array().unwrap().len(), 3);
+    assert!(!meta.to_string().contains("private "));
+    assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0);
+    let id = c["id"].as_str().unwrap();
+    let path = dir.join(format!("{id}.json"));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    let ver = c["version"].as_str().unwrap();
+    store(&member, "private conflict", false);
+    store(&["--run", &run, "--call", "2"], "private wrong call", false);
+    store(&[], &"x".repeat(32769), false);
+    store(&["--version", ver], "private wrong version", false);
+    let read = || {
+        f.call(&["drafts", "--text"])["drafts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(read()["text"], "private member\n第二行");
+    let mut replace = member.to_vec();
+    replace.extend(["--version", ver]);
+    let next = store(&replace, "private edited", true);
+    store(&replace, "private stale", false);
+    let delete = |key: &str, version: &str| {
+        f.cmd()
+            .args(["remove-draft", key, "--version", version])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!delete(id, ver));
+    let body = fs::read_to_string(&path).unwrap();
+    fs::write(&path, body.replace("private edited", "external edit")).unwrap();
+    assert!(!delete(id, next["version"].as_str().unwrap()));
+    assert_eq!(read()["text"], "external edit");
+    fs::write(&path, body).unwrap();
+    assert!(!delete("../../other", ver));
+    assert_eq!(read()["text"], "private edited");
+    assert_eq!(f.call(&["show", &run]), before);
+    assert!(!f.call(&["list"]).to_string().contains("private "));
+    f.call(&["remove", team]);
+    assert_eq!(read()["text"], "private edited");
+    assert!(delete(id, next["version"].as_str().unwrap()));
+    let source = f.home.join("outside");
+    fs::write(&source, "private outside").unwrap();
+    std::os::unix::fs::symlink(&source, &path).unwrap();
+    assert_eq!(f.call(&["drafts", "--text"])["unreadable"], 1);
+    assert!(!delete(id, ver));
+    assert_eq!(fs::read_to_string(source).unwrap(), "private outside");
+    assert_eq!(fs::read(f.home.join("log")).unwrap(), log);
+}

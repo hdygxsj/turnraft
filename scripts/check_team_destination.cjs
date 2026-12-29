@@ -121,8 +121,11 @@ if(process.argv[2]!=="app-server"){
   const calls = () =>
     fs.readFileSync(join(home, "log"), "utf8").trim().split("\n");
   function cli(...args) {
+    return execute(undefined,...args);
+  }
+  function execute(input,...args) {
     const result = spawnSync(binary, ["teams", ...args], {
-      cwd: project,
+      cwd: project, input,
       env: { HOME: home, PATH: bin + ":/usr/bin:/bin", TEST_LANGUAGE: en ? "en" : "zh" },
       encoding: "utf8",
       timeout: 14000,
@@ -131,7 +134,7 @@ if(process.argv[2]!=="app-server"){
     assert(!/private-key|private-path/.test(result.stdout + result.stderr));
     const data = JSON.parse(result.stdout);
     if (result.status !== 0 && data.state !== "destination_review")
-      throw new Error(result.stderr + result.stdout.slice(-240));
+      throw new Error([result.status,result.signal,result.error,result.stderr,result.stdout.slice(-240)].join(" "));
     return data;
   }
   const team = cli(
@@ -174,6 +177,19 @@ if(process.argv[2]!=="app-server"){
       return {report:{status, custom_home:false}, sent:status === "listed"};
     }
     const { action, id, version, task, confirm_destination } = args.req;
+    if (action === "drafts") {
+      return JSON.parse(JSON.stringify(cli("drafts","--text")).replaceAll(project,"/work/bookstore"));
+    }
+    if (action === "save-draft") {
+      const { run, call, text, target } = args.req;
+      assert.equal(target.workspace, "/work/bookstore");
+      const result = execute(text,action,id,...(run ? ["--run",run] : []),...(call ? ["--call",String(call)] : []),
+        ...(version ? ["--version",version] : []));
+      result.target.workspace = "/work/bookstore";
+      assert.deepEqual(result.target,target);
+      return result;
+    }
+    if (action === "remove-draft") return cli(action,id,"--version",version);
     if (action === "member-history")
       return cli(action, id, "--call", String(args.req.call),
         ...(args.req.before ? ["--before", String(args.req.before)] : []),
@@ -484,6 +500,10 @@ if(process.argv[2]!=="app-server"){
   const memberConfirm = page.locator(".member-confirm[open]");
   const question = en ? "Can the balance turn negative?" : "应付金额会变成负数吗？";
   await box.fill(question);
+  await history.locator(".draft-button").click();
+  await page.locator(".draft-save[open] .primary").click();
+  await page.locator(".draft-save[open]").waitFor({state:"hidden"});
+  assert.equal(cli("drafts","--text").drafts[0].text,question);
   await submit.click();
   await memberConfirm.waitFor();
   assert.deepEqual(await memberConfirm.locator(".member-route dd").allTextContents(), ["gpt-5.4","https://new.example"]);
@@ -495,12 +515,14 @@ if(process.argv[2]!=="app-server"){
   await memberConfirm.locator(".primary").click();
   await history.locator(".desk-error:not(:empty)").waitFor();
   assert.equal(await box.inputValue(),question);
+  assert.equal(cli("drafts","--text").drafts[0].text,question);
   assert.deepEqual(calls(),actionsBefore);
   await submit.click();
   await memberConfirm.locator(".primary").click();
   await history.getByText(en?"The balance stays at zero.":"应付金额最低为零。").waitFor();
   assert.equal(await box.inputValue(),"");
   assert.deepEqual(calls().slice(actionsBefore.length),["thread/resume","private"]);
+  assert.equal(cli("drafts").drafts.length,0);
   assert.deepEqual(cli("show",job.id),jobBefore);
   await page.keyboard.press("Escape");
   await history.waitFor({state:"hidden"});
@@ -568,7 +590,94 @@ if(process.argv[2]!=="app-server"){
   ]);
   assert.equal(fs.readFileSync(store, "utf8"), saved);
   assert(!fs.existsSync(join(home, ".codex/config.toml")));
-  assert.equal(cli("show", job.id).codex.id, thread);
+  const lastCalls = calls();
+  const lastJob = cli("show",job.id);
+  assert.equal(lastJob.codex.id,thread);
+  const localDraft = en ? "Check refund limits before release." : "发布前再核对一下退款上限。";
+  const memberDraft = en ? "What if the order has two coupons?" : "同一订单能叠加两张优惠券吗？";
+  const newDraft = en ? "Review the next release." : "帮我检查下次发布的变更。";
+  const draftSave = page.locator(".draft-save[open]");
+  const drafts = page.locator(".team-drafts[open]");
+  const drawer = page.locator(".team-draft-list");
+  const newBox = page.locator("#workspace .team-input");
+  const saveBox = async (node,text) => {
+    await node.fill(text);
+    await node.press("Control+s");
+    await draftSave.locator(".primary").click();
+    await draftSave.waitFor({state:"hidden"});
+  };
+  await input.fill(localDraft);
+  await input.press("Control+s");
+  await draftSave.locator(".secondary").click();
+  assert.equal(cli("drafts").drafts.length,0);
+  await saveBox(input,localDraft);
+  await auto.check();
+  if (!await view.isVisible()) await page.locator('.team-call[data-call="1"] summary').click();
+  await view.click();
+  await saveBox(box,memberDraft);
+  await page.keyboard.press("Escape");
+  await history.waitFor({state:"hidden"});
+  await page.locator(".team-side").first().click();
+  await saveBox(newBox,newDraft);
+  assert.equal(cli("drafts").drafts.length,3);
+  assert(!JSON.stringify(cli("drafts")).includes(memberDraft));
+  await page.reload();
+  await page.click("#view-teams");
+  await newBox.waitFor();
+  assert.equal(await newBox.inputValue(),"");
+  assert(!await page.evaluate(x=>JSON.stringify(localStorage).includes(x),memberDraft));
+  await drawer.click();
+  const rowFor = text=>drafts.locator(".team-draft").filter({hasText:text});
+  await rowFor(memberDraft).waitFor();
+  assert.equal(await drafts.locator(".team-draft").count(),3);
+  assert(await drafts.evaluate(d=>[d,...d.querySelectorAll(".team-draft,.desk-body")].every(e=>e.scrollWidth<=e.clientWidth+1) &&
+    d.getBoundingClientRect().bottom<=innerHeight));
+  assert(await drafts.locator(".desk-body").evaluate(d=>d.scrollHeight<=d.clientHeight+1));
+  if (process.env.MEMBER_SCREENSHOTS)
+    await page.screenshot({path:resolve("target/drafts-"+(en?"en":"zh")+".png"),animations:"disabled"});
+  await rowFor(memberDraft).locator(".draft-resume").click();
+  await box.waitFor();
+  await drafts.waitFor({state:"hidden"});
+  assert.equal(await box.inputValue(),memberDraft);
+  assert.equal(await input.inputValue(),"");
+  await page.keyboard.press("Escape");
+  await history.waitFor({state:"hidden"});
+  await auto.check();
+  await drawer.click();
+  await rowFor(localDraft).locator(".draft-resume").click();
+  await drafts.waitFor({state:"hidden"});
+  assert.equal(await input.inputValue(),localDraft);
+  assert(!await auto.isChecked());
+  await input.fill("newer unsaved text");
+  await drawer.click();
+  await rowFor(localDraft).locator(".draft-resume").click();
+  const dialog2=page.locator("dialog[open]").last();
+  await dialog2.locator(".secondary").click();
+  await page.keyboard.press("Escape");
+  await drafts.waitFor({state:"hidden"});
+  assert.equal(await input.inputValue(),"newer unsaved text");
+  await drawer.click();
+  await rowFor(newDraft).locator(".draft-resume").click();
+  await drafts.waitFor({state:"hidden"});
+  assert.equal(await newBox.inputValue(),newDraft);
+  const teamFile=join(home,".turnraft/teams",team.id+".team");
+  const oldTeam=JSON.parse(fs.readFileSync(teamFile,"utf8"));
+  fs.writeFileSync(teamFile,JSON.stringify({...oldTeam,workspace:home}));
+  await page.click("#view-teams");
+  await page.locator(".team-side").first().click();
+  assert.equal(await newBox.inputValue(),"");
+  await drawer.click();
+  await rowFor(newDraft).locator(".draft-resume").click();
+  await drafts.locator(".desk-error:not(:empty)").waitFor();
+  assert.equal(await newBox.inputValue(),"");
+  await rowFor(newDraft).getByText(en?"Delete":"删除",{exact:true}).click();
+  await dialog2.locator(".primary").click();
+  await rowFor(newDraft).waitFor({state:"hidden"});
+  assert.equal(cli("drafts").drafts.length,2);
+  fs.writeFileSync(teamFile,JSON.stringify(oldTeam));
+  assert.deepEqual(cli("show",job.id),lastJob);
+  assert.deepEqual(calls(),lastCalls);
+  console.log(en?"en":"zh","draft save, restart, target isolation, replacement, deletion and no launch passed");
   assert.deepEqual(errors, []);
   await page.close();
   console.log(

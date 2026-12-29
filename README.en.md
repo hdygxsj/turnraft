@@ -265,6 +265,10 @@ Press **⌘ F** or **Ctrl F** inside a team chat to find messages, assignments a
 
 ![Jump to a member report in a synthetic team conversation](docs/team-jump-en.png)
 
+Press **⌘ S** or **Ctrl S** in a team message to save an unsent draft. Open [Teams → Drafts](docs/drafts-en.png) after a restart to continue in the original chat or member assignment. Drafts start in memory. An explicit save writes a plain-text snapshot to this device. Save again after edits. Restoring never sends anything or enables automatic delegation.
+
+Use `turnraft teams drafts` to list saved drafts without message text. Add `--text` to show the contents. To save from stdin, run `turnraft teams save-draft TEAM_ID --run RUN_ID --call 1 < message.txt`. Omit `--call` for the lead or both options for a new chat. Replacing a draft requires its current `--version VERSION`. Delete with `turnraft teams remove-draft DRAFT_ID --version VERSION`.
+
 Use **Quote in draft** on a report or a member follow-up. Select text within it first to quote just that excerpt. Quotes append to the existing draft, identify the member and assignment, and turn off auto-approval. Review before sending. The draft limit is 32 KiB.
 
 Expand a Codex assignment and select [Chat with member](docs/team-followups-en.png). [Check the model, provider and file permissions](docs/codex-review-en.png) before sending. Codex resumes the original thread and may send its history to the provider, incurring charges. If the workspace default has changed, the thread keeps its original provider and uses its last recorded model. Restore missing provider settings before continuing. The screenshots use a simulated client.

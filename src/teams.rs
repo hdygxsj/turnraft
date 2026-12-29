@@ -3,6 +3,7 @@
 mod bridge;
 mod codex;
 mod destination;
+mod drafts;
 mod followups;
 mod runner;
 mod summary;
@@ -540,6 +541,7 @@ pub fn run(req: &Value) -> Result<Value> {
         .map_or((version, None), |(a, b)| (a, Some(b)));
     match param("action")? {
         "list" => list(),
+        "drafts" | "save-draft" | "remove-draft" => drafts::run(req),
         "save" => {
             let mut data = req["team"].clone();
             if data["id"].is_null() {

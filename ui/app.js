@@ -158,6 +158,7 @@ const state = {
   issues: {},
 };
 const paths = { ...deskPaths,
+  draft: "M5 3h12l4 4v13H3V3zM7 3v6h9V3M7 20v-7h10v7",
   skills: "m12 3 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
   document: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5",
   disable: "M8 5v14m8-14v14",

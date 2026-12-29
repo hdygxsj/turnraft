@@ -40,6 +40,31 @@ turnraft demo --language zh --from claude --json
 
 长对话先显示最近 80 条，向上滚动后点「加载更早消息」。每次加载 80 条，一次指派和对应报告放在一起。切换页面时未发送的草稿保留在当前应用进程中。
 
+### 保存和恢复协作草稿
+
+在新对话、主对话或成员追问框中输入文字，按 ⌘ S 或 Ctrl S，也可以点发送按钮旁的保存图标。核对收件人、项目目录和正文后再点「保存草稿」。每条草稿最多 32 KiB。保存只记录当次内容，修改后请再次保存。
+
+![新对话、成员和主对话分别保存的三条草稿，使用测试工作区和模拟对话](drafts-zh.png)
+
+- **仅本次**。切换页面或关闭成员窗口后仍可继续输入。退出应用前，请保存需要保留的内容。
+- **已保存**。重启后点「协作 → 草稿箱 → 继续编辑」。恢复时会核对工作区、主 Agent、原协作记录以及成员的指派编号和原生会话 ID。若输入框已有不同内容，会先询问是否替换。恢复不会发送消息，也不会勾选自动执行。
+- **草稿无法恢复**。协作组已删除、工作区或主 Agent 已更换、成员被移除，或者原会话不可用时，仍可以复制文字。请自行核对新的收件人。删除协作组会保留本机草稿。
+- **发送和删除**。桌面端成功发送后会清理本窗口保存或恢复的相同版本。内容已修改、其他窗口更新过，或发送未确认成功时，本机保存的版本会保留。中断后请先核对会话，避免重复发送。需要手动清理时，在草稿箱点「删除」或「丢弃」。
+
+已保存的草稿以明文写入 `~/.turnraft/teams/drafts/`，请勿包含密钥。终端可通过标准输入保存正文，避免把文字写进命令行参数。以下命令互相独立，请替换实际 ID 和版本。
+
+```sh
+turnraft teams drafts
+turnraft teams drafts --text
+turnraft teams save-draft TEAM_ID < message.txt
+turnraft teams save-draft TEAM_ID --run RUN_ID < message.txt
+turnraft teams save-draft TEAM_ID --run RUN_ID --call 1 < message.txt
+turnraft teams save-draft TEAM_ID --version VERSION < revision.txt
+turnraft teams remove-draft DRAFT_ID --version VERSION
+```
+
+`drafts` 默认只列出标识、接收方、项目目录、时间等信息。`--text` 会输出未脱敏的草稿全文。每个收件位置仅保存一个版本，覆盖或删除必须带上该条记录最新的 `version`。命令行保存和读取草稿不会启动 Agent。
+
 ### 查找协作记录
 
 在协作对话中点放大镜或按 ⌘ F / Ctrl F。可以查找当前对话中的消息、指派、成员报告，以及已读入主会话的 Codex 续聊消息。查找会覆盖还没翻到的历史记录和折叠的指派。成员在其他客户端的后续追问要在[查看后续对话](#查看后续对话)中单独打开。

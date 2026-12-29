@@ -1,5 +1,5 @@
 "use strict";
-const teamPage = { id: null, run: null, drafts: new Map() };
+const teamPage = { id: null, run: null };
 const teamRequest = (action, options = {}) =>
   desk({ op: "teams", action, ...options });
 const teamBusy = (s) => ["planning", "working", "summarizing"].includes(s);
@@ -206,15 +206,14 @@ function removeTeam(team) {
       "p",
       "",
       txt(
-        "保留任务记录及工作区文件。",
-        "Keep task history and workspace files.",
+        "保留任务记录、已保存草稿及工作区文件。",
+        "Keep task history, saved drafts and workspace files.",
       ),
     ),
   );
   d.actions(t("remove"), async () => {
     await teamRequest("remove", { id: team.id });
     d.close();
-    teamPage.drafts.delete(team.id);
     await selectTeam(null);
   });
 }
@@ -285,15 +284,15 @@ function memberComposer(x, job, call, member, link, status, reload) {
   const client = teamClient(member);
   const app = names[client];
   const target = instanceName(member);
-  const key = [job.id, call, link.id].join("/");
+  const draft = TeamDrafts.target(job.team, job, call, member, link.id);
   const box = el("textarea", "desk-editor team-input member-input");
   box.placeholder = txt("单独追问 ", "Ask ") + target + "…";
   box.setAttribute("aria-label", box.placeholder);
-  box.value = teamPage.drafts.get(key) || "";
+  const saveDraft = TeamDrafts.bind(box, job.team, draft);
   const panel = el("div", "team-compose member-compose");
   const permissions = el("span", "desk-meta");
   const send = action(txt("发送给成员", "Send to member"), "primary", review);
-  const toolbar = group(permissions, send);
+  const toolbar = group(permissions, group(saveDraft, send));
   toolbar.classList.add("team-buttons");
   panel.append(box, toolbar);
   x.body.append(panel);
@@ -303,10 +302,12 @@ function memberComposer(x, job, call, member, link, status, reload) {
   const enable = () => {
     send.disabled = checking || !canAsk(page) || !box.value.trim();
   };
-  box.oninput = () => {
-    if (box.value) teamPage.drafts.set(key, box.value);
-    else teamPage.drafts.delete(key);
-    enable();
+  box.oninput = enable;
+  box.onkeydown = e => {
+    if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!e.repeat) send.click();
+    }
   };
   async function review() {
     if (send.disabled) return;
@@ -398,8 +399,9 @@ function memberComposer(x, job, call, member, link, status, reload) {
       x.bar.replaceChildren(cancel);
       try {
         await teamRequest("member-say", { ...args, task, after_stop: afterStop, confirm_settings: reviewSettings });
+        await TeamDrafts.sent(draft, task);
         box.value = "";
-        teamPage.drafts.delete(key);
+        box.dispatchEvent(new Event("input"));
         await reload();
       } catch (err) {
         const latest = await reload();
@@ -407,7 +409,7 @@ function memberComposer(x, job, call, member, link, status, reload) {
         if (latest?.after_stop && latest.total === reviewedTotal + 1 && last?.aborted &&
             last.messages[0]?.type === "user" && last.messages[0].text === task) {
           box.value = "";
-          teamPage.drafts.delete(key);
+          box.dispatchEvent(new Event("input"));
           enable();
           return;
         }
@@ -435,7 +437,7 @@ function memberComposer(x, job, call, member, link, status, reload) {
   };
 }
 
-function viewMemberHistory(job, call, id, member) {
+async function viewMemberHistory(job, call, id, member) {
   const app = names[teamClient(member)];
   const client = teamClient(member);
   const link = client === "codex"
@@ -561,7 +563,8 @@ function viewMemberHistory(job, call, id, member) {
       if (request === task) list.inert = newer.disabled = earlier.disabled = false;
     }
   }
-  load();
+  await load();
+  return x;
 }
 
 function resumeClaudeMember(job, call, member) {
@@ -859,12 +862,10 @@ async function launchTeam(action, options, team) {
         );
       return;
     }
-    if (
-      options.task &&
-      teamPage.drafts.get(action === "say" ? options.id : team.id)?.trim() ===
-        options.task
-    )
-      teamPage.drafts.delete(action === "say" ? options.id : team.id);
+    if (options.task && !["failed", "cancelled", "interrupted"].includes(job.state)) {
+      const draft = TeamDrafts.target(team, action === "say" ? {id:options.id} : null);
+      await TeamDrafts.sent(draft, options.task);
+    }
     logNotice(
       team.name + " · " + teamStatus(job.state, job.chat),
       job.state === "failed" ? "warn" : "ok",
@@ -943,7 +944,7 @@ async function launchTeam(action, options, team) {
 function composer(team, job = null) {
   const panel = el("div", "team-compose");
   const box = el("textarea", "desk-editor team-input");
-  const key = job?.id || team.id;
+  const draft = TeamDrafts.target(team, job);
   const lead = instanceName(team.lead);
   const pending = job?.state === "review";
   box.placeholder = pending
@@ -956,7 +957,7 @@ function composer(team, job = null) {
         "Message " + lead + " or ask it to delegate…",
       );
   box.setAttribute("aria-label", txt("发给 ", "Message ") + lead);
-  box.value = teamPage.drafts.get(key) || "";
+  const saveDraft = TeamDrafts.bind(box, team, draft);
   const auto = tick(txt("本轮自动执行指派", "Auto-approve this turn"), false);
   auto.title = txt(
     "每条消息最多指派 4 次，逐个执行",
@@ -993,11 +994,10 @@ function composer(team, job = null) {
     "一次分配给全体成员，再由主 Agent 汇总",
     "One assignment per member, followed by a lead summary",
   );
-  const actions = group(...(job ? [] : [plan]), submit);
+  const actions = group(saveDraft, ...(job ? [] : [plan]), submit);
   const bar = group(auto, actions);
   bar.classList.add("team-buttons");
   box.oninput = () => {
-    teamPage.drafts.set(key, box.value);
     submit.disabled = plan.disabled = !box.value.trim();
   };
   box.onkeydown = (e) => {
@@ -1335,6 +1335,7 @@ function renderConversation(job, team) {
     );
   const main = el("section", "team-run team-chat");
   main.dataset.version = job.version;
+  TeamDrafts.conversations.set(main,job);
   const events = job.chat.events;
   const sameTeam = team && JSON.stringify(team) === JSON.stringify(job.team);
   const canContinue =
@@ -1651,7 +1652,12 @@ async function showTeams(token) {
   const add = button(t("newTeam"), create);
   add.prepend(icon("add"));
   add.classList.add("team-new");
-  side().replaceChildren(add);
+  const drafts = button(txt("草稿箱","Drafts"),TeamDrafts.open);
+  drafts.classList.add("team-draft-list");
+  drafts.prepend(icon("edit"));
+  const tools = group(add,drafts);
+  tools.classList.add("team-launch");
+  side().replaceChildren(tools);
   if (!teamPage.run && !teams.some((t) => t.id === teamPage.id))
     teamPage.id = teams[0]?.id || null;
   const team = teams.find((t) => t.id === teamPage.id);

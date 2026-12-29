@@ -8,6 +8,31 @@ use turnraft::teams;
 pub enum TeamCommand {
     /// Show teams, runs and available clients
     List,
+    /// List saved draft metadata without starting an agent
+    Drafts {
+        /// Include unredacted draft text
+        #[arg(long)]
+        text: bool,
+    },
+    /// Save unsent text from stdin to a local plaintext draft
+    SaveDraft {
+        team: String,
+        /// Existing conversation (omit for the team's new chat)
+        #[arg(long)]
+        run: Option<String>,
+        /// Save to a member assignment instead of the lead
+        #[arg(long, requires = "run")]
+        call: Option<usize>,
+        /// Required to replace an existing draft
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Delete only the specified version of a saved draft
+    RemoveDraft {
+        draft: String,
+        #[arg(long)]
+        version: String,
+    },
     /// Create a workspace team. All clients are read-only unless listed in --write
     Create {
         name: String,
@@ -132,6 +157,21 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
     use TeamCommand::*;
     let req = match cmd {
         List => json!({"action":"list"}),
+        Drafts { text } => json!({"action":"drafts","text":text}),
+        SaveDraft {
+            team,
+            run,
+            call,
+            version,
+        } => {
+            use std::io::Read;
+            let mut text = String::new();
+            std::io::stdin().take(32769).read_to_string(&mut text)?;
+            json!({"action":"save-draft","id":team,"run":run,"call":call,"version":version,"text":text})
+        }
+        RemoveDraft { draft, version } => {
+            json!({"action":"remove-draft","id":draft,"version":version})
+        }
         Create {
             name,
             workspace,

@@ -709,3 +709,100 @@
   .direct-member > .desk-group { top: 10px; }
   .direct-member h2 { margin-bottom: 10px; }
 }
+
+.team-launch {
+  flex: none;
+  margin: 0 3px 12px;
+  gap: 6px;
+}
+.team-launch .team-new {
+  flex: 1;
+  margin: 0;
+  min-width: max-content;
+}
+.team-launch .team-draft-list {
+  color: var(--muted);
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 7px;
+}
+.team-launch .team-draft-list:hover { color: var(--ink); background: var(--wash); }
+.team-launch svg, .team-draft svg, .draft-button svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.team-buttons .draft-button {
+  width: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+.team-buttons .draft-button:enabled:hover {
+  color: var(--ink);
+  background: var(--wash);
+}
+.team-drafts .desk-body { gap: 0; }
+.team-draft { min-width: 0; padding-block: 16px; }
+.team-draft:first-child { padding-top: 0; }
+.team-draft + .team-draft { border-top: 1px solid var(--rule); }
+.team-draft > .desk-group:first-child { justify-content: space-between; gap: 4px; }
+.team-draft strong { display: flex; gap: 7px; align-items: center; font-size: 14px; }
+.team-draft .draft-project {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 6px;
+}
+.draft-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28vh;
+  overflow: auto;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  user-select: text;
+}
+.team-draft .draft-text { margin: 12px 0; max-height: 6.4em; }
+.team-draft > .desk-group:last-child { justify-content: flex-end; gap: 6px; }
+.team-draft > .desk-group:last-child button {
+  height: 30px;
+  font-size: 12px;
+  padding-inline: 9px;
+}
+.team-draft > .desk-group:last-child button:first-child {
+  margin-right: auto;
+  padding-inline: 3px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.team-draft .draft-resume { color: var(--green); font-weight: 600; }
+.draft-save summary { font-size: 13px; cursor: pointer; }
+.draft-save details .draft-text { margin-top: 10px; }
+@media (max-height: 640px) {
+  .team-drafts[open] { max-height: 96vh; padding-block: 16px; }
+  .team-drafts h2 { margin-bottom: 8px; }
+  .team-drafts > .desk-group { margin-top: 8px; }
+  .team-draft { padding-block: 10px; }
+  .team-draft .draft-project { margin-top: 3px; }
+  .team-draft .draft-text { margin: 6px 0; }
+}
+@media (max-width: 920px) {
+  .team-launch .team-new, .team-launch .team-draft-list {
+    font-size: 12px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  #tool-side .team-launch svg { width: 15px; height: 15px; }
+}

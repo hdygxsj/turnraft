@@ -34,7 +34,7 @@ fn destination_file(job: &Job, call: usize) -> Result<PathBuf> {
 }
 
 impl Job {
-    fn assignment(&self, call: usize) -> Result<(&str, &str)> {
+    pub(super) fn assignment(&self, call: usize) -> Result<(&str, &str)> {
         let chat = self.chat.as_ref().context("Not a conversation")?;
         let (member, task) = chat
             .events
