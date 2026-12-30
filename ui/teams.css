@@ -373,6 +373,27 @@
   padding-inline: 6px;
   white-space: nowrap;
 }
+.team-review-count {
+  margin-inline-end: auto;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.team-review-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.team-review-limit .choice {
+  min-width: 38px;
+  font-variant-numeric: tabular-nums;
+}
+.team-review-limit .choice[aria-pressed=true] { font-weight: 650; }
+.team-parallel .team-invite-limit { min-height: 40px; padding-block: 3px; }
 .team-parallel-members {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

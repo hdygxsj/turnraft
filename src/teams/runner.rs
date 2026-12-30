@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLIENTS: [(&str, &str); 4] = [
+pub(super) const CLIENTS: [(&str, &str); 4] = [
     ("codex", "codex"),
     ("claude", "claude"),
     ("qoder-cli", "qodercli"),

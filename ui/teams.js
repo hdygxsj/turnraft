@@ -784,7 +784,7 @@ function teamOverview(team, actions, job, memberBadge = instanceBadge) {
   return root;
 }
 
-function reviewDestination(review, action, {route, auto_invite, parallel, share_reports, task_override, write_once, allow_write} = {}) {
+function reviewDestination(review, action, {route, auto_invite, parallel, choose_from, max_reviewers, share_reports, task_override, write_once, allow_write} = {}) {
   const approving = action === "approve";
   const summarizing = action === "summarize";
   const profiles = review.temporary_profiles;
@@ -875,6 +875,7 @@ function reviewDestination(review, action, {route, auto_invite, parallel, share_
   if (approving && (write_once || allow_write))
     x.body.append(el("p", "team-attachment-notice", TeamAccess.review(write_once ? "once" : "chat")));
   if (route?.length) x.body.append(TeamRoute.summary(route));
+  if (choose_from?.length) x.body.append(TeamAutoInvite.parallelSummary(choose_from, max_reviewers));
   if (parallel?.length) x.body.append(TeamAutoInvite.parallelSummary(parallel));
   if (auto_invite?.length) x.body.append(TeamAutoInvite.summary(auto_invite));
   if (share_reports?.length) x.body.append(teamAttachmentNotice(share_reports));
@@ -1117,14 +1118,14 @@ function composer(team, job = null, clients = [], note = null) {
     "Auto-approve fixed members only. Uncheck to allow new read-only helpers from the invitation menu.",
   );
   const routing = TeamRoute.create(team, job, clients, box, {
-    automatic, send: (clients, parallel) => send(job ? "say" : "chat", clients, parallel),
+    automatic, send: review => send(job ? "say" : "chat", review),
   });
-  const send = async (action, helpers = [], parallel = false) => {
+  const send = async (action, review) => {
     const task = box.value.trim();
     if (!task || box.readOnly || routing.refresh()) return;
     const route = [...box.teamRoute];
     if (route.length && action === "plan") return;
-    if (helpers.length && (route.length || automatic.checked || action === "plan" || pending)) return;
+    if (review && (route.length || automatic.checked || action === "plan" || pending)) return;
     box.readOnly = true;
     try {
       await launchTeam(
@@ -1135,7 +1136,7 @@ function composer(team, job = null, clients = [], note = null) {
             : { id: team.id, team }),
           task,
           ...(route.length ? {route} : {}),
-          ...(helpers.length ? parallel ? {parallel: helpers} : {auto_invite: helpers} : {}),
+          ...review,
           auto: !route.length && automatic.checked,
         },
         team,
@@ -1646,7 +1647,8 @@ function renderConversation(job, team, clients) {
       const parallel = el("div", "team-parallel-progress");
       const calls = events.slice(i, i + 8).filter(v => v.type === "delegate" && job.chat.parallel[v.call] === e.call);
       const completed = calls.filter((_, j) => events[i + 2 * j + 1]?.type === "report").length;
-      parallel.append(el("strong", "", txt("并行复核", "Parallel review")),
+      const byLead = job.chat.lead_selected?.includes(e.call);
+      parallel.append(el("strong", "", byLead ? txt("主 Agent 选人", "Lead picks") : txt("并行复核", "Parallel review")),
         el("span", "", txt("全员只读", "Read only")),
         el("span", "", txt("已返回 ", "Reported ") + completed + " / " + calls.length));
       batch.append(parallel);

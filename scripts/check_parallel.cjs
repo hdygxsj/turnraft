@@ -36,13 +36,28 @@ function client() {
     assert.equal(input.reports.length,1);
     return console.log(input.reports[0].result);
   }
+  if (input.choose_from) {
+    assert(!input.parallel && input.members.every(member=>!member.write));
+    assert.deepEqual(input.choose_from,["codex","claude:2","+codex","+codex","+claude"]);
+    assert.equal(input.max_reviewers,2);
+    assert.equal(input.max_invitations,2);
+    return send({type:"parallel",assignments:[
+      {to:"+claude",role:rows[0][0],task:rows[0][1]},
+      {to:"codex",task:rows[1][1]},
+    ]});
+  }
   if (input.parallel) {
     assert(input.members.every(member=>!member.write));
     return send({type:"parallel",assignments:input.parallel.map((to,i) =>
       ({to, ...(to.startsWith("+") ? {role:rows[i][0]} : {}), task:rows[i][1]}))});
   }
   assert.equal(input.remaining,0);
-  assert.deepEqual(input.history.events.filter(e=>e.type==="report").map(e=>e.text),rows.map(r=>r[2]));
+  const reports = input.history.events.filter(e=>e.type==="report");
+  if (reports.at(-1).call === 8) {
+    assert.deepEqual(reports.slice(-2).map(e=>e.text),rows.slice(0,2).map(r=>r[2]));
+    return send({type:"reply",text:rows[0][2]+" "+rows[1][2]});
+  }
+  assert.deepEqual(reports.map(e=>e.text),rows.map(r=>r[2]));
   send({type:"reply",text:answer});
 }
 
@@ -93,7 +108,10 @@ async function check(browser,home,lang) {
       current:"https://new.example",previous:"https://old.example",token:"parallel-test",
     }};
     if (action==="say") assert.equal(req.confirm_destination,"parallel-test");
-    return cli(action,id,req.task,"--parallel",req.parallel.join(","),...action==="say"?["--version",version]:[]);
+    const flags = req.choose_from
+      ? ["--choose-from",req.choose_from.join(","),"--max-reviewers",String(req.max_reviewers)]
+      : ["--parallel",req.parallel.join(",")];
+    return cli(action,id,req.task,...flags,...action==="say"?["--version",version]:[]);
   });
   await page.addInitScript(()=>{window.__TAURI__={core:{invoke:window.bridge}};});
   await openApp(page);
@@ -101,6 +119,7 @@ async function check(browser,home,lang) {
   const pick=page.locator(".team-request-draft");
   const dialog=page.locator(".team-recipients[open]");
   const parallel=dialog.locator(".team-parallel-mode");
+  const lead=dialog.locator(".team-lead-mode");
   const submit=dialog.locator(".primary");
   const member=id=>dialog.locator('[data-member="'+id+'"]');
   const add=id=>dialog.locator('[data-client="'+id+'"] [data-step="1"]');
@@ -121,6 +140,7 @@ async function check(browser,home,lang) {
   await pick.click();
   await dialog.locator("[data-invite=codex]").click();
   assert(await parallel.isDisabled());
+  assert(await lead.isDisabled());
   await page.keyboard.press("Escape");
   await choose();
   await dialog.locator("textarea").fill(task);
@@ -172,9 +192,88 @@ async function check(browser,home,lang) {
   assert.equal(await list.locator(".assignment-item").count(),6);
   assert.equal(await list.locator('[data-state="failed"]').count(),2);
   assert.deepEqual(fs.readFileSync(join(home,"workers"),"utf8").trim().split("\n").sort(),["1","2","3","4","5","6"]);
+  await page.keyboard.press("Escape");
+  const cap=n=>dialog.locator('[data-maximum="'+n+'"]');
+  const reviewTask=text("请按需找人并行核对退款重试和优惠叠加，汇总两边的结论。",
+    "Choose reviewers for refund retries and coupon stacking, then compare their findings.");
+  await pick.click();
+  await lead.press("Enter");
+  await dialog.locator("textarea").fill(reviewTask);
+  assert(await submit.isDisabled());
+  await member("codex").click();
+  await cap(1).click();
+  assert(await submit.isEnabled());
+  await parallel.click();
+  assert(await submit.isDisabled());
+  await lead.click();
+  assert.equal(await cap(4).getAttribute("aria-pressed"),"true");
+  assert(await submit.isDisabled());
+  assert.equal(await dialog.locator("textarea").inputValue(),reviewTask);
+  await cap(2).press("Enter");
+  await member("codex").click();
+  await member("claude:2").press("Enter");
+  await add("codex").click();
+  await add("codex").click();
+  assert(await add("codex").isDisabled());
+  // Two open guest seats, three new alternatives across clients.
+  await add("claude").click();
+  assert(await submit.isEnabled());
+  assert.match(await dialog.locator(".team-review-count").innerText(),/5.*2/);
+  assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1 &&
+    d.querySelector(".desk-body").scrollWidth <= d.querySelector(".desk-body").clientWidth+1 &&
+    d.querySelector(".team-invite-warning").getBoundingClientRect().bottom <= d.querySelector(".primary").getBoundingClientRect().top &&
+    d.querySelector(".team-review-count").getBoundingClientRect().right < d.querySelector(".secondary").getBoundingClientRect().left &&
+    d.getBoundingClientRect().bottom <= innerHeight));
+  await shot("lead-choice-compact");
+  await page.setViewportSize({width:1120,height:872});
+  await dialog.locator(".desk-body").evaluate(el=>el.scrollTop=0);
+  await shot("lead-choice");
+  await submit.click();
+  await destination.waitFor();
+  const details=destination.locator(".team-route-summary");
+  assert.match(await details.innerText(),/Codex × 2/);
+  assert((await details.innerText()).includes(text("最多 2 位","up to 2")));
+  assert(!attempts.at(-1).parallel);
+  await destination.locator(".primary").click();
+  const picked = progress.filter({hasText:text("主 Agent 选人","Lead picks")});
+  await picked.filter({hasText:"2 / 2"}).waitFor();
+  await pick.waitFor();
+  assert.equal(attempts.at(-1).max_reviewers,2);
+  assert.deepEqual(attempts.at(-1).choose_from,["codex","claude:2","+codex","+codex","+claude"]);
+  const final=await cli("show",attempts.at(-1).id);
+  assert.equal(final.state,"done");
+  assert.deepEqual(final.chat.lead_selected,[7,8]);
+  assert.deepEqual(final.chat.events.filter(e=>e.type==="delegate").slice(-2).map(e=>e.to),["claude:sub3","codex"]);
+  assert.deepEqual(fs.readFileSync(join(home,"workers"),"utf8").trim().split("\n").sort(),["1","2","3","4","5","6","7","8"]);
+  await page.click(".team-assignments-toggle");
+  await list.getByRole("combobox").click();
+  await page.getByRole("option",{name:text("主 Agent 选人","Lead picks"),exact:true}).click();
+  assert.equal(await list.locator(".assignment-item").count(),2);
+  await page.keyboard.press("Escape");
+  await pick.click();
+  await lead.click();
+  assert(await submit.isDisabled());
+  assert.equal(await cap(4).getAttribute("aria-pressed"),"true");
+  assert.equal(await dialog.locator('[data-member][aria-pressed=true]').count(),0);
+  await dialog.locator("textarea").fill(reviewTask);
+  await add("codex").click();
+  await add("claude").click();
+  assert(await add("codex").isDisabled());
+  assert.match(await dialog.locator(".team-review-count").innerText(),/2.*1/);
+  await submit.click();
+  await destination.waitFor();
+  assert((await details.innerText()).includes(text("最多 1 位","up to 1")));
+  assert.equal(attempts.at(-1).max_reviewers,1);
+  await destination.locator(".secondary").click();
+  assert.equal(await page.locator(".team-compose textarea").inputValue(),reviewTask);
+  await pick.click();
+  await lead.click();
+  assert(await submit.isDisabled());
+  await page.keyboard.press("Escape");
+  assert.deepEqual((await cli("show",final.id)).chat,final.chat);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log(lang,"parallel selection, draft isolation, live progress, destination, missing reports and summary passed");
+  console.log(lang,"parallel selection, lead picks, candidate limits, draft isolation, live progress, destination, missing reports and summary passed");
 }
 
 (async()=>{

@@ -469,6 +469,34 @@ mod tests {
     }
 
     #[test]
+    fn candidate_review_confirmation_binds_mode_multiplicity_and_limit() {
+        let job = pending_job();
+        let scope = |mut req: Value| {
+            req["action"] = json!("say");
+            let action = Action::FollowUp {
+                parallel: bridge::Parallel::parse(&req).unwrap(),
+                text: "review".into(),
+                team: None,
+                route: vec![],
+                order: None,
+                auto_invite: Default::default(),
+            };
+            Destination::scope(&job, &action, false, "endpoint").unwrap()
+        };
+        let pool = json!(["codex:2", "+codex", "+codex"]);
+        let token = scope(json!({"choose_from":pool,"max_reviewers":2}));
+        for changed in [
+            json!({"parallel":pool}),
+            json!({"choose_from":pool}),
+            json!({"choose_from":pool,"max_reviewers":1}),
+            json!({"choose_from":["codex:2","+codex"],"max_reviewers":2}),
+            json!({"choose_from":["codex:2","+claude","+codex"],"max_reviewers":2}),
+        ] {
+            assert_ne!(token, scope(changed));
+        }
+    }
+
+    #[test]
     fn each_message_binds_the_full_invitation_list_including_duplicates() {
         let job = pending_job();
         let scope = |text: &str, clients: Value| {

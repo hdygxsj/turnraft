@@ -273,7 +273,10 @@ impl Job {
             .context(INVALID)?;
         let tail = &chat.events[start..];
         ensure!(
-            (4..=2 * MAX_CALLS).contains(&tail.len()) && tail.len() % 2 == 0,
+            tail.len() % 2 == 0
+                && chat.valid_parallel_mode(first, tail.len() / 2)
+                && matches!(chat.events[..start].last(), Some(Event::User { route, .. }) if route.is_empty())
+                && !chat.auto,
             INVALID
         );
         let mut workers = Vec::new();
@@ -290,11 +293,8 @@ impl Job {
             };
             ensure!(
                 first.checked_add(i) == Some(*call)
-                    && chat.parallel.get(call) == Some(&first)
                     && reason == "interrupted"
-                    && chat.assignment_scopes.get(call).is_some_and(|s| !s.write)
-                    && !chat.was_write_once(*call)
-                    && !chat.shared_reports.contains_key(call)
+                    && chat.assignment_scopes.contains_key(call)
                     && !workers.iter().any(|w: &Work| w.member == *to),
                 INVALID
             );
@@ -396,6 +396,42 @@ impl Job {
 }
 
 impl Conversation {
+    // Fixed batches have no selection markers. A lead-selected batch
+    // records every call, in order, and may consist of a single reviewer.
+    // Check only this batch's markers, even when inspecting old turns.
+    pub(in crate::teams) fn valid_parallel_mode(&self, first: usize, count: usize) -> bool {
+        if first == 0
+            || !(1..=MAX_CALLS).contains(&count)
+            || self.parallel.values().filter(|&&n| n == first).count() != count
+        {
+            return false;
+        }
+        let Some(last) = first.checked_add(count - 1) else {
+            return false;
+        };
+        // A saved map cannot turn a serial assignment with attachments or
+        // temporary write access into a parallel review during recovery.
+        if (first..=last).any(|call| {
+            self.parallel.get(&call) != Some(&first)
+                || self.assignment_scopes.get(&call).is_some_and(|s| s.write)
+                || self.was_write_once(call)
+                || self.shared_reports.contains_key(&call)
+        }) {
+            return false;
+        }
+        let mut markers = self
+            .lead_selected
+            .iter()
+            .copied()
+            .filter(|n| (first..=last).contains(n))
+            .peekable();
+        if markers.peek().is_none() {
+            count >= 2
+        } else {
+            markers.eq(first..=last)
+        }
+    }
+
     fn fill_parallel_slot(
         &mut self,
         work: &Work,
@@ -448,6 +484,54 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_single_reviewer_needs_a_lead_selection_even_after_interruption() {
+        let mut job = batch();
+        let chat = job.chat.as_mut().unwrap();
+        chat.events.truncate(3);
+        chat.parallel.remove(&2);
+        chat.assignment_scopes.remove(&2);
+        assert!(!chat.parallel_assignment(1, 1));
+        assert!(job.parallel_workers(1).is_err());
+
+        job.chat.as_mut().unwrap().lead_selected.push(1);
+        let workers = job.parallel_workers(1).unwrap();
+        assert_eq!(workers.len(), 1);
+        assert!(!workers[0].write);
+        assert!(job.chat.as_ref().unwrap().parallel_assignment(1, 1));
+        assert_eq!(job.summary_options(true), None);
+        job.chat
+            .as_mut()
+            .unwrap()
+            .fill_parallel_slot(&workers[0], Ok("one report".into()), false)
+            .unwrap();
+        assert_eq!(job.summary_options(false), None);
+        assert_eq!(job.summary_options(true), Some((1, vec![])));
+
+        job.state = "failed".into();
+        job.chat.as_mut().unwrap().lead_selected.clear();
+        assert_eq!(job.summary_options(false), None);
+        let chat = job.chat.as_mut().unwrap();
+        chat.lead_selected.push(1);
+        chat.parallel.clear();
+        assert_eq!(job.summary_options(false), None);
+    }
+
+    #[test]
+    fn selection_markers_must_cover_the_entire_batch_exactly_once() {
+        let mut job = batch();
+        for markers in [vec![1], vec![2], vec![2, 1], vec![1, 1], vec![1, 2, 2]] {
+            job.chat.as_mut().unwrap().lead_selected = markers;
+            assert!(job.parallel_workers(1).is_err());
+            assert!(!job.chat.as_ref().unwrap().parallel_assignment(3, 2));
+        }
+        job.chat.as_mut().unwrap().lead_selected = vec![1, 2];
+        assert_eq!(job.parallel_workers(1).unwrap().len(), 2);
+        assert!(job.chat.as_ref().unwrap().parallel_assignment(3, 2));
+        job.chat.as_mut().unwrap().parallel.insert(3, 1);
+        assert!(job.parallel_workers(1).is_err());
     }
 
     #[test]

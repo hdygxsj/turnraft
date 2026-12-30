@@ -98,11 +98,15 @@ impl Job {
             }
             events = rest;
         }
-        if !(2..=4).contains(&seen.len()) || reports.is_empty()
-            || chat.parallel.values().filter(|&&n|n==first).count()!=seen.len()
-            || !events.iter().all(|e| matches!(e,Event::Stopped{reason} if matches!(reason.as_str(),"failed"|"cancelled"|"interrupted"))) {
-                return None;
-            }
+        if !chat.valid_parallel_mode(first, seen.len())
+            || reports.is_empty()
+            || !events.iter().all(|event| {
+                matches!(event, Event::Stopped { reason }
+                    if matches!(reason.as_str(), "failed" | "cancelled" | "interrupted"))
+            })
+        {
+            return None;
+        }
         let single = if missing.len() == 1 {
             missing.pop()
         } else {
@@ -151,12 +155,15 @@ impl Job {
             .events
             .iter()
             .rposition(|e| matches!(e, Event::User { .. }))?;
-        let Event::User { text, .. } = &chat.events[start] else {
+        let Event::User { text, route } = &chat.events[start] else {
             return None;
         };
         let mut events = &chat.events[start + 1..];
         if let Some(Event::Delegate { call, .. }) = events.first() {
             if chat.parallel.contains_key(call) {
+                if !route.is_empty() {
+                    return None;
+                }
                 return self.parallel_material(chat, text, events, *call);
             }
         }
@@ -185,6 +192,8 @@ impl Job {
                 && !chat.opencode_threads.contains_key(call)
                 && rest.iter().all(|e| matches!(e, Event::Stopped { .. }));
             if *call <= previous_call
+                || chat.parallel.contains_key(call)
+                || chat.lead_selected.contains(call)
                 || !(self.recorded_member(to) || declined)
                 || task.trim().is_empty()
                 || task.len() > 8192
@@ -304,5 +313,73 @@ impl Job {
             runner::invoke(&self.team.lead, false, &self.team.workspace, &prompt, stop)?
         };
         self.accept_summary(raw, &skipped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_uses_the_latest_batch_and_preserves_legacy_fixed_reviews() {
+        // A pre-selection snapshot. The lead stopped after one worker failed.
+        let mut job: Job = serde_json::from_value(json!({
+            "id":uuid(), "state":"failed", "current":"codex", "task":"first",
+            "created":1, "assignments":[], "results":[], "summary":"", "error":"",
+            "team":{"id":uuid(),"name":"review","workspace":"/project",
+                "lead":"codex","members":["codex:2","claude"],"writers":[]},
+            "chat":{"auto":false,"parallel":{"1":1,"2":1},
+                "assignment_scopes":{"1":{"role":"","write":false},"2":{"role":"","write":false}},
+                "events":[
+                    {"type":"user","text":"first"},
+                    {"type":"delegate","call":1,"to":"codex:2","task":"inspect"},
+                    {"type":"report","call":1,"from":"codex:2","text":"old report"},
+                    {"type":"delegate","call":2,"to":"claude","task":"verify"},
+                    {"type":"stopped","reason":"failed"},
+                    {"type":"stopped","reason":"cancelled"}
+                ]}
+        }))
+        .unwrap();
+        assert_eq!(job.summary_options(false), Some((1, vec![2])));
+        assert!(json!(job)["chat"].get("lead_selected").is_none());
+        job.chat.as_mut().unwrap().lead_selected = vec![1];
+        assert!(job.summary_material().is_none());
+        job.chat.as_mut().unwrap().lead_selected.push(2);
+        assert_eq!(job.summary_options(false), Some((1, vec![2])));
+
+        let mut snapshot = json!(job);
+        let chat = &mut snapshot["chat"];
+        chat["parallel"]["3"] = json!(3);
+        chat["assignment_scopes"]["3"] = json!({"role":"", "write":false});
+        chat["lead_selected"] = json!([1, 2, 3]);
+        chat["events"].as_array_mut().unwrap().extend([
+            json!({"type":"user","text":"second"}),
+            json!({"type":"delegate","call":3,"to":"claude","task":"new check"}),
+            json!({"type":"report","call":3,"from":"claude","text":"new report"}),
+            json!({"type":"stopped","reason":"failed"}),
+            json!({"type":"stopped","reason":"interrupted"}),
+        ]);
+        let job: Job = serde_json::from_value(snapshot.clone()).unwrap();
+        let data = json!(job.summary_material().unwrap());
+        assert_eq!(
+            data,
+            json!({"request":"second","reports":[
+                {"call":3,"agent":"claude","task":"new check","result":"new report"}
+            ]})
+        );
+        for (pointer, value) in [
+            ("/chat/lead_selected", json!([1, 2])),
+            ("/chat/assignment_scopes/3/write", json!(true)),
+            ("/chat/parallel/3", json!(1)),
+            (
+                "/chat/events/8",
+                json!({"type":"stopped","reason":"interrupted"}),
+            ),
+        ] {
+            let mut broken = snapshot.clone();
+            *broken.pointer_mut(pointer).unwrap() = value;
+            let job: Job = serde_json::from_value(broken).unwrap();
+            assert!(job.summary_options(false).is_none(), "{pointer}");
+        }
     }
 }

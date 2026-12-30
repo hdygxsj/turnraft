@@ -243,6 +243,16 @@ fi
         ]
     }
 
+    fn choose<'a>(&'a self, pool: &'a str) -> [&'a str; 5] {
+        [
+            "chat",
+            &self.team,
+            "review the patch",
+            "--choose-from",
+            pool,
+        ]
+    }
+
     fn call(&self, args: &[&str]) -> Value {
         let out = self.cmd(args).output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
@@ -283,6 +293,9 @@ fi
         for key in [
             "history",
             "parallel",
+            "choose_from",
+            "max_reviewers",
+            "max_invitations",
             "members",
             "reports",
             "write_once",
@@ -342,6 +355,269 @@ fn stopped(out: Output, state: &str) -> Value {
     let job: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
     assert_eq!(job["state"], state, "{job}");
     job
+}
+
+fn check_pool(lead: Value, pool: &str, reviewers: usize, invitations: usize) {
+    let targets: Vec<_> = pool.split(',').collect();
+    assert_eq!(lead["choose_from"], json!(targets));
+    assert_eq!(lead["max_reviewers"], reviewers);
+    assert_eq!(lead["max_invitations"], invitations);
+    assert_eq!(lead["remaining"], reviewers);
+    assert_eq!(lead["guest_slots"], invitations);
+    assert!(lead.get("parallel").is_none());
+    let members = lead["members"].as_array().unwrap();
+    let clients = lead["invite_clients"].as_array().unwrap();
+    assert!(members.iter().all(|m| m["write"] == false));
+    let mut roster: Vec<_> = members
+        .iter()
+        .map(|m| m["agent"].as_str().unwrap().to_owned())
+        .collect();
+    roster.extend(
+        clients
+            .iter()
+            .map(|client| format!("+{}", client.as_str().unwrap())),
+    );
+    roster.sort();
+    let mut expected = targets;
+    expected.sort();
+    expected.dedup();
+    assert_eq!(roster, expected);
+}
+
+#[test]
+fn lead_selects_an_ordered_subset_with_independent_instances_for_one_message() {
+    let f = Fixture::new();
+    let pool = "+codex,+claude,+codex,codex:2,qoder-cli";
+    f.queue(&[batch("codex:2,+codex,+codex")]);
+    f.put("barrier", "1 2 3");
+    let done = f.call(&[&f.choose(pool)[..], &["--max-reviewers", "3"]].concat());
+    check_pool(f.prompt("lead.1"), pool, 3, 3);
+    assert_eq!(done["state"], "done");
+    assert_eq!(f.read("order"), "3\n2\n1\n");
+    assert_eq!(f.read("leads").matches("--sandbox read-only").count(), 2);
+    let chat = &done["chat"];
+    assert_eq!(chat["parallel"], json!({"1":1,"2":1,"3":1}));
+    assert_eq!(chat["lead_selected"], json!([1, 2, 3]));
+    assert_eq!(chat["guests"].as_object().unwrap().len(), 2);
+    assert_eq!(f.worker(1, "codex:2")["responsibility"], "tests");
+    assert_eq!(f.worker(2, "codex:sub1")["responsibility"], "reviewer 2");
+    assert_eq!(f.worker(3, "codex:sub2")["responsibility"], "reviewer 3");
+    let summary = f.prompt("lead.2");
+    assert_eq!(summary["remaining"], 0);
+    assert_eq!(summary["history"]["events"][6]["text"], "report-3");
+
+    let guests = "codex:sub2,codex:sub1";
+    let again = [
+        "say",
+        id(&done),
+        "one more",
+        "--version",
+        version(&done),
+        "--choose-from",
+        guests,
+        "--max-reviewers",
+        "1",
+    ];
+    f.queue(&[batch("codex:sub1")]);
+    let single = f.call(&again);
+    f.deny(&again);
+    check_pool(f.prompt("lead.3"), guests, 1, 0);
+    assert_eq!(f.worker(4, "codex:sub1")["responsibility"], "reviewer 2");
+    assert_eq!(single["chat"]["lead_selected"], json!([1, 2, 3, 4]));
+    assert_eq!(single["chat"]["parallel"], json!({"1":1,"2":1,"3":1,"4":4}));
+    f.queue(&[delegate("codex:sub1")]);
+    let next = f.call(&["say", id(&single), "manual", "--version", version(&single)]);
+    assert_eq!(next["state"], "review");
+    assert_eq!(f.read("workers").lines().count(), 4);
+    assert_eq!(
+        next["chat"]["lead_selected"],
+        single["chat"]["lead_selected"]
+    );
+    for key in ["choose_from", "max_reviewers", "max_invitations"] {
+        assert!(summary.get(key).is_none());
+        assert!(f.prompt("lead.5").get(key).is_none());
+        assert!(next["chat"].get(key).is_none());
+    }
+}
+
+#[test]
+fn choice_pool_can_offer_alternatives_for_the_last_guest_seat() {
+    let f = Fixture::new();
+    let initial = "+codex,+codex,+claude";
+    f.queue(&[batch(initial)]);
+    let first = f.call(&f.chat(initial));
+    let pool = "+codex,codex:sub2,+claude";
+    f.deny(&[
+        "say",
+        id(&first),
+        "twice",
+        "--version",
+        version(&first),
+        "--choose-from",
+        "+codex,+codex",
+    ]);
+    // A two-person selection can include at most one of the new instances.
+    f.queue(&[batch("+claude,+codex")]);
+    let failed = f.failed(&[
+        "say",
+        id(&first),
+        "check",
+        "--version",
+        version(&first),
+        "--choose-from",
+        pool,
+    ]);
+    check_pool(f.prompt("lead.3"), pool, 2, 1);
+    assert_eq!(first["chat"]["guests"], failed["chat"]["guests"]);
+    assert_eq!(first["chat"]["parallel"], failed["chat"]["parallel"]);
+    assert!(failed["chat"].get("lead_selected").is_none());
+    assert_eq!(f.read("workers").lines().count(), 3);
+
+    f.queue(&[batch("+claude,codex:sub2")]);
+    let done = f.call(&[
+        "say",
+        id(&failed),
+        "retry",
+        "--version",
+        version(&failed),
+        "--choose-from",
+        pool,
+    ]);
+    assert_eq!(done["chat"]["lead_selected"], json!([4, 5]));
+    assert_eq!(done["chat"]["guests"].as_object().unwrap().len(), 4);
+    f.worker(4, "claude:sub4");
+    f.worker(5, "codex:sub2");
+    f.deny(&[
+        "say",
+        id(&done),
+        "full",
+        "--version",
+        version(&done),
+        "--choose-from",
+        "+codex",
+    ]);
+}
+
+#[test]
+fn invalid_choice_parameters_do_not_start_a_chat_or_contact_the_lead() {
+    let f = Fixture::new();
+    for pool in [
+        "",
+        "codex",
+        "codex:3",
+        "codex:sub1",
+        "+codex,@1",
+        "codex:2,codex:2",
+        "+codex,,+claude",
+        "+codex,+codex,+codex,+codex,+codex",
+    ] {
+        f.deny(&f.choose(pool));
+    }
+    f.deny(&["chat", &f.team, "alone", "--max-reviewers", "1"]);
+    let order = f.call(&["save-order", &f.team, "Review", "--route", "codex:2"]);
+    for extra in [
+        &["--auto"][..],
+        &["--auto-invite", "codex"],
+        &["--route", "codex:2"],
+        &["--order", id(&order), "--order-version", version(&order)],
+        &["--parallel", "codex:2,+claude"],
+        &["--max-reviewers", "0"],
+        &["--max-reviewers", "5"],
+    ] {
+        f.deny(&[&f.choose("codex:2,+claude")[..], extra].concat());
+    }
+    assert_eq!(f.call(&["list"])["jobs"], json!([]));
+    let pool = "+codex,+codex,+codex,+codex,+claude,+opencode,qoder-cli";
+    f.queue(&[reply()]);
+    let direct = f.call(&f.choose(pool));
+    check_pool(f.prompt("lead.1"), pool, 4, 4);
+    assert_eq!(direct["state"], "done");
+    for key in ["parallel", "lead_selected", "guests"] {
+        assert!(direct["chat"].get(key).is_none());
+    }
+    assert!(f.read("workers").is_empty());
+}
+
+#[test]
+fn lead_cannot_expand_a_choice_pool_or_grant_itself_write_access() {
+    let f = Fixture::new();
+    let pool = "+codex,codex:2,+claude";
+    let mut write = batch("+codex,codex:2");
+    write["assignments"][1]["write_once"] = json!(true);
+    for wrong in [
+        delegate("codex:2"),
+        invite(),
+        write,
+        batch("codex:2,codex:2"),
+        batch("+codex,+codex"),
+        batch("+codex,qoder-cli"),
+        batch("codex:2,+opencode"),
+        batch("+codex,codex:2,+claude"),
+        json!({"protocol":"turnraft/v1","type":"parallel","assignments":[]}),
+    ] {
+        f.queue(&[wrong]);
+        let failed = f.failed(&[&f.choose(pool)[..], &["--max-reviewers", "2"]].concat());
+        for key in [
+            "lead_selected",
+            "parallel",
+            "invites",
+            "guests",
+            "assignment_scopes",
+        ] {
+            assert!(failed["chat"].get(key).is_none(), "{failed}");
+        }
+        assert!(f.read("workers").is_empty());
+    }
+}
+
+#[test]
+fn single_reviewer_summary_recovery_never_reuses_the_choice_authorization() {
+    let f = Fixture::new();
+    let pool = "+codex,+claude";
+    f.queue(&[batch("+claude"), batch("+codex")]);
+    let failed = f.failed(&f.choose(pool));
+    check_pool(f.prompt("lead.1"), pool, 2, 2);
+    assert_eq!(failed["chat"]["lead_selected"], json!([1]));
+    assert_eq!(failed["summary_reports"], 1);
+    assert!(failed.get("summary_missing_call").is_none());
+    let done = f.call(&["summarize", id(&failed), "--version", version(&failed)]);
+    assert_eq!(done["state"], "done");
+    assert_eq!(f.prompt("summary")["reports"][0]["agent"], "claude:sub1");
+    assert_eq!(f.read("workers"), "1\n");
+    assert_eq!(done["chat"]["lead_selected"], json!([1]));
+}
+
+#[test]
+fn cancelled_single_choice_is_an_executed_task_even_without_a_native_thread() {
+    let f = Fixture::new();
+    f.put("barrier", "1");
+    f.put("hold", "");
+    f.queue(&[batch("qoder-cli")]);
+    let mut child = f
+        .cmd(&f.choose("qoder-cli"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    f.wait(&mut child, &["holding.1"]);
+    let jobs = f.call(&["list"]);
+    let run = id(&jobs["jobs"][0]);
+    let live = f.call(&["show", run]);
+    f.call(&["cancel", run]);
+    let cancelled = stopped(child.wait_with_output().unwrap(), "cancelled");
+    check_pool(f.prompt("lead.1"), "qoder-cli", 1, 0);
+    assert_eq!(
+        live["chat"]["events"][2],
+        json!({"type":"running","call":1})
+    );
+    assert_eq!(live["chat"]["lead_selected"], json!([1]));
+    assert_eq!(cancelled["chat"]["lead_selected"], json!([1]));
+    assert_eq!(cancelled["chat"]["parallel"], json!({"1":1}));
+    assert!(cancelled.get("reassignable_call").is_none());
+    assert!(cancelled.get("summary_reports").is_none());
+    let records = f.cancelled_history(run, &["qoder-cli"]);
+    assert_eq!(records[2], json!({"kind":"stopped"}));
+    f.worker(1, "qoder-cli");
 }
 
 #[test]

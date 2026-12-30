@@ -65,6 +65,10 @@ pub(super) struct Conversation {
     // Each parallel call points to the first call of its batch. History only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parallel: BTreeMap<usize, usize>,
+    // Calls selected by the lead within one message's candidate pool.
+    // Never restore the candidate list or its grants from chat history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lead_selected: Vec<usize>,
     // Audit history only. Neither dispatch nor admission grants access from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     write_once: Vec<usize>,
@@ -275,6 +279,7 @@ impl Conversation {
         self.assignment_scopes.insert(call, scope);
         self.auto_invited.retain(|n| *n < call);
         self.parallel.retain(|n, _| *n < call);
+        self.lead_selected.retain(|n| *n < call);
         self.write_once.retain(|n| *n < call);
         self.original_tasks.remove(&call);
         self.help_requests.remove(&call);

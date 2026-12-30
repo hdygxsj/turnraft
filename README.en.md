@@ -291,13 +291,23 @@ Browsing and copying run locally. Previews and copies can contain sensitive text
 
 By default, review each assignment. Check the client, role and task, then select **Invite and run**. From a [pending invitation](docs/guest-invite-en.png) in the inbox, select **Open in Teams** to return to the original chat. Removing a helper preserves reports and the saved team.
 
-**Let the lead invite helpers on its own.** Select the add-person icon and choose [Auto-invite](docs/auto-invite-en.png). Set a limit for each client, then select **Allow and send**. The lead chooses who to invite and can run one read-only task per new helper. Unused invitations expire at the first pause for review, a request for help or the end of this message. [See a lead collect two reports](docs/auto-invite-result-en.png).
+**Let the lead read each report before inviting the next helper.** Select the add-person icon and choose [Auto-invite](docs/auto-invite-en.png). Set a limit for each client, then select **Allow and send**. The lead chooses who to invite and can run one read-only task per new helper. Unused invitations expire at the first pause for review, a request for help or the end of this message. [See a lead collect two reports](docs/auto-invite-result-en.png).
 
 ```sh
 turnraft teams chat TEAM_ID "Ask for separate reviews of refund retries and coupon stacking. Summarize the risks." --auto-invite codex,codex,claude
 ```
 
 The example allows up to two new Codex instances and one Claude Code instance, in any order. The same option works with `teams say`. Existing members, follow-up assignments and suggested report attachments still require review. Use `--auto-invite` on its own, without `--route` or `--auto`. The lead keeps its existing permissions. Providers may receive tasks and files and charge for usage.
+
+### Let the lead choose reviewers
+
+Open the add-person menu and select [Lead picks](docs/lead-choice-en.png). Choose existing teammates, allow new subagents, or mix both. Set a limit of one to four reviewers and select **Let lead choose**. The lead can answer directly or select a subset for independent read-only tasks. Reports appear as they arrive. Find the selected reviewers under **Assignments → Lead picks**.
+
+```sh
+turnraft teams chat TEAM_ID "Choose reviewers for refund retries and coupon stacking. Summarize the risks." --choose-from +codex,+codex,+claude --max-reviewers 2
+```
+
+Here the lead can ask up to two reviewers, including two separate Codex instances. Replace a `+client` with a member ID such as `codex:2` to include an existing teammate. The default limit is four. Available seats may reduce it. Only selected new helpers join the chat. This permission expires after the message. The lead also runs read-only for this review. Providers may receive tasks and files and charge for usage.
 
 ### Run a parallel review
 

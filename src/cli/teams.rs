@@ -24,6 +24,34 @@ impl OrderArgs {
     }
 }
 
+#[derive(clap::Args)]
+pub struct ReviewArgs {
+    /// Have the lead split one read-only review across 2–4 targets at once, e.g. +codex,+claude,codex:2
+    #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite"])]
+    parallel: Vec<String>,
+    /// Let the lead pick read-only reviewers for this message, e.g. +codex,+codex,claude
+    #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite", "parallel"])]
+    choose_from: Vec<String>,
+    /// Limit this review to 1–4 participants besides the lead (default 4)
+    #[arg(long, requires = "choose_from", value_parser = clap::value_parser!(u8).range(1..=4))]
+    max_reviewers: Option<u8>,
+}
+
+impl ReviewArgs {
+    fn attach(self, mut request: serde_json::Value) -> serde_json::Value {
+        if !self.parallel.is_empty() {
+            request["parallel"] = json!(self.parallel);
+        }
+        if !self.choose_from.is_empty() {
+            request["choose_from"] = json!(self.choose_from);
+            if let Some(limit) = self.max_reviewers {
+                request["max_reviewers"] = json!(limit);
+            }
+        }
+        request
+    }
+}
+
 #[derive(Subcommand)]
 pub enum TeamCommand {
     /// Show teams, runs and available clients
@@ -126,9 +154,8 @@ pub enum TeamCommand {
         /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
-        /// Have the lead split one read-only review across 2–4 targets at once, e.g. +codex,+claude,codex:2
-        #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite"])]
-        parallel: Vec<String>,
+        #[command(flatten)]
+        review: ReviewArgs,
         /// Allow fixed-member delegations without review for this message
         #[arg(long)]
         auto: bool,
@@ -149,9 +176,8 @@ pub enum TeamCommand {
         /// (e.g. codex,claude,codex). Incompatible with --auto, --route and --order
         #[arg(long, value_delimiter = ',')]
         auto_invite: Vec<String>,
-        /// Have the lead split one read-only review across 2–4 targets at once, e.g. +codex,+claude,codex:2
-        #[arg(long, value_delimiter = ',', conflicts_with_all = ["order", "auto", "route", "auto_invite"])]
-        parallel: Vec<String>,
+        #[command(flatten)]
+        review: ReviewArgs,
         #[arg(long)]
         version: String,
         /// Confirm the reviewed destination for this exact native Codex action
@@ -410,11 +436,11 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             auto,
             route,
             auto_invite,
-            parallel,
-        } => saved.attach(
+            review,
+        } => saved.attach(review.attach(
             json!({"action":"chat","id":team,"task":message,"auto":auto,"route":route,
-                    "auto_invite":auto_invite,"parallel":parallel}),
-        ),
+                    "auto_invite":auto_invite}),
+        )),
         Say {
             run,
             message,
@@ -423,12 +449,12 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
             auto,
             route,
             auto_invite,
-            parallel,
+            review,
             use_current_team,
             confirm_destination,
         } => {
             let mut req = json!({"action":"say","id":run,"task":message,"version":version,
-                                 "auto":auto,"route":route,"auto_invite":auto_invite,"parallel":parallel});
+                                 "auto":auto,"route":route,"auto_invite":auto_invite});
             req["confirm_destination"] = json!(confirm_destination);
             if use_current_team {
                 let job = teams::run(&json!({"action":"show","id":run}))?;
@@ -439,7 +465,7 @@ pub fn run(cmd: TeamCommand) -> Result<()> {
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("Team no longer exists"))?;
             }
-            saved.attach(req)
+            saved.attach(review.attach(req))
         }
         Plan { team, task, auto } => json!({"action":"plan","id":team,"task":task,"auto":auto}),
         CodexCheck { run, only, refresh } => {

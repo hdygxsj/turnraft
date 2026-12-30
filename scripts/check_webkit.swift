@@ -328,6 +328,16 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 50));
   parallel.querySelector("[data-client=codex] [data-step='1']").click();
   require(!start.disabled && start.getBoundingClientRect().bottom <= innerHeight &&
     parallel.scrollWidth <= parallel.clientWidth + 1, "Parallel review clipping");
+  parallel.querySelector(".team-lead-mode").click();
+  const chosen = parallel.querySelector("button.primary");
+  require(chosen.disabled, "No inherited candidates");
+  parallel.querySelector("[data-maximum='1']").click();
+  parallel.querySelector(".team-parallel-member").click();
+  require(!chosen.disabled && chosen.getBoundingClientRect().bottom <= innerHeight &&
+    parallel.querySelector("[data-maximum='1']").getAttribute("aria-pressed") === "true" &&
+    parallel.scrollWidth <= parallel.clientWidth + 1 &&
+    parallel.querySelector(".team-invite-warning").getBoundingClientRect().bottom <= chosen.getBoundingClientRect().top,
+    "Lead selection controls or limit");
   parallel.querySelector("button.secondary").click();
   require(!parallel.open && draft.value==="Check again" && !draft.teamRoute.length && !auto.checked,
     "Parallel permission survived cancellation");

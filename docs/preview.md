@@ -1,8 +1,8 @@
-# Turnraft 0.139.0 预览
+# Turnraft 0.140.0 预览
 
 [English](#english) · [使用手册](guide.md)
 
-从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.139.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
+从 GitHub 上的 0.59.0 升级？独立分支 `preview/0.120.0` 汇集了 0.60.0 至 0.140.0 的改动，尚未作为 GitHub Release 发布。桌面版以 macOS 为主，Linux 仅提供命令行预览。请按你使用的客户端版本核对结果。
 
 ## 先试一次离线复制
 
@@ -23,6 +23,7 @@ cargo build --locked -p turnraft
 
 ## 升级后值得试的操作
 
+- **[主 Agent 选人](guide.md#主-agent-选人)。** 设置候选名单和人数上限。主 Agent 可以直接答复，也可以选派最多四位成员并行复核。本条消息结束后授权失效。
 - **[并行复核](guide.md#并行复核)。** 选择 2–4 位已有成员或新子 Agent。主 Agent 拆分任务，所有人本轮只读。某一位失败时，其他成员的报告会保留。
 - **[仅本次可写](guide.md#只让子-agent-改一次文件)。** 从 0.138.0 起，自动邀请的复核员也可以在下一条指派中获准修改文件。任务结束后恢复只读。可以在「指派记录」中筛出这些任务。
 - **[复制或导出群聊](guide.md#复制或导出群聊)。** 0.137.0 起，等主 Agent 收到报告并回复后，点「复制群聊」。核对每位子 Agent 的任务和报告，复制到新会话或导出文件。成员私聊和在客户端单独续聊的消息不会跟随副本。
@@ -52,7 +53,7 @@ cargo build --locked -p turnraft
 
 ## English
 
-Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.139.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
+Coming from 0.59.0 on GitHub? The separate `preview/0.120.0` branch collects changes from 0.60.0 through 0.140.0. This preview has no GitHub Release. The desktop app targets macOS. Linux has a CLI preview only. Check the results with your own client versions.
 
 ### Try an offline copy first
 
@@ -73,6 +74,7 @@ The demo copies two turns from Codex to Claude Code in a temporary directory, ve
 
 ### What to try next
 
+- **[Lead picks](../README.en.md#let-the-lead-choose-reviewers).** Offer a pool of reviewers for one message. The lead can answer directly or select up to four people to work in parallel.
 - **[Parallel review](../README.en.md#run-a-parallel-review).** Pick two to four reviewers for independent read-only tasks. Reports stay available even if another reviewer fails.
 - **[Write for this task](../README.en.md#let-a-subagent-edit-files-for-one-task).** In 0.138.0, let a read-only reviewer make a fix on one approved assignment. The next task starts read-only. Filter **Assignments** to find these grants.
 - **[Copy or export a team chat](../README.en.md#copy-or-export-a-team-chat).** In 0.137.0, select **Copy chat** after the lead replies. Review each subagent’s tasks and reports, then create a new session or export a file. Private chats and follow-ups in native clients are excluded.

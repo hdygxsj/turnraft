@@ -100,6 +100,12 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 **只选主 Agent 就能开始。** 在「协作 → 新建协作组」里选择工作区和主 Agent。可以再加 0–3 位固定成员，每条对话还能容纳最多 4 位临时子 Agent，合计最多 8 位。主 Agent 在同一工作区分派任务、收取报告并汇总。每条用户消息最多安排 4 次指派，邀请新成员的首项任务也算在内。成员默认只收到自己的指派，能看到共享文件的改动。
 
+**想让主 Agent 挑人并行干活？** 点输入框旁的人形加号，选[「主 Agent 选人」](docs/guide.md#主-agent-选人)。勾选已有成员，或给新子 Agent 留名额，再设定本轮最多派几位。主 Agent 可以直接答复，也可以挑选合适的成员并行复核。本轮全员只读。[查看五选二示例](docs/lead-choice-zh.png)
+
+```sh
+turnraft teams chat TEAM_ID "按需找人核对退款重试和优惠叠加，汇总风险。" --choose-from +codex,+codex,+claude --max-reviewers 2
+```
+
 **想让几个人同时查？** 点输入框旁的人形加号，选[「并行复核」](docs/guide.md#并行复核)。选 2–4 位已有成员或新子 Agent，主 Agent 会把独立任务分给他们。本轮全员只读。每份报告一到就能查看，全部到齐后主 Agent 再汇总。[查看进行中的三人复核](docs/parallel-running-zh.png)
 
 **让主 Agent 邀请多个子 Agent。** 即使组里只有一位 Codex，也可以直接交代分工。
@@ -108,7 +114,7 @@ OpenCode 2 的项目需要先在客户端打开。若复制窗口显示[核对�
 
 默认逐次确认。点「邀请并执行」前可以核对任务、职责和写权限。离开对话后，在「消息 → 需要留意」里点「查看协作」即可回到原对话。[了解邀请和移出](docs/guide.md#邀请子-agent)
 
-**想让主 Agent 自己拉人干活？** 点输入框旁的人形加号，选[「自动邀请」](docs/guide.md#让主-agent-自动邀请只读成员)。例如允许最多两位 Codex 和一位 Claude Code，点「允许并发送」。主 Agent 按需选人，每位新成员可以直接执行一项只读任务。第一次暂停、收到求助或本条消息结束时，未用名额失效。[查看两位成员回报的示例](docs/auto-invite-result-zh.png)
+**需要看过第一份报告再决定请谁？** 点输入框旁的人形加号，选[「自动邀请」](docs/guide.md#让主-agent-自动邀请只读成员)。例如允许最多两位 Codex 和一位 Claude Code，点「允许并发送」。主 Agent 按需选人，每位新成员可以直接执行一项只读任务。第一次暂停、收到求助或本条消息结束时，未用名额失效。[查看两位成员回报的示例](docs/auto-invite-result-zh.png)
 
 ```sh
 turnraft teams chat TEAM_ID "请找人分别检查退款重试和优惠券叠加，汇总风险。" --auto-invite codex,codex,claude

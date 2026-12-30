@@ -119,7 +119,9 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 srv = http.server.HTTPServer(("127.0.0.1", 0), Model)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-signal.alarm(150 if slow_member else 85)
+# Allow for cold app-server starts across the full suite. Individual
+# commands and the concurrent model barrier keep their shorter deadlines.
+signal.alarm(150 if slow_member else 120)
 tmp = tempfile.TemporaryDirectory()
 home = Path(tmp.name).resolve()
 work = home / "workspace"
@@ -1439,6 +1441,14 @@ class ParallelModel(Model):
         finished[index].set()
 
 
+def prepare_batch(server, assignments, calls):
+    server.tasks = {task: (i, report) for i, (_, task, report) in enumerate(calls)}
+    server.ready = threading.Barrier(len(calls), timeout=6)
+    server.finished = [threading.Event() for _ in calls]
+    server.sent = []
+    replies.append(json.dumps(dict(protocol="turnraft/v1", type="parallel", assignments=assignments)))
+
+
 def native_parallel(server):
     group = run("create", "signals", "--workspace", str(work), "--lead", "codex",
                 "--members", "codex:2", "--write", "codex,codex:2")
@@ -1473,11 +1483,7 @@ def native_parallel(server):
             else:
                 reports.append({"type": "report", "call": n, "from": member, "text": report})
                 expected.append(reports[-1])
-        server.tasks = {task: (i, report) for i, (_, task, report) in enumerate(calls)}
-        server.ready = threading.Barrier(len(calls), timeout=6)
-        server.finished = [threading.Event() for _ in calls]
-        server.sent = []
-        replies.append(json.dumps(dict(protocol="turnraft/v1", type="parallel", assignments=assignments)))
+        prepare_batch(server, assignments, calls)
         if summary:
             replies.append(summary)
             expected.append(dict(type="reply", text=summary))
@@ -1499,6 +1505,7 @@ def native_parallel(server):
         chat = result["chat"]
         assert chat["events"] == expected, chat["events"]
         assert chat["parallel"] == batches
+        assert not chat.get("lead_selected")
         assert chat["codex_permissions"] == dict.fromkeys(batches, False)
         assert all(not scope["write"] for scope in chat["assignment_scopes"].values())
         if summary:
@@ -1545,11 +1552,121 @@ def native_parallel(server):
     print("Native Codex workers overlapped, preserved report order and summarized a partial batch without replay")
 
 
+def native_choice(server):
+    group = run("create", "charts review", "--workspace", str(work), "--lead", "codex",
+                "--members", "codex:2,codex:3", "--write", "codex,codex:2,codex:3")
+    before = len(requests)
+    prompt = "Choose chart reviewers"
+    calls = [
+        ("codex:2", "Check the scale", "Scale verified"),
+        ("codex:sub1", "Check the reef", "Reef verified"),
+        ("codex:sub2", "Check the channel", "Channel verified"),
+        ("codex:sub2", "Find the shallowest point", "Minimum depth verified"),
+    ]
+
+    def choose(args, pool, limit, slots, start, tasks, summary):
+        offset = len(requests)
+        selected = calls[start - 1:start - 1 + len(tasks)]
+        prepare_batch(server, tasks, selected)
+        replies.append(summary)
+        cap = ["--max-reviewers", str(limit)] if limit else []
+        job = run(*args, "--choose-from", ",".join(pool), *cap)
+        assert job["state"] == "done" and job["summary"] == summary
+        assert len(requests) == offset + 2 + len(tasks) and not replies
+        assert server.sent == list(reversed(server.tasks))
+        roster, = current_context("turnraft_team", offset)
+        assert roster["choose_from"] == pool and "parallel" not in roster
+        assert roster["max_reviewers"] == (limit or len(pool)) and roster["max_invitations"] == slots
+        assert {m["agent"] for m in roster["members"]} == set(pool) - {"+codex"}
+        assert roster["invite_clients"] == ["codex"]
+        assert all(not m["write"] for m in roster["members"])
+        chat = job["chat"]
+        assert not {"choose_from", "max_reviewers", "max_invitations"} & chat.keys()
+        assert chat["lead_selected"] == list(range(1, start + len(tasks)))
+        assert set(chat["guests"]) == {"codex:sub1", "codex:sub2"}
+        assert set(chat["codex_threads"]) == {str(n) for n in chat["lead_selected"]}
+        assert all(not scope["write"] for scope in chat["assignment_scopes"].values())
+        assert all(not allowed for allowed in chat["codex_permissions"].values())
+        for idx in range(offset + 1, offset + 1 + len(tasks)):
+            assignment, = current_context("turnraft_assignment", idx)
+            member, task, _ = calls[assignment["call"] - 1]
+            body = str(requests[idx]["input"])
+            assert assignment["to"] == member and task in body
+            assert "choose_from" not in body and prompt not in body
+            assert all(report not in body for _, _, report in calls)
+        reports, = current_context("turnraft_reports")
+        assert reports == [
+            {"type": "report", "call": n, "from": member, "text": report}
+            for n, (member, _, report) in enumerate(selected, start)
+        ]
+        return job
+
+    # Reverse the candidate order, use both independent invitation slots
+    # and leave the other fixed member untouched.
+    tasks = [dict(to="codex:2", task=calls[0][1]),
+             dict(to="+codex", role="Navigator", task=calls[1][1]),
+             dict(to="+codex", role="Pilot", task=calls[2][1])]
+    first = choose(["chat", group["id"], prompt], ["+codex", "+codex", "codex:2", "codex:3"],
+                   3, 2, 1, tasks, "Chart reviewed")
+    job_id, lead = first["id"], first["codex"]["id"]
+    assert first["chat"]["parallel"] == {"1": 1, "2": 1, "3": 1}
+    # Select just one returning guest. Neither the extra invitation nor
+    # the other fixed member should receive this turn.
+    second = choose(["say", job_id, "Double-check depth", "--version", first["version"]],
+                    ["+codex", "codex:sub2", "codex:3"], None, 1, 4,
+                    [dict(to="codex:sub2", task=calls[3][1])], "Depth checked")
+    assert second["codex"]["id"] == lead and second["chat"]["parallel"] == {"1": 1, "2": 1, "3": 1, "4": 4}
+    check_native_threads(second, prompt, calls, lead_turns=4)
+    check_sandbox(lead, "read-only", 4)
+    for thread in second["chat"]["codex_threads"].values():
+        check_sandbox(thread, "read-only", 1)
+
+    # A destination confirmation must cover this exact selection rule.
+    ask = ["say", job_id, "Anything else?", "--version", second["version"]]
+    pool = ["--choose-from", "+codex,codex:3"]
+    previous = settings.read_text()
+    try:
+        settings.write_text(original)
+        token = blocked(*ask, *pool, "--max-reviewers", "1")["token"]
+        confirm = ["--confirm-destination", token]
+        assert blocked(*ask, *pool, "--max-reviewers", "2", *confirm)["expired"]
+        assert blocked(*ask, "--choose-from", "+codex,codex:2", "--max-reviewers", "1", *confirm)["expired"]
+        assert blocked(*ask, "--parallel", pool[1], *confirm)["expired"]
+    finally:
+        settings.write_text(previous)
+
+    # A direct answer uses no slots. The next ordinary message still
+    # requires approval, even for a candidate from the preceding turn.
+    replies.append(json.dumps(dict(protocol="turnraft/v1", type="reply", text="No review needed")))
+    direct = run(*ask, *pool, "--max-reviewers", "1")
+    assert direct["state"] == "done" and direct["summary"] == "No review needed"
+    replies.append(json.dumps(dict(protocol="turnraft/v1", type="delegate", to="codex:3", task="Read chart")))
+    pending = run("say", job_id, "One more check", "--version", direct["version"])
+    roster, = current_context("turnraft_team")
+    assert not {"choose_from", "max_reviewers", "max_invitations"} & roster.keys()
+    assert pending["state"] == "review" and pending["codex"]["id"] == lead
+    for key in ("lead_selected", "parallel", "codex_threads", "guests"):
+        assert pending["chat"][key] == direct["chat"][key] == second["chat"][key]
+    assert len(requests) == before + 10 and not replies
+
+    # A later unauthorized target invalidates the entire proposed batch.
+    plan = [tasks[1], dict(to="codex:3", task="Unexpected assignment")]
+    replies.append(json.dumps(dict(protocol="turnraft/v1", type="parallel", assignments=plan)))
+    denied = command("chat", group["id"], "Restricted review", "--choose-from", "+codex,codex:2")
+    assert denied.returncode and len(requests) == before + 11 and not replies
+    failed = json.loads(denied.stdout)
+    assert failed["state"] == "failed"
+    assert all(not failed["chat"].get(k) for k in ("guests", "parallel", "lead_selected", "codex_threads"))
+    assert ports[before:] == [server.server_port] * 11 and credentials[before:] == [None] * 11
+    print("Codex chose three reviewers, then one. Unused choices expired and an unauthorized batch started nobody")
+
+
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ParallelModel) as parallel_model:
     threading.Thread(target=parallel_model.serve_forever, args=(0.05,), daemon=True).start()
     try:
         settings.write_text(original.replace(str(srv.server_port), str(parallel_model.server_port)))
         native_parallel(parallel_model)
+        native_choice(parallel_model)
     finally:
         settings.write_text(original)
         parallel_model.shutdown()
